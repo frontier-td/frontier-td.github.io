@@ -286,19 +286,3 @@ export const IconCompass = (p: IconProps) => (
     <path d="M15.4 8.6l-2.1 4.7-4.7 2.1 2.1-4.7z" />
   </Svg>
 );
-
-export const IconDownload = (p: IconProps) => (
-  <Svg {...p}>
-    <path d="M12 3v12" />
-    <path d="M7 11l5 5 5-5" />
-    <path d="M4 20h16" />
-  </Svg>
-);
-
-export const IconUpload = (p: IconProps) => (
-  <Svg {...p}>
-    <path d="M12 16V4" />
-    <path d="M7 8l5-5 5 5" />
-    <path d="M4 20h16" />
-  </Svg>
-);

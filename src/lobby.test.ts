@@ -12,10 +12,10 @@ import {
 } from './lobby';
 
 describe('lobby state', () => {
-  it('opens on Play with Solo → Career as the default selection', () => {
+  it('opens on Play with Solo Arcade as the default selection', () => {
     expect(DEFAULT_LOBBY_STATE.activeSection).toBe('play');
     expect(DEFAULT_LOBBY_STATE.mode).toBe('solo');
-    expect(DEFAULT_LOBBY_STATE.soloMode).toBe('career');
+    expect(DEFAULT_LOBBY_STATE.soloMode).toBe('arcade');
     expect(DEFAULT_LOBBY_STATE.multiplayerServerType).toBe('community');
     expect(DEFAULT_LOBBY_STATE.multiplayerMode).toBe('team-survival');
     expect(DEFAULT_LOBBY_STATE.selectedServerId).toBeUndefined();
@@ -28,25 +28,22 @@ describe('lobby state', () => {
   });
 
   it('chooses an environmental scene for each destination and mode', () => {
-    expect(lobbyScene(DEFAULT_LOBBY_STATE)).toBe('grassland');
-    expect(lobbyScene({ ...DEFAULT_LOBBY_STATE, soloMode: 'arcade' })).toBe('desert');
+    expect(lobbyScene(DEFAULT_LOBBY_STATE)).toBe('desert');
     expect(lobbyScene({ ...DEFAULT_LOBBY_STATE, mode: 'multiplayer' })).toBe('battlefield');
     expect(lobbyScene({ ...DEFAULT_LOBBY_STATE, mode: 'multiplayer', multiplayerServerType: 'official' })).toBe('snow');
     expect(lobbyScene({ ...DEFAULT_LOBBY_STATE, activeSection: 'research' })).toBe('forest');
     expect(lobbyScene({ ...DEFAULT_LOBBY_STATE, activeSection: 'settings' })).toBe('snow');
   });
 
-  it('describes Career differently when a saved campaign exists', () => {
-    const fresh = lobbySelectionSummary(DEFAULT_LOBBY_STATE, false);
-    const saved = lobbySelectionSummary(DEFAULT_LOBBY_STATE, true);
-    expect(fresh.title).toBe('Career');
-    expect(fresh.modeLabel).toBe('Solo');
-    expect(fresh.description).not.toBe(saved.description);
-    expect(saved.description).toMatch(/saved/i);
+  it('describes Solo Arcade as the only lobby solo mode', () => {
+    const summary = lobbySelectionSummary(DEFAULT_LOBBY_STATE, false);
+    expect(summary.title).toBe('Arcade');
+    expect(summary.modeLabel).toBe('Solo');
+    expect(soloMode('arcade').name).toBe('Arcade');
   });
 
   it('reflects Arcade and Multiplayer selections in the lobby summary', () => {
-    const arcade = lobbySelectionSummary({ ...DEFAULT_LOBBY_STATE, soloMode: 'arcade', arcadeType: 'endless' }, false);
+    const arcade = lobbySelectionSummary({ ...DEFAULT_LOBBY_STATE, arcadeType: 'endless' }, false);
     expect(arcade.title).toBe('Arcade');
     expect(arcade.description).toMatch(/never ends/i);
 

@@ -295,12 +295,8 @@ export function SummaryModal({ summary, onRestart, onExit }: SummaryProps) {
   const kills = Object.entries(st.killsByType).sort((a, b) => b[1] - a[1]);
   const reached = st.enemiesReachedBase;
   const diagnosis: string[] = [];
-  const career = summary.rules.mode === 'career';
   if (victory) {
-    diagnosis.push(career ? `The colony held. The base finished with ${formatNumber(summary.baseHp)} health.` : `The installation held for ${summary.totalWaves} waves. The base finished with ${formatNumber(summary.baseHp)} health.`);
-  } else if (summary.failureReason) {
-    diagnosis.push(summary.failureReason);
-    if (reached > 0) diagnosis.push(`${formatNumber(reached)} ${reached === 1 ? 'enemy' : 'enemies'} reached the base and dealt ${formatNumber(st.baseDamageTaken)} total damage before the colony fell.`);
+    diagnosis.push(`The installation held for ${summary.totalWaves} waves. The base finished with ${formatNumber(summary.baseHp)} health.`);
   } else {
     diagnosis.push(`The base fell on wave ${summary.wavesCleared + 1}. ${formatNumber(reached)} ${reached === 1 ? 'enemy' : 'enemies'} reached the base and dealt ${formatNumber(st.baseDamageTaken)} total damage.`);
   }
@@ -327,15 +323,13 @@ export function SummaryModal({ summary, onRestart, onExit }: SummaryProps) {
           </div>
           <div>
             <p className="overline">Mission report · {summary.rules.presetName}</p>
-            <h2 id="summary-title">{victory ? 'Installation Held' : career ? 'Colony Collapsed' : 'Base Lost'}</h2>
+            <h2 id="summary-title">{victory ? 'Installation Held' : 'Base Lost'}</h2>
             <p className="summary-sub">
               {victory
                 ? summary.totalWaves > 0
                   ? `All ${summary.totalWaves} assault waves repelled. The frontier is secure — for now.`
                   : 'Assault waves repelled. The frontier endures.'
-                : career
-                  ? summary.failureReason ?? 'The colony has failed. Review the data below, then return to the lobby to inspect Colony Command or import a save.'
-                  : `The command base was destroyed on wave ${summary.wavesCleared + 1}. Review the engagement data and try again.`}
+                : `The command base was destroyed on wave ${summary.wavesCleared + 1}. Review the engagement data and try again.`}
             </p>
           </div>
         </header>
@@ -420,13 +414,13 @@ export function SummaryModal({ summary, onRestart, onExit }: SummaryProps) {
         </div>
 
         <footer className="modal-foot summary-foot">
-          <p className="modal-note">{career ? 'The colony record remains in Colony Command. Profile progression earned in the colony is kept; import a save or review finances and challenges in the lobby.' : victory ? 'Start another run with a fresh map to test a different layout.' : 'The failed run was cleared from the save slot. Your rules are kept for the next attempt.'}</p>
+          <p className="modal-note">{victory ? 'Start another run with a fresh map to test a different layout.' : 'The failed run was cleared from the save slot. Your rules are kept for the next attempt.'}</p>
           <div className="btn-row">
             <button type="button" className="btn ghost" onClick={onExit}>
-              {career ? 'Main menu' : 'Change rules'}
+              Change rules
             </button>
             <button type="button" className="btn primary" onClick={onRestart} autoFocus>
-              <IconPlay size={16} /> {career ? 'Return to Colony Command' : `Play again · ${summary.rules.presetName}`}
+              <IconPlay size={16} /> Play again · {summary.rules.presetName}
             </button>
           </div>
         </footer>

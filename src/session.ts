@@ -70,11 +70,6 @@ import { PROGRESSION_CONFIG } from './Game/Progression/progressionConfig';
 import { awardExperience, getPlayerProfile, getPublicPlayerInfo, getProgressionRevision, subscribeProgression } from './Game/Progression/profileService';
 import { researchManager } from './Game/Progression/ResearchService';
 import { syncProgressionAchievements } from './Game/Progression/achievementsBridge';
-import { getCareerEngine } from './Game/Career/careerService';
-import type { CareerEngine } from './Game/Career/engine';
-import { FLOOR_DEFS, TUTORIAL_STEPS } from './Game/Career/config';
-import { getCareerWeaponCatalog, MOD_BALANCE_WARNING } from './Game/Career/weapons';
-import type { CareerEvent } from './Game/Career/types';
 
 export type BuildTool = { kind: 'wall' } | { kind: 'turret'; config: TurretConfig } | { kind: 'airbase' } | { kind: 'trap'; trap: TrapKind };
 
@@ -274,7 +269,6 @@ export interface ExplorationInfo {
 
 export interface SummaryInfo {
   victory: boolean;
-  failureReason?: string;
   rules: GameRules;
   stats: SimStats;
   waveHistory: WaveRecord[];
@@ -294,37 +288,6 @@ export interface ModTowerOption {
   tags: string[];
   config: TurretConfig;
   origin: 'community' | 'custom';
-}
-
-export interface CareerWeaponOption {
-  id: string;
-  name: string;
-  category: string;
-  description: string;
-  available: boolean;
-  reason?: string;
-  modded: boolean;
-  careerCompatible: boolean;
-  stock: number;
-  cost: number;
-  research?: string;
-}
-
-export interface CareerHudInfo {
-  currency: number;
-  storageCapacity: number;
-  power: { generation: number; consumption: number; stored: number; capacity: number; deficit: boolean };
-  attack: { active: boolean; nextIn: number; tier: number; composition: string[] };
-  attacksSurvived: number;
-  tutorial: { active: boolean; completed: boolean; step: number; title: string; body: string; totalSteps: number; id: string };
-  deployAnim: { startedAt: number; durationMs: number; baseX: number; baseY: number } | null;
-  weapons: Record<string, CareerWeaponOption>;
-  modWarning: string | null;
-  gameOverReason: string | null;
-  researchPoints: number;
-  gameOver: boolean;
-  activeTeams: number;
-  teams: number;
 }
 
 export interface Snapshot {
@@ -385,8 +348,6 @@ export interface Snapshot {
   sellRefundPct: number;
   wallCost: number;
   combat: CombatSnapshot;
-  careerMode: boolean;
-  career: CareerHudInfo | null;
 }
 
 export interface SessionCallbacks {
@@ -427,22 +388,6 @@ const TOWER_WEAPONS: WeaponId[] = [
 const GROUND_DRAFT_WEAPON: WeaponId = 'flamethrower';
 const TOWER_MODIFIERS: ModifierId[] = ['none', 'incendiary', 'cryo'];
 const POLICIES: Policy[] = ['closest', 'strongest', 'weakest', 'fastest', 'siege_first'];
-const CAREER_RESOURCE_NAMES: Record<string, string> = {
-  iron: 'Iron',
-  copper: 'Copper',
-  aluminium: 'Aluminium',
-  coal: 'Coal',
-  stone: 'Stone',
-  water: 'Water',
-  fuel: 'Fuel',
-  energy_crystal: 'Energy crystals',
-  rare_earth: 'Rare earths',
-  tungsten: 'Tungsten',
-  titanium: 'Titanium',
-  quantum: 'Quantum materials',
-  advanced_alloy: 'Advanced alloys',
-  salvage: 'Salvage',
-};
 
 /** Light haptic tick on devices that support the Vibration API (Android Chrome, etc.). */
 function haptic(pattern: number | number[]): void {
@@ -562,13 +507,6 @@ export class GameSession {
   private lastPlayerXp = 0;
   private lastUnlockedResearch: string[] = [];
   private seenAchievements = new Set<string>();
-  private career: CareerEngine | null = null;
-  private careerMode = false;
-  private lastCommonCurrency = 0;
-  private careerDeployAnim: { startedAt: number; durationMs: number; baseX: number; baseY: number } | null = null;
-  private unsubscribeCareer: (() => void) | null = null;
-  private panelPause = false;
-  private lastCareerGcRatio = 1;
 
   private boundHandlers: {
     down: (e: PointerEvent) => void;
@@ -587,37 +525,6 @@ export class GameSession {
   constructor(container: HTMLElement, rules: GameRules, audio: AudioFx, callbacks: SessionCallbacks, save?: SaveGame | null) {
     const effectiveRules = save ? save.rules : rules;
     this.sim = save ? Simulation.fromSerialized(save.sim) : new Simulation(effectiveRules);
-    this.careerMode = effectiveRules.mode === 'career';
-    if (this.careerMode) {
-      this.career = getCareerEngine();
-      const cs = this.career.state;
-      // Career uses one authoritative wallet across colony management and field operations.
-      this.sim.credits = cs.currency;
-      this.lastCommonCurrency = cs.currency;
-      if (cs.gameOver.active) {
-        this.sim.status = 'defeat';
-      } else if (cs.base.deployed && cs.base.x !== null && cs.base.y !== null) {
-        if (this.sim.deploying) {
-          let res = this.sim.foundBase(cs.base.x, cs.base.y);
-          if (!res.ok) {
-            const anchor = this.sim.findValidBaseAnchor(cs.base.x, cs.base.y);
-            if (anchor) res = this.sim.foundBase(anchor.x, anchor.y);
-          }
-          if (res.ok && (res.x !== cs.base.x || res.y !== cs.base.y)) {
-            // The persisted colony site is blocked in this world; re-anchor to the nearest valid site.
-            (this.career.state.base as { x: number | null }).x = res.x ?? cs.base.x;
-            (this.career.state.base as { y: number | null }).y = res.y ?? cs.base.y;
-          }
-        }
-      } else if (!cs.base.deployed && !this.sim.deploying && this.sim.hasBase()) {
-        // A suspended match already has a base: keep the colony aligned with it.
-        const base = this.sim.getBase();
-        this.career.markBaseDeployed(base.x, base.y, Date.now());
-      } else {
-        cs.tutorial.active = !cs.tutorial.completed;
-      }
-      this.unsubscribeCareer = this.career.subscribe((ev) => this.onCareerEvent(ev));
-    }
     this.lifetimeBaseline = { damageDealt: this.sim.stats.damageDealt, creditsEarned: this.sim.stats.creditsEarned, timePlayed: this.sim.stats.timePlayed };
     this.audio = audio;
     this.callbacks = callbacks;
@@ -737,13 +644,6 @@ export class GameSession {
       let steps = 0;
       while (this.accumulator >= FIXED_DT && steps < 12) {
         this.sim.update(FIXED_DT);
-        if (this.career && this.sim.status === 'playing') {
-          this.career.tick(FIXED_DT, Date.now());
-          if (this.career.state.gameOver.active) {
-            this.sim.status = 'defeat';
-            break;
-          }
-        }
         this.accumulator -= FIXED_DT;
         steps++;
         if (this.sim.status !== 'playing') break;
@@ -753,7 +653,6 @@ export class GameSession {
 
     const events = this.sim.drainEvents();
     if (events.length > 0) this.processEvents(events);
-    if (this.career) this.updateCareerRuntime(now);
     if (now - this.lastLifetimeSync >= 4000) {
       this.lastLifetimeSync = now;
       this.syncLifetimeTotals();
@@ -798,233 +697,10 @@ export class GameSession {
     document.removeEventListener('visibilitychange', this.boundHandlers.visibility);
     this.unsubscribeSettings();
     this.unsubscribeProgression();
-    this.unsubscribeCareer?.();
     this.scriptRuntime?.dispose();
     this.scriptRuntime = null;
     this.renderer.dispose();
     this.listeners.clear();
-  }
-
-  // -------------------------------------------------------------------------
-  // Career runtime: colony sync, randomised attacks, tutorial and deployment
-  // -------------------------------------------------------------------------
-
-  private onCareerEvent(ev: CareerEvent): void {
-    const nameOf = (id: unknown): string => CAREER_RESOURCE_NAMES[String(id)] ?? String(id);
-    switch (ev.type) {
-      case 'ChallengeCompleted':
-        this.pushToast(`Challenge complete: ${String(ev.name)} — rewards granted`, 'good');
-        this.audio.play('upgrade');
-        break;
-      case 'FloorConstructed':
-        this.pushToast(`${FLOOR_DEFS[String(ev.floorType)]?.name ?? 'Facility'} online (column ${Number(ev.column) + 1})`, 'good');
-        this.audio.play('upgrade');
-        break;
-      case 'FloorUpgraded':
-        this.pushToast(`${FLOOR_DEFS[String(ev.floorType)]?.name ?? 'Facility'} upgraded to level ${Number(ev.level)}`, 'good');
-        break;
-      case 'ResearchPointGenerated':
-        this.pushToast('Research laboratory output: +1 research point', 'good');
-        break;
-      case 'ImportDelivered':
-        this.pushToast(`Import arrived: ${Math.round(Number(ev.quantity))} ${nameOf(ev.resource)}`, 'good');
-        break;
-      case 'PowerDeficitStarted':
-        this.pushToast('Power deficit — floors are being suspended by priority', 'warn');
-        this.audio.play('alarm');
-        break;
-      case 'FinancialDeficitStarted':
-        this.pushToast('Colony finances are in deficit — sell stock, trim costs or restore income', 'bad');
-        this.audio.play('alarm');
-        break;
-      case 'ChallengeReward':
-        break;
-      default:
-        break;
-    }
-  }
-
-  /** Runs once per rendered frame in Career: attack director, wallet folding and deployment animation. */
-  private updateCareerRuntime(now: number): void {
-    const career = this.career;
-    if (!career) return;
-    const cs = career.state;
-
-    // Base deployment fly-in / hologram animation completion.
-    if (this.careerDeployAnim && now - this.careerDeployAnim.startedAt >= this.careerDeployAnim.durationMs) {
-      this.careerDeployAnim = null;
-      this.pushToast('Command base online. Place your first turret, then establish an extraction route.', 'good');
-      this.emitNow();
-    }
-
-    // Randomised hostile attacks (independent of Arcade waves).
-    if (this.sim.status === 'playing' && cs.base.deployed && !this.careerDeployAnim) {
-      if (cs.attack.pendingSpawn) {
-        const plan = career.takePendingAttack();
-        if (plan) {
-          const result = this.sim.spawnCareerAttack(plan.composition, plan.tier);
-          if (result.spawned > 0) {
-            this.waveFlash++;
-            this.audio.play('wave');
-            const names = Array.from(new Set(result.types)).map((t) => ENEMIES[t]?.name ?? t);
-            this.pushToast(`Hostile group inbound — ${result.spawned} ${result.spawned === 1 ? 'signature' : 'signatures'}: ${names.join(', ')}`, 'warn');
-          } else {
-            // The boundary had no reachable cell this frame; count the raid as repelled rather than stalling.
-            career.attackSurvived(Date.now());
-          }
-        }
-      } else if (cs.attack.active && this.sim.enemies.size === 0 && !this.sim.waveActive) {
-        career.attackSurvived(Date.now());
-        this.pushToast(`Attack repelled — ${cs.stats.attacksSurvived} survived. Next raid expected in under a minute.`, 'good');
-      }
-    }
-
-    if (this.sim.hasBase()) {
-      const base = this.sim.getBase();
-      const ratio = base.maxHp > 0 ? Math.max(0, base.hp / base.maxHp) : 0;
-      career.recordBaseHpRatio(ratio);
-      if (this.lastCareerGcRatio < 0.35 && ratio >= 0.35) career.recordInfrastructureRecovered(Date.now());
-      this.lastCareerGcRatio = ratio;
-    }
-
-    this.syncCareerWallet(Date.now());
-  }
-
-  /** Folds independent sim-wallet and colony-wallet deltas into one authoritative Career balance. */
-  private syncCareerWallet(now: number): void {
-    const career = this.career;
-    if (!career) return;
-    const simDelta = this.sim.credits - this.lastCommonCurrency;
-    const careerDelta = career.state.currency - this.lastCommonCurrency;
-    let common = Math.round((this.lastCommonCurrency + simDelta + careerDelta) * 100) / 100;
-    if (Math.abs(simDelta) > 0.005) {
-      // Attribute simulation-side flows (bounties, tower construction/upgrades/repairs, exploration) to the colony ledger.
-      career.applyExternalCash(common, simDelta, simDelta > 0 ? 'combat' : 'field', now);
-    }
-    common = Math.round(career.state.currency * 100) / 100;
-    this.sim.credits = common;
-    this.lastCommonCurrency = common;
-  }
-
-  /** Read-only Career state accessor for the world overlay renderer. */
-  getCareerStateForOverlay() {
-    return this.career ? this.career.state : null;
-  }
-
-  /** Skip / finish the base deployment animation. */
-  skipCareerDeployment(): void {
-    if (!this.careerDeployAnim) return;
-    this.careerDeployAnim = null;
-    this.pushToast('Construction complete — command base online.', 'good');
-    this.emitNow();
-  }
-
-  /** Advances the interactive Career tutorial when the player performs the prompted action. */
-  private tutorialPrompt(expectedId: string): void {
-    const career = this.career;
-    if (!career) return;
-    const tut = career.state.tutorial;
-    if (!tut.active) return;
-    const step = TUTORIAL_STEPS[tut.step];
-    if (!step || step.id !== expectedId) return;
-    if (expectedId === 'welcome') return; // welcome requires explicit "Start tutorial" button
-    const wasCompleted = tut.completed;
-    career.advanceTutorial(Date.now());
-    if (!wasCompleted && career.state.tutorial.completed) {
-      this.pushToast('Tutorial complete — colony management unlocked: build floors, expand the base and manufacture weapons.', 'good');
-      this.audio.play('upgrade');
-    }
-    this.emitNow();
-  }
-
-  /** "Start tutorial" on the welcome step (step 0). */
-  startCareerTutorialStep(): void {
-    const career = this.career;
-    if (!career) return;
-    const tut = career.state.tutorial;
-    if (!tut.active) return;
-    if (tut.step === 0) {
-      career.advanceTutorial(Date.now());
-      this.emitNow();
-    }
-  }
-
-  /** Called when the Build panel opens so the tutorial can advance from the "Open Build" step. */
-  noteBuildOpened(): void {
-    this.tutorialPrompt('open_build');
-  }
-
-  /** Revisit the interactive tutorial from the colony panel without re-locking progression. */
-  revisitCareerTutorial(): void {
-    const career = this.career;
-    if (!career) return;
-    career.revisitTutorial();
-    this.panelPause = false;
-    this.pushToast('Tutorial replay — follow the prompts, or dismiss it from the tutorial card.', 'info');
-    this.emitNow();
-  }
-
-  dismissCareerTutorial(): void {
-    const career = this.career;
-    if (!career) return;
-    if (career.state.tutorial.completed) career.dismissTutorial();
-    this.emitNow();
-  }
-
-  private buildCareerHud(): CareerHudInfo | null {
-    const career = this.career;
-    if (!career) return null;
-    const cs = career.state;
-    const catalog = getCareerWeaponCatalog();
-    const weapons: Record<string, CareerWeaponOption> = {};
-    for (const info of catalog) {
-      const check = career.canPlaceWeaponInCareer(info.id);
-      const stock = cs.weaponStock[info.id] ?? 0;
-      let reason = check.ok ? undefined : check.reason;
-      if (check.ok && !info.modded && info.recipe && !info.defaultUnlocked && stock < 1) {
-        reason = 'No stock — manufacture one in a Factory';
-      }
-      const weaponDef = WEAPONS[info.id];
-      weapons[info.id] = {
-        id: info.id,
-        name: info.name,
-        category: info.category,
-        description: info.description,
-        available: check.ok && Boolean(reason === undefined || check.ok),
-        reason: reason ?? (!info.modded && info.recipe && !info.defaultUnlocked && stock > 0 ? `${stock} in stock` : undefined),
-        modded: info.modded,
-        careerCompatible: info.careerCompatible,
-        stock,
-        cost: weaponDef ? turretCost({ frameId: 'sentry', weaponId: info.id, modifierId: 'none', policy: 'closest' }) : 0,
-        research: info.research,
-      };
-    }
-    const step = TUTORIAL_STEPS[Math.max(0, Math.min(TUTORIAL_STEPS.length - 1, cs.tutorial.step))];
-    const modWarning = catalog.some((w) => w.modded) ? MOD_BALANCE_WARNING : null;
-    return {
-      currency: cs.currency,
-      storageCapacity: career.getStorageCapacity(),
-      power: { ...cs.power },
-      attack: { active: cs.attack.active, nextIn: Math.max(0, Math.ceil(cs.attack.nextIn)), tier: cs.attack.tier, composition: [...cs.attack.composition] },
-      attacksSurvived: cs.stats.attacksSurvived,
-      tutorial: {
-        active: cs.tutorial.active,
-        completed: cs.tutorial.completed,
-        step: cs.tutorial.step,
-        title: step.title,
-        body: step.body,
-        totalSteps: TUTORIAL_STEPS.length,
-        id: step.id,
-      },
-      deployAnim: this.careerDeployAnim ? { ...this.careerDeployAnim } : null,
-      weapons,
-      modWarning,
-      gameOverReason: cs.gameOver.active ? cs.gameOver.reason ?? 'The colony has failed.' : null,
-      researchPoints: getPlayerProfile().researchPoints,
-      gameOver: cs.gameOver.active,
-      activeTeams: cs.teams.filter((t) => t.phase !== 'idle').length,
-      teams: cs.teams.length,
-    };
   }
 
   // -------------------------------------------------------------------------
@@ -1223,14 +899,7 @@ export class GameSession {
   }
 
   isPaused(): boolean {
-    return this.paused || this.panelPause || this.modal === 'tower' || this.modal === 'menu';
-  }
-
-  /** Pauses the simulation while a colony management panel is open. */
-  setPanelPause(open: boolean): void {
-    if (this.panelPause === open) return;
-    this.panelPause = open;
-    this.emitNow();
+    return this.paused || this.modal === 'tower' || this.modal === 'menu';
   }
 
   private handleCameraKeys(dt: number): void {
@@ -1267,7 +936,6 @@ export class GameSession {
     let defeats = 0;
     for (const ev of events) {
       if (ev.type === 'kill') {
-        if (this.career) this.career.recordEnemyKill(ev.enemyType, ev.reward, Date.now());
         kills[ev.enemyType] = (kills[ev.enemyType] ?? 0) + 1;
         if (ev.boss) bossKills++;
       } else if (ev.type === 'waveStart') {
@@ -1317,7 +985,7 @@ export class GameSession {
         const res = awardExperience({
           source: 'gameplay',
           amount: ev.victory ? PROGRESSION_CONFIG.rewards.matchVictory : PROGRESSION_CONFIG.rewards.matchDefeat,
-          reason: ev.victory ? 'Career match victory' : 'Career match completed',
+          reason: ev.victory ? 'Match victory' : 'Match completed',
           idempotencyKey: `${this.sessionId}:game-over`,
           matchId: this.sessionId,
         });
@@ -1386,7 +1054,6 @@ export class GameSession {
           break;
         case 'baseHit':
           this.baseFlash++;
-          this.career?.recordExtractionInterrupted();
           haptic(35);
           this.audio.play('alarm');
           break;
@@ -1394,7 +1061,6 @@ export class GameSession {
           this.audio.play('wall');
           break;
         case 'wallDestroyed':
-          this.career?.recordInfrastructureLost('wall', Date.now());
           this.audio.play('explosion');
           this.pushToast(`Wall breached by ${ev.by === 'saboteur' ? 'a Null Saboteur' : 'an enemy bomber'}`, 'bad');
           break;
@@ -1402,7 +1068,6 @@ export class GameSession {
           this.audio.play('wall');
           break;
         case 'structureDestroyed':
-          this.career?.recordInfrastructureLost(ev.kind, Date.now());
           this.audio.play('explosion');
           this.pushToast(`Saboteur destroyed your ${ev.name}`, 'bad');
           break;
@@ -1482,20 +1147,8 @@ export class GameSession {
       if (structure.kind === 'turret') customTowerTracker.handle({ action: 'match-completed', towerId: structure.config.weaponId });
     }
     const victory = this.sim.status === 'victory';
-    let failureReason: string | undefined;
-    if (this.career && !victory) {
-      if (!this.career.state.gameOver.active) {
-        this.career.triggerGameOver(
-          this.sim.hasBase() ? 'The command base was destroyed by hostile forces.' : 'The colony lost its command base.',
-          Date.now(),
-        );
-      }
-      failureReason = this.career.state.gameOver.reason ?? 'The colony has fallen.';
-      this.careerDeployAnim = null;
-    }
     this.summary = {
       victory,
-      failureReason,
       rules: this.sim.rules,
       stats: { ...this.sim.stats, damageBySource: { ...this.sim.stats.damageBySource }, killsByType: { ...this.sim.stats.killsByType } },
       waveHistory: this.sim.waveHistory.map((w) => ({ ...w })),
@@ -1985,7 +1638,6 @@ export class GameSession {
       trap: tool.kind === 'trap' ? tool.trap : undefined,
     };
     this.hoverInfo = { x: this.hoverCell.x, y: this.hoverCell.y, valid: chk.ok, reason: chk.reason, cost: chk.cost };
-    if (this.career && this.buildTool?.kind === 'turret' && this.ghost?.valid) this.tutorialPrompt('preview');
   }
 
   private tryPlaceAtClient(clientX: number, clientY: number, painting: boolean): boolean {
@@ -2003,13 +1655,6 @@ export class GameSession {
     if (res.ok) {
       this.audio.play('place');
       haptic(10);
-      if (this.career) {
-        if (tool.kind === 'turret' && config) {
-          this.career.consumeWeaponOnPlacement(config.weaponId, Date.now());
-          this.tutorialPrompt('confirm');
-        }
-        this.career.recordInfrastructureRecovered(Date.now());
-      }
       // One-tap/drop placement on touch ends the placement mode cleanly; walls keep painting until cancelled.
       if (tool.kind === 'airbase' || this.ghostConfirmMode) {
         this.buildTool = null;
@@ -2170,14 +1815,7 @@ export class GameSession {
     this.ghost = null;
     this.hoverInfo = null;
     this.recomputeGhost();
-    if (this.career) {
-      if (!this.career.state.base.deployed) this.career.markBaseDeployed(base.x, base.y, Date.now());
-      // Base deployment cinematic: command ship fly-in, holographic blueprint and left-to-right materialisation.
-      this.careerDeployAnim = { startedAt: performance.now(), durationMs: 4200, baseX: base.x, baseY: base.y };
-      this.pushToast('Colony site selected — command ship inbound with construction blueprint.', 'good');
-    } else {
-      this.pushToast('Command base established. Build your defences, then start the first wave.', 'good');
-    }
+    this.pushToast('Command base established. Build your defences, then start the first wave.', 'good');
     this.emitNow();
   }
 
@@ -2187,10 +1825,6 @@ export class GameSession {
 
   selectBuildWall(): void {
     if (this.modal === 'summary' || this.sim.status !== 'playing' || this.sim.deploying) return;
-    if (this.career && !this.career.state.tutorial.completed) {
-      this.deny('Complete the placement tutorial with your basic turret first');
-      return;
-    }
     if (this.modal !== 'none') this.modal = 'none';
     if (this.buildTool?.kind === 'wall') this.buildTool = null;
     else {
@@ -2210,10 +1844,6 @@ export class GameSession {
   /** Toggles placement mode for a drivable trap type (multiple traps can be placed in sequence). */
   selectBuildTrap(trap: TrapKind): void {
     if (this.modal === 'summary' || this.sim.status !== 'playing' || this.sim.deploying) return;
-    if (this.career && !this.career.state.tutorial.completed) {
-      this.deny('Complete the placement tutorial with your basic turret first');
-      return;
-    }
     if (this.modal !== 'none') this.modal = 'none';
     if (this.buildTool?.kind === 'trap' && this.buildTool.trap === trap) this.buildTool = null;
     else {
@@ -2249,10 +1879,6 @@ export class GameSession {
 
   selectBuildAirbase(): void {
     if (this.modal === 'summary' || this.sim.status !== 'playing' || this.sim.deploying) return;
-    if (this.career && !this.career.state.tutorial.completed) {
-      this.deny('Complete the placement tutorial with your basic turret first');
-      return;
-    }
     if (!this.sim.rules.aircraftEnabled) {
       this.deny('Aircraft system is disabled in these rules');
       return;
@@ -2276,13 +1902,6 @@ export class GameSession {
   /** Selects a predefined or custom turret loadout for immediate placement. */
   beginTurretPlacement(config: TurretConfig): void {
     if (this.sim.status !== 'playing' || this.sim.deploying) return;
-    if (this.career) {
-      const check = this.career.canPlaceWeaponInCareer(config.weaponId);
-      if (!check.ok) {
-        this.deny(check.reason ?? 'Weapon unavailable in Career');
-        return;
-      }
-    }
     this.towerDraft = { ...config };
     this.buildTool = { kind: 'turret', config: { ...config } };
     this.modal = 'none';
@@ -2296,7 +1915,6 @@ export class GameSession {
     } else if (this.hasLastPointer) {
       this.updateHoverAt(this.lastPointer.x, this.lastPointer.y);
     }
-    this.tutorialPrompt('select_turret');
     this.emitNow();
   }
 
@@ -2307,10 +1925,6 @@ export class GameSession {
 
   openTowerCreator(): void {
     if (this.modal === 'summary' || this.sim.status !== 'playing' || this.sim.deploying) return;
-    if (this.career) {
-      this.deny('The Turret Workshop is Arcade-only. Research schematics and manufacture weapons in a Career Factory.');
-      return;
-    }
     this.refreshDraftForRules();
     if (this.modal === 'tower') {
       this.modal = 'none';
@@ -2531,10 +2145,6 @@ export class GameSession {
   }
 
   startWave(): void {
-    if (this.career) {
-      this.deny('Career attacks are randomised — there is no manual wave button. Watch the colony HUD.');
-      return;
-    }
     if (this.sim.deploying) {
       this.deny('Choose a base location and establish the base first');
       return;
@@ -2562,7 +2172,6 @@ export class GameSession {
 
   async saveNow(): Promise<boolean> {
     if (this.sim.status !== 'playing' || this.sim.deploying) return false;
-    if (this.career) this.syncCareerWallet(Date.now());
     const ok = await saveGameToDb(this.buildSave());
     if (ok) this.pushToast('Installation saved locally', 'good');
     else this.pushToast('Could not save — browser storage unavailable', 'bad');
@@ -2571,22 +2180,15 @@ export class GameSession {
 
   private async autoSave(): Promise<void> {
     if (this.sim.status !== 'playing' || this.sim.deploying) return;
-    if (this.career) this.syncCareerWallet(Date.now());
     await saveGameToDb(this.buildSave());
   }
 
   async quitToMenu(save = true): Promise<void> {
-    if (this.career) this.syncCareerWallet(Date.now());
     if (save && this.sim.status === 'playing' && !this.sim.deploying) await saveGameToDb(this.buildSave());
     this.callbacks.onExit();
   }
 
   restartWithRules(): void {
-    if (this.career) {
-      // A colony is persistent: leaving a failed Career returns to the lobby instead of rerolling the colony.
-      this.callbacks.onExit();
-      return;
-    }
     const rules = this.sim.rules;
     const seed = (Math.floor(Math.random() * 0xffffffff) ^ Date.now()) >>> 0;
     this.callbacks.onRestart(rules, seed);
@@ -2974,8 +2576,6 @@ export class GameSession {
       sellRefundPct: SELL_REFUND,
       wallCost: WALL_COST,
       combat: this.buildCombatSnapshot(turrets),
-      careerMode: this.careerMode,
-      career: this.buildCareerHud(),
     };
   }
 }

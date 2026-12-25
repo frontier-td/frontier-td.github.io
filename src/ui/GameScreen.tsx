@@ -11,12 +11,9 @@ import { CombatPanel, GuidePanel } from './InfoPanels';
 import { InfoContext } from './InfoButton';
 import { useTutorial, type TutorialActionKind } from './useTutorial';
 import { useSheetDismiss } from './useSheetDismiss';
-import { CareerWorldOverlay } from './CareerWorldOverlay';
-import type { CareerPanelTab } from './CareerPanel';
 // Secondary mod tooling is loaded on demand from both the lobby and a paused match.
 const ModManager = lazy(() => import('./ModManager').then((module) => ({ default: module.ModManager })));
 const ModStudio = lazy(() => import('./ModStudio').then((module) => ({ default: module.ModStudio })));
-const CareerPanel = lazy(() => import('./CareerPanel').then((module) => ({ default: module.CareerPanel })));
 import {
   IconBuild,
   IconChart,
@@ -80,8 +77,6 @@ export function GameScreen({ rules, save, audio, onExit, onRestart }: GameScreen
   const [panel, setPanel] = useState<PanelId | null>(null);
   const [guideTopic, setGuideTopic] = useState<string | null>(null);
   const [communityView, setCommunityView] = useState<'none' | 'mods' | 'studio'>('none');
-  const [careerOpen, setCareerOpen] = useState(false);
-  const [careerTab, setCareerTab] = useState<CareerPanelTab>('overview');
   const [studioReturn, setStudioReturn] = useState<'pause' | 'mods'>('pause');
   const sessionRef = useRef<GameSession | null>(null);
   const callbacksRef = useRef({ onExit, onRestart });
@@ -133,30 +128,6 @@ export function GameScreen({ rules, save, audio, onExit, onRestart }: GameScreen
     },
   );
 
-  // Colony Command pauses the battlefield while open; closing resumes cleanly.
-  useEffect(() => {
-    sessionRef.current?.setPanelPause(careerOpen && Boolean(snap?.careerMode));
-    return () => {
-      sessionRef.current?.setPanelPause(false);
-    };
-  }, [careerOpen, snap?.careerMode]);
-
-  useEffect(() => {
-    if (snap?.modal && snap.modal !== 'none' && !snap?.deploy.active) setCareerOpen(false);
-  }, [snap?.modal, snap?.deploy.active]);
-
-  useEffect(() => {
-    if (!careerOpen) return;
-    const onEsc = (e: KeyboardEvent) => {
-      if (e.code === 'Escape') {
-        e.preventDefault();
-        setCareerOpen(false);
-      }
-    };
-    window.addEventListener('keydown', onEsc);
-    return () => window.removeEventListener('keydown', onEsc);
-  }, [careerOpen]);
-
   // Panel and action shortcuts. Gameplay shortcuts live in GameSession.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -181,11 +152,7 @@ export function GameScreen({ rules, save, audio, onExit, onRestart }: GameScreen
         case 'KeyB':
           e.preventDefault();
           if (sess.buildTool) sess.cancelBuild();
-          setPanel((p) => {
-            const next = p === 'build' ? null : 'build';
-            if (next === 'build') sess.noteBuildOpened();
-            return next;
-          });
+          setPanel((p) => (p === 'build' ? null : 'build'));
           break;
         case 'KeyQ':
           e.preventDefault();
@@ -200,13 +167,7 @@ export function GameScreen({ rules, save, audio, onExit, onRestart }: GameScreen
         case 'KeyC':
           e.preventDefault();
           if (sess.buildTool) sess.cancelBuild();
-          if (sess.sim.rules.mode === 'career') {
-            setPanel(null);
-            setCareerTab('base');
-            setCareerOpen(true);
-          } else {
-            setPanel((p) => (p === 'base' ? null : 'base'));
-          }
+          setPanel((p) => (p === 'base' ? null : 'base'));
           break;
         case 'KeyE':
           e.preventDefault();
@@ -259,7 +220,7 @@ export function GameScreen({ rules, save, audio, onExit, onRestart }: GameScreen
   // Separate early-return trees would detach the WebGL canvas when the phase changes.
   const shell = (children: ReactNode) => (
     <InfoContext.Provider value={openInfo}>
-      <div className={`game-root ${snap?.careerMode ? 'is-career' : ''} ${snap?.career?.tutorial.active ? `tutorial-step-${snap.career.tutorial.step}` : ''}`}>
+      <div className="game-root">
         <div className="battlefield" ref={containerRef} />
         {children}
       </div>
@@ -292,7 +253,7 @@ export function GameScreen({ rules, save, audio, onExit, onRestart }: GameScreen
                   </svg>
                 </span>
                 <b className="hud-brand-name">FRONTIER</b>
-                <span className="deploy-chip">{snap.careerMode ? 'Career Colony' : 'Deployment'}</span>
+                <span className="deploy-chip">Deployment</span>
               </div>
               <span className="deploy-top-meta">{snap.rules.presetName} · {formatCredits(snap.credits)} starting credits</span>
             </header>
@@ -300,15 +261,15 @@ export function GameScreen({ rules, save, audio, onExit, onRestart }: GameScreen
             <div className="deploy-card panel-frame" role="dialog" aria-modal="false" aria-labelledby="deploy-title">
               <div className="deploy-card-head">
                 <div>
-                  <p className="overline">Step 1 · {snap.careerMode ? 'Establish your colony base' : 'Establish your base'}</p>
-                  <h2 id="deploy-title">{snap.careerMode ? 'Choose a colony site' : 'Choose a base location'}</h2>
+                  <p className="overline">Step 1 · Establish your base</p>
+                  <h2 id="deploy-title">Choose a base location</h2>
                 </div>
                 <button type="button" className="btn ghost small" onClick={() => void s.quitToMenu(false)}>
                   Back to menu
                 </button>
               </div>
               <p className="deploy-instruction">
-                {snap.careerMode ? 'Choose where your command ship will land. The colony base can be founded on any valid site; nearby resource nodes shape your early extraction routes.' : 'Move the preview across the starting area and click any valid cell to establish your base right there — or press Establish base. Valid sites show a green footprint.'}
+                Move the preview across the starting area and click any valid cell to establish your base right there — or press Establish base. Valid sites show a green footprint.
               </p>
 
               <div className="deploy-status-row">
@@ -352,7 +313,7 @@ export function GameScreen({ rules, save, audio, onExit, onRestart }: GameScreen
                   Recentre view
                 </button>
                 <button type="button" className="btn primary" onClick={() => s.confirmDeployment()} disabled={!cand?.valid}>
-                  <IconPlay size={16} /> {snap.careerMode ? 'Establish colony here' : 'Establish base here'}
+                  <IconPlay size={16} /> Establish base here
                 </button>
               </div>
               <p className="deploy-hint">
@@ -388,7 +349,6 @@ export function GameScreen({ rules, save, audio, onExit, onRestart }: GameScreen
     const next = panel === id ? null : id;
     if (next && s.buildTool) s.cancelBuild();
     if (id === 'guide' && next) setGuideTopic(guideTopic ?? 'getting-started');
-    if (next === 'build') s.noteBuildOpened();
     setPanel(next);
   };
 
@@ -426,9 +386,6 @@ export function GameScreen({ rules, save, audio, onExit, onRestart }: GameScreen
 
   return shell(
     <>
-        {snap.careerMode && (
-          <CareerWorldOverlay sessionRef={sessionRef} career={snap.career} active={snap.careerMode} onSkipConstruction={() => s.skipCareerDeployment()} />
-        )}
         <div className="hud">
           <header className="hud-top panel-frame" aria-label="Command status">
             <div className="hud-left">
@@ -454,26 +411,16 @@ export function GameScreen({ rules, save, audio, onExit, onRestart }: GameScreen
                 <span className="credit-icon" aria-hidden="true">£</span>
                 <span className="credit-amount">{formatCredits(snap.credits)}</span>
               </button>
-              {snap.careerMode && snap.career && (
-                <>
-                  <span className="career-hud-chip" title="Available research points">
-                    <i aria-hidden="true">⚗</i> {snap.career.researchPoints} RP
-                  </span>
-                  <span className="career-hud-chip" title="Active extraction teams">
-                    <i aria-hidden="true">⛏</i> {snap.career.activeTeams}/{snap.career.teams}
-                  </span>
-                </>
-              )}
             </div>
 
             <div className="hud-center">
               <button
                 type="button"
-                className={`hud-metric base-metric ${panel === 'base' || careerOpen ? 'active' : ''}`}
-                onClick={() => (snap.careerMode ? (setCareerTab('base'), setCareerOpen(true)) : togglePanel('base'))}
-                aria-expanded={snap.careerMode ? careerOpen : panel === 'base'}
-                aria-label={`Base health: ${Math.ceil(snap.baseHp)} of ${snap.baseMaxHp}. Open ${snap.careerMode ? 'colony' : 'base'} management`}
-                title={snap.careerMode ? 'Base condition — open Colony Command' : 'Base health — click to manage the base'}
+                className={`hud-metric base-metric ${panel === 'base' ? 'active' : ''}`}
+                onClick={() => togglePanel('base')}
+                aria-expanded={panel === 'base'}
+                aria-label={`Base health: ${Math.ceil(snap.baseHp)} of ${snap.baseMaxHp}. Open base management`}
+                title="Base health — click to manage the base"
               >
                 <span className="hud-metric-row">
                   <span className="hud-metric-label"><IconShield size={13} /> Base health</span>
@@ -484,30 +431,6 @@ export function GameScreen({ rules, save, audio, onExit, onRestart }: GameScreen
                 </span>
               </button>
 
-              {snap.careerMode && snap.career ? (
-                <button
-                  type="button"
-                  className={`hud-metric wave-metric career-metric ${snap.career.attack.active ? 'is-active' : ''} ${snap.career.power.deficit ? 'is-danger' : ''}`}
-                  onClick={() => (setCareerTab('overview'), setCareerOpen(true))}
-                  aria-expanded={careerOpen}
-                  aria-label={`Colony power ${Math.round(snap.career.power.generation * 10) / 10} generation, ${Math.round(snap.career.power.consumption * 10) / 10} consumption. ${snap.career.attack.active ? 'Hostile raid in progress' : `Next raid in about ${snap.career.attack.nextIn} seconds`}. Open Colony Command`}
-                  title="Colony overview — power, raids and base status"
-                >
-                  <span className="hud-metric-label">Power <em>{Math.round(snap.career.power.generation * 10) / 10} gen · {Math.round(snap.career.power.consumption * 10) / 10} use</em></span>
-                  <span className={`wave-metric-sub ${snap.career.power.deficit ? 'tone-bad' : ''}`}>
-                    {snap.career.attack.active ? (
-                      <>
-                        <i className="live-dot danger" aria-hidden="true" /> Hostile raid active
-                      </>
-                    ) : (
-                      <>
-                        {snap.career.power.deficit ? 'Power deficit · ' : ''}
-                        Next raid ~{snap.career.attack.nextIn}s · {snap.career.attacksSurvived} survived
-                      </>
-                    )}
-                  </span>
-                </button>
-              ) : (
               <button
                 type="button"
                 className={`hud-metric wave-metric ${panel === 'wave' ? 'active' : ''} ${snap.waveActive ? 'is-active' : ''}`}
@@ -529,7 +452,6 @@ export function GameScreen({ rules, save, audio, onExit, onRestart }: GameScreen
                   )}
                 </span>
               </button>
-              )}
             </div>
 
             <div className="hud-right">
@@ -598,7 +520,7 @@ export function GameScreen({ rules, save, audio, onExit, onRestart }: GameScreen
             ))}
           </div>
 
-          {!snap.careerMode && tutorialPrompt && snap.status === 'playing' && !snap.paused && (
+          {tutorialPrompt && snap.status === 'playing' && !snap.paused && (
             <aside className="tutorial-prompt" role="status" aria-live="polite" aria-label="Gameplay tip">
               <div className="tutorial-copy">
                 <b>{tutorialPrompt.title}</b>
@@ -614,34 +536,6 @@ export function GameScreen({ rules, save, audio, onExit, onRestart }: GameScreen
                   <IconClose size={15} />
                 </button>
               </div>
-            </aside>
-          )}
-
-          {snap.careerMode && snap.career && snap.career.tutorial.active && snap.status === 'playing' && (
-            <aside className={`career-tutorial-card panel-frame ct-step-${snap.career.tutorial.step}`} role="status" aria-live="polite" aria-label="Interactive placement tutorial">
-              <div className="ct-top">
-                <span className="overline">Placement tutorial · Step {snap.career.tutorial.step + 1} of {snap.career.tutorial.totalSteps}</span>
-                <div className="ct-dots" aria-hidden="true">
-                  {Array.from({ length: snap.career.tutorial.totalSteps }).map((_, i) => (
-                    <i key={i} className={i <= snap.career!.tutorial.step ? 'on' : ''} />
-                  ))}
-                </div>
-              </div>
-              <h3>{snap.career.tutorial.title}</h3>
-              <p>{snap.career.tutorial.body}</p>
-              {snap.career.tutorial.step === 0 && (
-                <button type="button" className="btn primary small ct-start" onClick={() => s.startCareerTutorialStep()}>
-                  <IconPlay size={14} /> Begin tutorial
-                </button>
-              )}
-              {snap.career.tutorial.step === 1 && <p className="ct-hint">Tap the highlighted <b>Build</b> action below.</p>}
-              {snap.career.tutorial.step === 2 && <p className="ct-hint">Select the highlighted <b>Autocannon</b> in the Build panel.</p>}
-              {snap.career.tutorial.step === 3 && <p className="ct-hint">Move the ghost turret (or drag it on touch) until the preview turns green and the range ring shows.</p>}
-              {snap.career.tutorial.step === 4 && (
-                <p className="ct-hint">
-                  {snap.touchMode ? 'Tap the highlighted ✓ button to confirm placement.' : 'Click the highlighted cell (or press ✓ on touch) to confirm placement.'}
-                </p>
-              )}
             </aside>
           )}
 
@@ -709,7 +603,7 @@ export function GameScreen({ rules, save, audio, onExit, onRestart }: GameScreen
                   </button>
                   <button
                     type="button"
-                    className={`hint-circle hint-tick ${snap.careerMode && snap.career?.tutorial.active && snap.career.tutorial.step === 4 ? 'tutorial-highlight' : ''}`}
+                    className="hint-circle hint-tick"
                     aria-label={`Place ${placing.label.split(' · ')[0]} here`}
                     title="Place here"
                     disabled={snap.hover ? !snap.hover.valid : false}
@@ -724,7 +618,7 @@ export function GameScreen({ rules, save, audio, onExit, onRestart }: GameScreen
               <nav className="action-bar panel-frame" aria-label="Main actions">
                 <button
                   type="button"
-                  className={`action-btn ${panel === 'build' || snap.buildTool?.kind === 'turret' || snap.buildTool?.kind === 'airbase' ? 'active' : ''} ${snap.careerMode && snap.career?.tutorial.active && snap.career.tutorial.step === 1 ? 'tutorial-highlight' : ''}`}
+                  className={`action-btn ${panel === 'build' || snap.buildTool?.kind === 'turret' || snap.buildTool?.kind === 'airbase' ? 'active' : ''}`}
                   onClick={() => togglePanel('build')}
                   aria-expanded={panel === 'build'}
                   title="Build — turrets, Airbase, Turret Workshop and Explore (B)"
@@ -758,48 +652,19 @@ export function GameScreen({ rules, save, audio, onExit, onRestart }: GameScreen
                   <span>Research</span>
                   <kbd>R</kbd>
                 </button>
-                {snap.careerMode ? (
-                  <button
-                    type="button"
-                    className={`action-btn ${careerOpen ? 'active' : ''} ${snap.career?.tutorial.completed ? '' : 'is-locked'}`}
-                    onClick={() => { setCareerTab('base'); setCareerOpen(true); }}
-                    aria-expanded={careerOpen}
-                    title="Colony — base grid, floors, power, extraction, finance and challenges (C)"
-                  >
-                    <IconShield size={21} />
-                    <span>Colony</span>
-                    <kbd>C</kbd>
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    className={`action-btn ${panel === 'base' ? 'active' : ''}`}
-                    onClick={() => togglePanel('base')}
-                    aria-expanded={panel === 'base'}
-                    title="Base — health, repairs and installation overview (C)"
-                  >
-                    <IconShield size={21} />
-                    <span>Base</span>
-                    <kbd>C</kbd>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  className={`action-btn ${panel === 'base' ? 'active' : ''}`}
+                  onClick={() => togglePanel('base')}
+                  aria-expanded={panel === 'base'}
+                  title="Base — health, repairs and installation overview (C)"
+                >
+                  <IconShield size={21} />
+                  <span>Base</span>
+                  <kbd>C</kbd>
+                </button>
               </nav>
 
-              {snap.careerMode && snap.career ? (
-                <div className={`wave-dock panel-frame career-dock ${snap.career.attack.active ? 'active' : ''}`}>
-                  <button type="button" className="wave-status-btn" onClick={() => { setCareerTab('overview'); setCareerOpen(true); }} title="Open colony overview">
-                    <span className="wave-radar" aria-hidden="true" />
-                    <span className="wave-status-copy">
-                      <b>{snap.career.attack.active ? 'Hostile raid in progress' : 'Colonisation in progress'}</b>
-                      <em>
-                        {snap.career.attack.active
-                          ? `${snap.enemiesAlive} hostile${snap.enemiesAlive === 1 ? '' : 's'} active · repairs open in Colony`
-                          : `Next raid ~${snap.career.attack.nextIn}s · ${snap.career.attacksSurvived} survived · Colony (C)`}
-                      </em>
-                    </span>
-                  </button>
-                </div>
-              ) : (
               <div className={`wave-dock panel-frame ${snap.waveActive ? 'active' : ''}`}>
                 {snap.waveActive ? (
                   <button
@@ -834,7 +699,6 @@ export function GameScreen({ rules, save, audio, onExit, onRestart }: GameScreen
                   </>
                 )}
               </div>
-              )}
             </div>
           </footer>
 
@@ -942,19 +806,6 @@ export function GameScreen({ rules, save, audio, onExit, onRestart }: GameScreen
               setCommunityView('studio');
             }}
           />
-        )}
-        {careerOpen && snap.careerMode && snap.modal === 'none' && !snap.deploy.active && (
-          <Suspense fallback={<div className="lobby-loading-overlay" role="status">Loading Colony Command…</div>}>
-            <CareerPanel
-              inGame
-              initialTab={careerTab}
-              onClose={() => setCareerOpen(false)}
-              onRevisitTutorial={() => {
-                setCareerOpen(false);
-                s.revisitCareerTutorial();
-              }}
-            />
-          </Suspense>
         )}
         {snap.modal === 'summary' && snap.summary && (
           <SummaryModal summary={snap.summary} onRestart={() => s.restartWithRules()} onExit={() => void s.quitToMenu(false)} />

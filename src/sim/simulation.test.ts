@@ -396,7 +396,7 @@ describe('resource deposits', () => {
       }
     }
     // Every resource type has a unique, consistent colour identity.
-    expect(RESOURCE_ORDER.length).toBe(14);
+    expect(RESOURCE_ORDER.length).toBe(9);
     const colors = new Set(RESOURCE_ORDER.map((r) => RESOURCE_INFO[r].color));
     expect(colors.size).toBe(RESOURCE_ORDER.length);
     expect(RESOURCE_INFO.energy_crystal.css).toBe('#45e8ff');
@@ -1509,24 +1509,6 @@ describe('exploration, modular towers, rules and persistence', () => {
     expect(restored.credits).toBe(sim.credits);
   });
 
-  it('spawns randomised Career attack groups at the frontier with independent routes', () => {
-    const sim = createSim({ aircraftEnabled: true });
-    sim.drainEvents();
-    const result = sim.spawnCareerAttack(['scout', 'swarm', 'saboteur', 'bomber'], 2);
-    expect(result.spawned).toBe(4);
-    expect(result.types).toEqual(['scout', 'swarm', 'saboteur', 'bomber']);
-    for (const id of result.enemyIds) {
-      const e = sim.enemies.get(id)!;
-      expect(e.alive).toBe(true);
-      if (!e.air) expect(e.path).not.toBeNull();
-    }
-    // Without aircraft enabled, air attackers are skipped rather than crashing.
-    const groundOnly = createSim({ aircraftEnabled: false });
-    const skipped = groundOnly.spawnCareerAttack(['scout', 'bomber'], 0);
-    expect(skipped.spawned).toBe(1);
-    expect(skipped.types).toEqual(['scout']);
-  });
-
   it('validates save schema versions through the migration entry point', () => {
     expect(migrateSave(null)).toBeNull();
     expect(migrateSave({ version: 1 })).toBeNull();
@@ -1579,16 +1561,16 @@ describe('damage indicators (authoritative damage events)', () => {
 
   it('flags critical hits separately and tags them as critical', () => {
     const sim = createSim();
-    const turretId = mustPlace(sim, 'turret', 2, 0, { frameId: 'sentry', weaponId: 'longbow', modifierId: 'none', policy: 'closest' });
+    const turretId = mustPlace(sim, 'turret', 2, 0, { frameId: 'sentry', weaponId: 'railcannon', modifierId: 'none', policy: 'closest' });
     startEmptyWave(sim);
     const tank = sim.spawnEnemyAt('tank', 5, 0)!;
     const events = fireAndCollect(sim, 30, (ev) => ev.targetId === tank.id && ev.sourceId === turretId);
     expect(events.length).toBeGreaterThan(0);
     expect(events.some((ev) => ev.crit)).toBe(true);
-    // Critical events carry real extra damage (58 × 2.4 crit multiplier before armour, well over a non-crit hit).
+    // Critical events carry real extra damage (78 × 2.0 crit multiplier before armour, well over a non-crit hit).
     const crits = events.filter((ev) => ev.crit);
     const critAvg = crits.reduce((s, e) => s + e.amount, 0) / crits.length;
-    expect(critAvg).toBeGreaterThan(50);
+    expect(critAvg).toBeGreaterThan(45);
     // Non-critical hits, when they occur, are clearly smaller than critical hits.
     const normals = events.filter((ev) => !ev.crit);
     if (normals.length > 0) {

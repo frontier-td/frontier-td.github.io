@@ -199,13 +199,13 @@ function terrainFor(seed: number, x: number, y: number, biome: BiomeId): Terrain
 // ---------------------------------------------------------------------------
 
 const BIOME_RESOURCES: Record<BiomeId, ResourceType[]> = {
-  0: ['iron', 'copper', 'coal', 'stone', 'water', 'fuel', 'energy_crystal'],
-  1: ['copper', 'fuel', 'rare_earth', 'tungsten', 'aluminium', 'water'],
-  2: ['energy_crystal', 'titanium', 'rare_earth', 'copper', 'water', 'stone'],
-  3: ['titanium', 'rare_earth', 'quantum', 'tungsten', 'aluminium', 'stone'],
-  4: ['iron', 'tungsten', 'titanium', 'rare_earth', 'coal', 'stone'],
-  5: ['fuel', 'tungsten', 'quantum', 'advanced_alloy', 'coal'],
-  6: ['energy_crystal', 'fuel', 'quantum', 'copper', 'water'],
+  0: ['iron', 'copper', 'fuel', 'energy_crystal'],
+  1: ['copper', 'fuel', 'rare_earth', 'tungsten'],
+  2: ['energy_crystal', 'titanium', 'rare_earth', 'copper'],
+  3: ['titanium', 'rare_earth', 'quantum', 'tungsten'],
+  4: ['iron', 'tungsten', 'titanium', 'rare_earth'],
+  5: ['fuel', 'tungsten', 'quantum', 'advanced_alloy'],
+  6: ['energy_crystal', 'fuel', 'quantum', 'copper'],
 };
 
 const OBSTACLE_KIND_BY_BIOME: Record<BiomeId, ObstacleKind> = {

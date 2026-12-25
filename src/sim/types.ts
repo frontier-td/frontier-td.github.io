@@ -12,13 +12,9 @@ export type SimStatus = 'playing' | 'victory' | 'defeat';
 // Rules
 // ---------------------------------------------------------------------------
 
-export type GameMode = 'arcade' | 'career';
-
 export interface GameRules {
   presetId: string;
   presetName: string;
-  /** Career rules carry colony economy, research unlocks and randomised attacks. Omitted means Arcade. */
-  mode?: GameMode;
   startingCredits: number;
   baseHealth: number;
   /** 0 means endless. */

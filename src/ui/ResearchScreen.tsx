@@ -54,15 +54,6 @@ const DOMAIN_LABELS: Record<string, string> = {
   environment: 'Environment',
   abilities: 'Abilities',
   general: 'General',
-  colony: 'Colony',
-  extraction: 'Extraction',
-  logistics: 'Logistics',
-  industry: 'Industry',
-  energy: 'Energy',
-  defence: 'Defence',
-  water: 'Water systems',
-  salvage: 'Salvage',
-  finance: 'Finance',
 };
 
 const EFFECT_LABELS: Record<string, string> = {
@@ -80,34 +71,12 @@ const EFFECT_LABELS: Record<string, string> = {
   yield: 'Resource yield',
   capacity: 'Capacity',
   ability: 'Ability power',
-  extractionSpeed: 'Extraction speed',
-  extractionYield: 'Extraction yield',
-  carryCapacity: 'Carrying capacity',
-  travelSpeed: 'Travel speed',
-  automation: 'Automation slots',
-  productionSpeed: 'Production speed',
-  materialEfficiency: 'Material efficiency',
-  productionCapacity: 'Production capacity',
-  powerGeneration: 'Power generation',
-  powerStorage: 'Power storage',
-  powerEfficiency: 'Power efficiency',
-  storageCapacity: 'Storage capacity',
-  waterEfficiency: 'Water efficiency',
-  salvageYield: 'Salvage yield',
-  sellBonus: 'Sale prices',
-  importDiscount: 'Import costs',
-  operatingCost: 'Operating costs',
-  constructionSpeed: 'Construction speed',
-  floorEfficiency: 'Floor efficiency',
-  researchSpeed: 'Research speed',
-  weaponUnlock: 'Weapon unlock',
 };
 
 export function effectText(effect: Pick<ResolvedResearchModifier, 'type' | 'domain' | 'value' | 'unit' | 'target'>): string {
   const label = EFFECT_LABELS[effect.type] ?? effect.type;
   const domain = DOMAIN_LABELS[effect.domain] ?? effect.domain;
   const target = effect.target ? ` (${effect.target.split(':').pop()})` : '';
-  if (effect.type === 'weaponUnlock') return `Unlocks ${effect.target ? effect.target.split(':').pop() : 'a weapon'} for manufacturing and deployment`;
   if (effect.unit === 'flat') return `+${effect.value} ${label} · ${domain}${target}`;
   if (effect.unit === 'multiplier') return `×${effect.value} ${label} · ${domain}${target}`;
   const sign = effect.value >= 0 ? '+' : '−';

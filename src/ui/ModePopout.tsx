@@ -61,7 +61,7 @@ export function ModePopout({ state, hasSave, saveLoading, onChange, onClose }: M
               </span>
               <span className="mp-cat-copy">
                 <b>Solo</b>
-                <em>Career campaigns and focused Arcade battles.</em>
+                <em>Focused Arcade battles with clear rules and a fresh battlefield.</em>
               </span>
               <RadioMark selected={state.mode === 'solo'} />
             </button>
@@ -87,7 +87,7 @@ export function ModePopout({ state, hasSave, saveLoading, onChange, onClose }: M
             <div className="mp-detail">
               <div className="mp-detail-head">
                 <h3>Solo experience</h3>
-                <span>{hasSave ? 'Saved career found' : saveLoading ? 'Checking saved career…' : 'No saved career yet'}</span>
+                <span>{hasSave ? 'Saved run found' : saveLoading ? 'Checking saved run…' : 'Ready to deploy'}</span>
               </div>
               <div className="mp-options" role="radiogroup" aria-label="Solo mode">
                 {SOLO_MODES.map((option) => {

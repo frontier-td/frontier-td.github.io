@@ -14,8 +14,6 @@ import {
   awardAchievement,
   awardExperience,
   getPlayerProfile,
-  grantResearchPoints,
-  renamePlayerProfile,
   replaceProgressionForTests,
 } from './profileService';
 import { analyzeResearchStages, researchManager } from './ResearchService';
@@ -368,7 +366,7 @@ describe('research content and procedural layout', () => {
     // Core stages only use supported declarative effect types/domains.
     for (const stage of coreRegistry.research.stages()) {
       for (const effect of stage.effects) {
-        expect(['towers', 'walls', 'traps', 'weapons', 'projectiles', 'resources', 'vehicles', 'terrain', 'environment', 'abilities', 'general', 'colony', 'extraction', 'logistics', 'industry', 'energy', 'defence', 'water', 'salvage', 'finance']).toContain(effect.domain);
+        expect(['towers', 'walls', 'traps', 'weapons', 'projectiles', 'resources', 'vehicles', 'terrain', 'environment', 'abilities', 'general']).toContain(effect.domain);
         expect(effect.value).toBeGreaterThanOrEqual(-1000);
         expect(effect.value).toBeLessThanOrEqual(1000);
       }
@@ -383,45 +381,5 @@ describe('research content and procedural layout', () => {
     );
     (info.unlockedResearch as string[]).push('core:tampered');
     expect(p.unlockedResearch).not.toContain('core:tampered');
-  });
-});
-
-describe('direct research points and offline profile name', () => {
-  it('grants challenge/lab research points idempotently without inventing XP or levels', () => {
-    const first = grantResearchPoints({ amount: 3, source: 'challenge', reason: 'Test challenge', idempotencyKey: 'challenge:test:rp' }, 2000);
-    expect(first.ok).toBe(true);
-    expect(first.awarded).toBe(3);
-    expect(getPlayerProfile().researchPoints).toBe(3);
-    expect(getPlayerProfile().bonusResearchPointsEarned).toBe(3);
-    expect(getPlayerProfile().totalResearchPointsEarned).toBe(3);
-    expect(getPlayerProfile().level).toBe(0);
-    expect(getPlayerProfile().totalExperienceEarned).toBe(0);
-    const duplicate = grantResearchPoints({ amount: 3, source: 'challenge', reason: 'Test challenge', idempotencyKey: 'challenge:test:rp' }, 2001);
-    expect(duplicate.ok).toBe(false);
-    expect(duplicate.duplicate).toBe(true);
-    expect(getPlayerProfile().researchPoints).toBe(3);
-    expect(grantResearchPoints({ amount: 0, source: 'challenge', reason: 'bad' }).ok).toBe(false);
-    expect(grantResearchPoints({ amount: -2, source: 'challenge', reason: 'bad' }).ok).toBe(false);
-    // Survives persistence normalisation and can be spent through the central research purchase.
-    const normalized = normalizeProgressionRecord(JSON.parse(JSON.stringify({ ...createInitialRecord(1000), profile: getPlayerProfile() })), 3000);
-    expect(normalized.profile.researchPoints).toBe(3);
-    expect(normalized.profile.bonusResearchPointsEarned).toBe(3);
-    expect(researchManager.unlock('core:career-finance-1').ok).toBe(true);
-    expect(getPlayerProfile().researchPoints).toBe(2);
-    expect(getPlayerProfile().totalResearchPointsSpent).toBe(1);
-    expect(getPlayerProfile().level).toBe(0);
-    const saved = normalizeProgressionRecord(JSON.parse(JSON.stringify({ ...createInitialRecord(1000), profile: getPlayerProfile() })), 4000);
-    expect(saved.profile.researchPoints).toBe(2);
-  });
-
-  it('renames the offline profile with validation and no network access', () => {
-    expect(renamePlayerProfile('   ').ok).toBe(false);
-    expect(renamePlayerProfile('x').ok).toBe(false);
-    const res = renamePlayerProfile('  Iron Warden  ', 5000);
-    expect(res.ok).toBe(true);
-    expect(res.username).toBe('Iron Warden');
-    expect(getPlayerProfile().username).toBe('Iron Warden');
-    expect(getPlayerProfile().level).toBe(0);
-    expect(getPlayerProfile().totalExperienceEarned).toBe(0);
   });
 });

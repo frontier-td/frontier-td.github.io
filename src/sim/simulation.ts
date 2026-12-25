@@ -2641,35 +2641,6 @@ export class Simulation {
     return { ok: false, reason: 'No reachable spawn point for the enemy' };
   }
 
-  /**
-   * Spawns a randomised hostile attack group at the frontier boundary. Each
-   * enemy receives its own route evaluation through the normal pathfinder, so
-   * group members spread across alternate routes instead of following blindly.
-   */
-  spawnCareerAttack(types: readonly EnemyType[], tier = 0): { spawned: number; enemyIds: number[]; types: EnemyType[] } {
-    const enemyIds: number[] = [];
-    const spawnedTypes: EnemyType[] = [];
-    if (this.status !== 'playing' || this.deploying || !this.hasBase()) return { spawned: 0, enemyIds, types: spawnedTypes };
-    // Career threat scales with attack tier through the existing wave curve.
-    this.wave = Math.max(1, tier * 2 + 1);
-    const gates = 4;
-    for (let i = 0; i < types.length; i++) {
-      const type = types[i];
-      if (!ENEMIES[type]) continue;
-      if (ENEMIES[type].air && !this.rules.aircraftEnabled) continue;
-      // Try each gate in a rotated order so groups enter from varied directions.
-      let enemy: Enemy | null = null;
-      for (let attempt = 0; attempt < gates && !enemy; attempt++) {
-        enemy = this.spawnEnemy(type, (i + attempt) % gates);
-      }
-      if (enemy) {
-        enemyIds.push(enemy.id);
-        spawnedTypes.push(type);
-      }
-    }
-    return { spawned: enemyIds.length, enemyIds, types: spawnedTypes };
-  }
-
   update(dt: number): void {
     if (this.status !== 'playing' || this.deploying) return;
     this.time += dt;

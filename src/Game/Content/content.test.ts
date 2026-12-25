@@ -11,13 +11,13 @@ describe('data-driven core content', () => {
   it('loads every domain from repository JSON through the shared registry', () => {
     expect(coreContent.failed).toBe(0);
     expect(coreRegistry.totalCount()).toBeGreaterThan(80);
-    expect(coreRegistry.towers.weapons().length).toBe(16);
+    expect(coreRegistry.towers.weapons().length).toBe(12);
     expect(coreRegistry.towers.frames().length).toBe(3);
     expect(coreRegistry.towers.modifiers().length).toBe(3);
     expect(coreRegistry.enemies.enemies().length).toBe(7);
     expect(coreRegistry.traps.traps().length).toBe(4);
     expect(coreRegistry.walls.all().length).toBe(2);
-    expect(coreRegistry.resources.resources().length).toBe(14);
+    expect(coreRegistry.resources.resources().length).toBe(9);
     expect(coreRegistry.terrain.biomes().length).toBe(7);
     expect(coreRegistry.projectiles.all().length).toBe(12);
     expect(coreRegistry.abilities.size).toBeGreaterThan(5);
@@ -36,7 +36,7 @@ describe('data-driven core content', () => {
     expect(WEAPONS.autocannon.name).toBe('Autocannon');
     expect(WEAPONS.autocannon.id).toBe('core:autocannon');
     expect(WEAPONS['core:railcannon'].name).toBe('Rail Cannon');
-    expect(Object.keys(WEAPONS)).toHaveLength(16);
+    expect(Object.keys(WEAPONS)).toHaveLength(12);
     expect(ENEMIES.colossus.boss?.components).toHaveLength(4);
     expect(FRAMES.sentry.hp).toBe(180);
     expect(TRAP_DEFS.roadway.cost).toBe(40);
@@ -54,7 +54,7 @@ describe('data-driven core content', () => {
     expect(RESOURCE_ORDER[0]).toBe('iron');
     expect(RESOURCE_INFO.iron.name).toBe('Iron');
     expect(RESOURCE_INFO['core:iron'].css).toBe('#ffa24d');
-    expect(RESOURCE_ORDER).toHaveLength(14);
+    expect(RESOURCE_ORDER).toHaveLength(9);
   });
 
   it('validates identifiers and namespace rules', () => {

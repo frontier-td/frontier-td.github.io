@@ -17,7 +17,6 @@ import { formatCredits, formatNumber } from '../format';
 import { LOBBY_ART } from './lobbyArt';
 import { dismissProgressionNotice } from '../Game/Progression/profileService';
 import { useProgression } from '../Game/Progression/useProgression';
-import { useCareer } from '../Game/Career/careerService';
 import { ModePopout } from './ModePopout';
 import { IconCheck, IconChevronDown, IconLock, IconPlay, IconTrash, IconUsers } from './icons';
 
@@ -26,18 +25,14 @@ interface LobbyPlayProps {
   save: SaveGame | null;
   saveLoading: boolean;
   onChange: (patch: Partial<LobbyState>) => void;
-  onStartCareer: () => void;
-  onNewCareer: () => void;
   onContinue: (save: SaveGame) => void;
   onDiscardSave: () => void;
   onDeployArcade: (rules: GameRules) => void;
   onOpenResearch: () => void;
-  onOpenCareer: () => void;
 }
 
-export function LobbyPlay({ state, save, saveLoading, onChange, onStartCareer, onNewCareer, onContinue, onDiscardSave, onDeployArcade, onOpenResearch, onOpenCareer }: LobbyPlayProps) {
+export function LobbyPlay({ state, save, saveLoading, onChange, onContinue, onDiscardSave, onDeployArcade, onOpenResearch }: LobbyPlayProps) {
   const progression = useProgression();
-  const { state: colony } = useCareer();
   const profile = progression.profile;
   const latestLevelUp = progression.notices[progression.notices.length - 1];
   const xpRatio = Math.min(1, profile.experience / Math.max(1, profile.experienceToNextLevel));
@@ -51,52 +46,19 @@ export function LobbyPlay({ state, save, saveLoading, onChange, onStartCareer, o
   const server = serverType(state.multiplayerServerType);
   const multiMode = multiplayerMode(state.multiplayerMode);
 
-  const career = state.mode === 'solo' && state.soloMode === 'career';
-  const arcadeSelected = state.mode === 'solo' && state.soloMode === 'arcade';
   const multiplayer = state.mode === 'multiplayer';
 
   const savedBase = save?.sim.structures.find((structure) => structure.kind === 'base');
   const savedBaseHp = savedBase?.hp ?? save?.rules.baseHealth ?? 0;
 
-  let actionLabel = 'Start Career';
-  let actionNote = 'Opens a short briefing to choose difficulty and rules before you deploy.';
+  let actionLabel = 'Play Arcade';
+  let actionNote = `${arcade.meta} · Starts immediately with ${arcade.name} rules.`;
   let actionDisabled = false;
   let actionUnavailable = false;
-  let action: () => void = onStartCareer;
+  let action: () => void = () => onDeployArcade(buildArcadeRules(state.arcadeType));
   let ActionIcon = IconPlay;
 
-  if (career) {
-    if (colony.gameOver.active) {
-      actionLabel = 'Colony Collapsed';
-      actionNote = colony.gameOver.reason ?? 'The colony has failed. Review the collapse or import a save.';
-      action = onOpenCareer;
-    } else if (save && save.rules.mode === 'career') {
-      actionLabel = 'Continue Colony';
-      actionNote = `${save.rules.presetName} · ${colony.base.deployed ? `Command base · ${formatCredits(colony.currency)}` : 'Base deployment pending'} · ${colony.stats.attacksSurvived} attacks survived · ${formatNumber(Math.ceil(savedBaseHp))} base HP`;
-      action = () => onContinue(save);
-    } else if (save) {
-      actionLabel = 'Continue Career';
-      actionNote = `${save.rules.presetName} · Wave ${save.sim.wave}${save.rules.totalWaves > 0 ? ` of ${save.rules.totalWaves}` : ' · Endless'} · ${formatNumber(Math.ceil(savedBaseHp))} base HP · ${formatCredits(save.sim.credits)}`;
-      action = () => onContinue(save);
-    } else if (saveLoading) {
-      actionLabel = 'Checking career…';
-      actionNote = 'Looking for a saved campaign on this device.';
-      actionDisabled = true;
-      action = () => undefined;
-    } else if (colony.base.deployed) {
-      actionLabel = 'Resume Colony';
-      actionNote = `Command base established · ${formatCredits(colony.currency)} funds · ${colony.columns.length} column${colony.columns.length === 1 ? '' : 's'} · ${colony.stats.attacksSurvived} attacks survived`;
-      action = onStartCareer;
-    } else {
-      actionLabel = 'Start Colony';
-      actionNote = 'Choose a base site, place your first turret, then grow an industrial colony.';
-      action = onStartCareer;
-    }
-  } else if (arcadeSelected) {
-    actionLabel = 'Play Arcade';
-    actionNote = `${arcade.meta} · Starts immediately with ${arcade.name} rules.`;
-    action = () => onDeployArcade(buildArcadeRules(state.arcadeType));
-  } else if (multiplayer) {
+  if (multiplayer) {
     actionLabel = 'Find Match';
     actionNote = `${server.name}: ${server.availability}`;
     actionDisabled = true;
@@ -163,7 +125,7 @@ export function LobbyPlay({ state, save, saveLoading, onChange, onStartCareer, o
           <p className="lobby-mode-desc">{summary.description}</p>
         </div>
 
-        {arcadeSelected && (
+        {!multiplayer && (
           <div className="lobby-inline-block lobby-arcade-block" aria-labelledby="lobby-arcade-label">
             <div className="lobby-inline-head">
               <span className="lobby-inline-label" id="lobby-arcade-label">
@@ -268,39 +230,18 @@ export function LobbyPlay({ state, save, saveLoading, onChange, onStartCareer, o
             {actionNote}
           </p>
 
-          {career && (
-            <div className="lobby-save-row lobby-colony-row">
-              <div className="lobby-save-copy">
-                <span className="lobby-save-label">Colony Command</span>
-                <b>
-                  {colony.base.deployed
-                    ? `${colony.columns.length} column${colony.columns.length === 1 ? '' : 's'} · ${colony.stats.floorsBuilt} floor${colony.stats.floorsBuilt === 1 ? '' : 's'} · ${formatCredits(colony.currency)} · ${colony.power.deficit ? 'power deficit' : 'power stable'}`
-                    : colony.tutorial.completed
-                      ? 'Tutorial complete — no colony established yet'
-                      : 'Tutorial pending — deploy a colony from Play'}
-                </b>
-              </div>
-              <div className="lobby-save-actions">
-                <button type="button" className="lobby-text-btn" onClick={onOpenCareer}>
-                  Open Colony Command
-                </button>
-              </div>
-            </div>
-          )}
-
-          {career && save && (
+          {!multiplayer && save && (
             <div className="lobby-save-row">
               <div className="lobby-save-copy">
-                <span className="lobby-save-label">Saved career</span>
+                <span className="lobby-save-label">Saved run</span>
                 <b>
-                  {save.rules.mode === 'career'
-                    ? `${save.rules.presetName} · Colony session · ${formatNumber(Math.ceil(savedBaseHp))} base HP`
-                    : `${save.rules.presetName} · Wave ${save.sim.wave}${waveTotal}`}
+                  {save.rules.presetName} · Wave {save.sim.wave}
+                  {waveTotal} · {formatNumber(Math.ceil(savedBaseHp))} base HP · {formatCredits(save.sim.credits)}
                 </b>
               </div>
               <div className="lobby-save-actions">
-                <button type="button" className="lobby-text-btn" onClick={onNewCareer}>
-                  New career
+                <button type="button" className="lobby-text-btn" onClick={() => onContinue(save)}>
+                  Continue run
                 </button>
                 <span className="lobby-save-divider" aria-hidden="true" />
                 <button

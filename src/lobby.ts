@@ -10,7 +10,7 @@ import { buildRules, type RulesDraft } from './sim/rules';
 
 export type LobbySection = 'play' | 'research' | 'mods' | 'settings';
 export type LobbyMode = 'solo' | 'multiplayer';
-export type SoloMode = 'career' | 'arcade';
+export type SoloMode = 'arcade';
 export type ArcadeGameType = 'quick-survival' | 'endless' | 'daily';
 export type MultiplayerServerType = 'community' | 'official';
 export type MultiplayerMode = 'team-survival' | 'pvp' | 'team-vs-team' | 'pve';
@@ -42,7 +42,7 @@ export const DEFAULT_PLAYER_IDENTITY: PlayerIdentity = {
 export const DEFAULT_LOBBY_STATE: LobbyState = {
   activeSection: 'play',
   mode: 'solo',
-  soloMode: 'career',
+  soloMode: 'arcade',
   arcadeType: 'quick-survival',
   multiplayerServerType: 'community',
   multiplayerMode: 'team-survival',
@@ -64,14 +64,6 @@ export interface SoloModeOption {
 }
 
 export const SOLO_MODES: readonly SoloModeOption[] = [
-  {
-    id: 'career',
-    name: 'Career',
-    kicker: 'Long-term progression',
-    blurb: 'Build a lasting command and advance through increasingly dangerous campaigns.',
-    detail:
-      'Career is the long-form frontier experience: persistent progression, research and unlocks, custom tower development, harder challenges and long-term objectives. Every campaign can be tuned before deployment.',
-  },
   {
     id: 'arcade',
     name: 'Arcade',
@@ -210,24 +202,14 @@ export const SECTION_SCENES: Record<Exclude<LobbySection, 'play'>, LobbyScene> =
 /** Chooses the environmental scene for the current lobby destination and mode. */
 export function lobbyScene(state: LobbyState): LobbyScene {
   if (state.activeSection !== 'play') return SECTION_SCENES[state.activeSection];
-  if (state.mode === 'solo') return state.soloMode === 'career' ? 'grassland' : 'desert';
+  if (state.mode === 'solo') return 'desert';
   return state.multiplayerServerType === 'official' ? 'snow' : 'battlefield';
 }
 
 /** Short plain-language summary used under the selected mode title. */
-export function lobbySelectionSummary(state: LobbyState, hasSave: boolean): { modeLabel: string; title: string; kicker: string; description: string } {
+export function lobbySelectionSummary(state: LobbyState, _hasSave: boolean): { modeLabel: string; title: string; kicker: string; description: string } {
   if (state.mode === 'solo') {
     const option = soloMode(state.soloMode);
-    if (option.id === 'career') {
-      return {
-        modeLabel: 'Solo',
-        title: 'Career',
-        kicker: option.kicker,
-        description: hasSave
-          ? 'Your campaign is saved on this device. Continue where you left off, or plan a fresh deployment.'
-          : 'Build a lasting command, unlock new technology and hold the frontier across a full campaign.',
-      };
-    }
     const arcade = arcadeType(state.arcadeType);
     return {
       modeLabel: 'Solo',
