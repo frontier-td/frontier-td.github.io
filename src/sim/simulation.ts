@@ -17,6 +17,7 @@ import type {
   PlayerAircraft,
   Projectile,
   ResourceType,
+  RoadwayStructure,
   SerializedSim,
   SimEvent,
   SimStats,
@@ -25,6 +26,7 @@ import type {
   Structure,
   TargetingMode,
   TowerWarning,
+  TrapKind,
   TurretConfig,
   TurretStats,
   TurretStructure,
@@ -45,9 +47,13 @@ import {
   ENEMIES,
   ENEMY_MOVEMENT,
   FRAMES,
+  LAVA_COAT_DPS,
+  LAVA_COAT_DURATION,
   MAX_UPGRADE_LEVEL,
   MODIFIERS,
+  ROADWAY_COST,
   SELL_REFUND,
+  TRAP_DEFS,
   WALL_COST,
   WALL_HP,
   WEAPONS,
@@ -75,9 +81,9 @@ import {
   biomeLabel,
   cellKey,
   hash01,
-  localCoord,
+  type Chunk,
 } from './world';
-import { bfsReach, findPath, type AStarResult, type Cell } from './pathfinding';
+import { bfsReach, cellId, findPath, type AStarResult, type Cell } from './pathfinding';
 import { RNG } from './rng';
 
 export const FIXED_DT = 1 / 60;
@@ -92,7 +98,7 @@ const SABOTAGE_WEAPONS: readonly WeaponId[] = ['railcannon', 'plasma_mortar', 'r
 const SABOTAGE_COST = 0.8;
 const MAX_TURRET_METRICS_TIME = 600;
 
-export type BuildableKind = 'wall' | 'turret' | 'airbase';
+export type BuildableKind = 'wall' | 'turret' | 'airbase' | 'trap' | 'roadway';
 
 export interface PlacementCheck {
   ok: boolean;
@@ -205,6 +211,10 @@ export class Simulation {
   readonly world: ChunkedWorld;
   /** cellKey -> structure id (or BLOCK_SENTINEL while validating routes). */
   occupancy = new Map<string, number>();
+  /** Numeric mirror of occupancy used by the A* hot path (avoids string keys per neighbour). */
+  private occupancyNum = new Map<number, number>();
+  /** Chunk lookup cache for route costing, keyed by numeric chunk coords. */
+  private routeChunkCache = new Map<number, Chunk>();
 
   time = 0;
   tick = 0;
@@ -223,6 +233,8 @@ export class Simulation {
   events: SimEvent[] = [];
   /** Per-enemy progress tracker used to recover any unit that stops making headway. */
   private stuckWatch = new Map<number, { x: number; y: number; t: number }>();
+  /** Caps heavy A* route evaluations per simulation tick so periodic re-planning never causes a frame spike. */
+  private routeBudget = 2;
 
   wave = 1;
   waveActive = false;
@@ -302,7 +314,10 @@ export class Simulation {
 
   private fillOccupancy(s: { x: number; y: number; w: number; h: number }, id: number): void {
     for (let yy = s.y; yy < s.y + s.h; yy++) {
-      for (let xx = s.x; xx < s.x + s.w; xx++) this.occupancy.set(cellKey(xx, yy), id);
+      for (let xx = s.x; xx < s.x + s.w; xx++) {
+        this.occupancy.set(cellKey(xx, yy), id);
+        this.occupancyNum.set(cellId(xx, yy), id);
+      }
     }
   }
 
@@ -311,6 +326,7 @@ export class Simulation {
       for (let xx = s.x; xx < s.x + s.w; xx++) {
         const k = cellKey(xx, yy);
         if (this.occupancy.get(k) === s.id) this.occupancy.delete(k);
+        if (this.occupancyNum.get(cellId(xx, yy)) === s.id) this.occupancyNum.delete(cellId(xx, yy));
       }
     }
   }
@@ -444,7 +460,12 @@ export class Simulation {
 
   private passableForRoute(x: number, y: number): boolean {
     if (!this.world.isExplored(x, y)) return false;
-    if (this.occupancy.has(cellKey(x, y))) return false;
+    const id = this.occupancy.get(cellKey(x, y));
+    if (id !== undefined) {
+      // Vanishing roadways are drivable traps, not obstacles: they never block a route.
+      const s = id >= 0 ? this.structures.get(id) : undefined;
+      if (!s || s.kind !== 'roadway') return false;
+    }
     return this.world.isPassableTerrain(x, y);
   }
 
@@ -485,22 +506,27 @@ export class Simulation {
     return { x: cx, y: cy, w: 1, h: 1 };
   }
 
-  costFor(kind: BuildableKind, config?: TurretConfig): number {
+  costFor(kind: BuildableKind, config?: TurretConfig, trapType?: TrapKind): number {
     if (kind === 'wall') return WALL_COST;
     if (kind === 'airbase') return AIRBASE_COST;
+    if (kind === 'roadway') return TRAP_DEFS.roadway.cost;
+    if (kind === 'trap') return TRAP_DEFS[trapType ?? 'roadway'].cost;
     return config ? turretCost(config) : 0;
   }
 
-  hpFor(kind: BuildableKind, config?: TurretConfig): number {
+  hpFor(kind: BuildableKind, config?: TurretConfig, trapType?: TrapKind): number {
     if (kind === 'wall') return WALL_HP;
     if (kind === 'airbase') return AIRBASE_HP;
+    if (kind === 'roadway') return TRAP_DEFS.roadway.hp;
+    if (kind === 'trap') return TRAP_DEFS[trapType ?? 'roadway'].hp;
     return config ? FRAMES[config.frameId].hp : 0;
   }
 
-  canPlace(kind: BuildableKind, cx: number, cy: number, config?: TurretConfig): PlacementCheck {
+  canPlace(kind: BuildableKind, cx: number, cy: number, config?: TurretConfig, trapType?: TrapKind): PlacementCheck {
     const fp = this.footprintFor(kind, cx, cy);
-    const cost = this.costFor(kind, config);
-    const hp = this.hpFor(kind, config);
+    const cost = this.costFor(kind, config, trapType);
+    const hp = this.hpFor(kind, config, trapType);
+    const isTrap = kind === 'trap' || kind === 'roadway';
     const fail = (reason: string): PlacementCheck => ({ ok: false, reason, cost, footprint: fp, hp });
     if (this.deploying) return fail('Deploy the command base first');
     if (this.status !== 'playing') return fail('Mission ended');
@@ -529,21 +555,36 @@ export class Simulation {
       if (Math.hypot(e.x - nx, e.y - ny) < radius + 0.08) return fail('Enemy in the way');
     }
     if (this.credits < cost) return fail(`Insufficient credits — need £${Math.ceil(cost - this.credits)} more`);
-    if (!this.routesIntact(fp)) return fail('Denied — permanent construction cannot seal the last route to the base');
+    // Traps are drivable, so they never seal a route.
+    if (!isTrap && !this.routesIntact(fp)) return fail('Denied — permanent construction cannot seal the last route to the base');
     return { ok: true, cost, footprint: fp, hp };
   }
 
-  placeStructure(kind: BuildableKind, cx: number, cy: number, config?: TurretConfig): PlacementResult {
-    const check = this.canPlace(kind, cx, cy, config);
+  placeStructure(kind: BuildableKind, cx: number, cy: number, config?: TurretConfig, trapType?: TrapKind): PlacementResult {
+    const check = this.canPlace(kind, cx, cy, config, trapType);
     if (!check.ok) return { ok: false, reason: check.reason };
     const id = this.allocId();
     const fp = check.footprint;
     const common = { id, x: fp.x, y: fp.y, w: fp.w, h: fp.h, hp: check.hp, maxHp: check.hp };
+    const isTrap = kind === 'trap' || kind === 'roadway';
     let s: Structure;
     if (kind === 'wall') {
       s = { ...common, kind: 'wall' } satisfies WallStructure;
     } else if (kind === 'airbase') {
       s = { ...common, kind: 'airbase', totalCost: check.cost } satisfies AirbaseStructure;
+    } else if (isTrap) {
+      const chosen: TrapKind = kind === 'roadway' ? 'roadway' : (trapType ?? 'roadway');
+      s = {
+        ...common,
+        kind: 'roadway',
+        trapType: chosen,
+        totalCost: check.cost,
+        passes: 0,
+        cooldown: 0,
+        seen: [],
+        snaps: 0,
+        level: 0,
+      } satisfies RoadwayStructure;
     } else {
       const cfg = config as TurretConfig;
       s = {
@@ -572,7 +613,7 @@ export class Simulation {
     this.fillOccupancy(s, id);
     this.gridVersion++;
     if (kind === 'wall') this.stats.wallsBuilt++;
-    this.emit({ type: 'place', kind, x: fp.x, y: fp.y });
+    this.emit({ type: 'place', kind: s.kind, x: fp.x, y: fp.y });
     return { ok: true, id, cost: check.cost, x: fp.x, y: fp.y };
   }
 
@@ -611,6 +652,22 @@ export class Simulation {
     // Let the player see fresh performance data after investing in the tower.
     s.lastMetrics = emptyMetrics();
     s.metrics = emptyMetrics();
+    this.emit({ type: 'upgrade', x: s.x, y: s.y });
+    return { ok: true, cost };
+  }
+
+  /** Upgrades a Vanishing Roadway to offset the late-wave slowdown (max level 3). */
+  upgradeRoadway(id: number): { ok: boolean; reason?: string; cost?: number } {
+    const s = this.structures.get(id);
+    if (!s || s.kind !== 'roadway') return { ok: false, reason: 'Not a vanishing roadway' };
+    const level = s.level ?? 0;
+    if (level >= MAX_UPGRADE_LEVEL) return { ok: false, reason: 'Already at maximum level' };
+    const cost = this.roadwayUpgradeCost(level);
+    if (this.credits < cost) return { ok: false, reason: `Insufficient credits — need £${Math.ceil(cost - this.credits)} more` };
+    this.credits -= cost;
+    this.stats.creditsSpent += cost;
+    s.totalCost += cost;
+    s.level = level + 1;
     this.emit({ type: 'upgrade', x: s.x, y: s.y });
     return { ok: true, cost };
   }
@@ -974,6 +1031,15 @@ export class Simulation {
     t.cooldown = 1 / stats.fireRate;
   }
 
+  /** Coats a ground vehicle in molten rock: a strong, sticky burn that refreshes on every hit. */
+  private coatInLava(e: Enemy, sourceId?: number): void {
+    if (!e.alive) return;
+    e.burnUntil = Math.max(e.burnUntil, this.time + LAVA_COAT_DURATION);
+    e.burnDps = Math.max(e.burnDps, LAVA_COAT_DPS);
+    if (sourceId !== undefined) e.burnSourceId = sourceId;
+    if (e.burnTick <= 0) e.burnTick = BURN_TICK;
+  }
+
   private registerTurretHit(t: TurretStructure): void {
     t.shotsHit++;
     t.metrics.hits++;
@@ -982,7 +1048,8 @@ export class Simulation {
   private canGroundOccupy(x: number, y: number): boolean {
     const cx = Math.floor(x);
     const cy = Math.floor(y);
-    if (this.structureAtCell(cx, cy)) return false;
+    const s = this.structureAtCell(cx, cy);
+    if (s && s.kind !== 'roadway') return false;
     return this.world.isPassableTerrain(cx, cy);
   }
 
@@ -1399,13 +1466,13 @@ export class Simulation {
   }
 
   private damageStructure(s: Structure, amount: number): void {
-    if (s.kind === 'base' || s.kind === 'wall') return;
+    if (s.kind === 'base' || s.kind === 'wall' || s.kind === 'roadway') return;
     s.hp -= amount;
     const cx = s.x + s.w / 2;
     const cy = s.y + s.h / 2;
     this.emit({ type: 'structureHit', x: cx, y: cy, by: 'saboteur' });
     if (s.hp > 0) return;
-    const name = s.kind === 'airbase' ? 'Airbase' : WEAPONS[s.config.weaponId].name;
+    const name = s.kind === 'airbase' ? 'Airbase' : s.kind === 'turret' ? WEAPONS[s.config.weaponId].name : 'Roadway';
     if (s.kind === 'airbase') this.playerAircraft = this.playerAircraft.filter((a) => a.airbaseId !== s.id);
     const kind = s.kind;
     const id = s.id;
@@ -1417,12 +1484,24 @@ export class Simulation {
   // Enemy routing — independent, terrain-aware and congestion-aware
   // -------------------------------------------------------------------------
 
+  private routeChunkAt(x: number, y: number): Chunk {
+    const cx = x >> 5;
+    const cy = y >> 5;
+    const key = (cx + 32768) * 65536 + (cy + 32768);
+    let chunk = this.routeChunkCache.get(key);
+    if (!chunk) {
+      chunk = this.world.getChunk(cx, cy);
+      this.routeChunkCache.set(key, chunk);
+    }
+    return chunk;
+  }
+
   private cellRouteCost(type: EnemyType, x: number, y: number, allowWalls: boolean, allowObstacles: boolean, congestion: Map<string, number> | null, jitter: number, jitterSeed: number): number {
-    const key = cellKey(x, y);
-    const sid = this.occupancy.get(key);
+    const cid = cellId(x, y);
+    const sid = this.occupancyNum.get(cid);
     if (sid !== undefined) {
       const s = this.structures.get(sid);
-      if (s) {
+      if (s && s.kind !== 'roadway') {
         if (allowWalls) {
           if (s.kind === 'wall') return WALL_BREACH_COST;
           // Saboteurs also route through (and wreck) long-range emplacements and Airbases.
@@ -1430,9 +1509,10 @@ export class Simulation {
         }
         return Infinity;
       }
+      // Roadways are driven over like open ground; fall through to terrain + congestion costs.
     }
-    const chunk = this.world.chunkAtCell(x, y);
-    const li = localCoord(y) * 32 + localCoord(x);
+    const chunk = this.routeChunkAt(x, y);
+    const li = (y & 31) * 32 + (x & 31);
     const obsId = chunk.obstacleCells.get(li);
     if (obsId) {
       if (allowObstacles) {
@@ -1449,7 +1529,7 @@ export class Simulation {
     let cost = baseCost;
     const profile = ENEMY_MOVEMENT[type];
     if (congestion && profile.congestion > 0) {
-      const n = congestion.get(key) ?? 0;
+      const n = congestion.get(cellKey(x, y)) ?? 0;
       if (n > 0) cost += profile.congestion * Math.min(n, 5) * 0.55;
     }
     if (jitter > 0) cost += jitter * hash01(x, y, jitterSeed) * 0.8;
@@ -1532,6 +1612,8 @@ export class Simulation {
     const nextBlocked = hasCurrent && e.path !== null ? this.isCellHardBlockedFor(e, e.path[e.pathIndex]) : false;
     const curCost = hasCurrent ? this.remainingPathCost(e, congestion) : Infinity;
     if (!res) {
+      // Mark the attempt against the current grid so a failed search is retried on the evaluation timer, not every tick.
+      e.pathVersion = this.gridVersion;
       // Keep an existing valid route so the unit can keep moving (or queued) until a route opens.
       if (!hasCurrent && e.path !== null && e.pathIndex >= e.path.length) {
         e.path = null;
@@ -1553,6 +1635,114 @@ export class Simulation {
     return s.kind === 'turret' && SABOTAGE_WEAPONS.includes(s.config.weaponId);
   }
 
+  /** Number of other vanishing roadways in the surrounding 3×3 grid (Chebyshev distance 1). */
+  roadwayChain(s: RoadwayStructure): number {
+    let chain = 0;
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        if (dx === 0 && dy === 0) continue;
+        const other = this.structureAtCell(s.x + dx, s.y + dy);
+        if (other && other.kind === 'roadway' && other.id !== s.id) chain++;
+      }
+    }
+    return chain;
+  }
+
+  /** Vehicles needed for one snap before chain penalties: 5 early on, slowing by +1 every two waves up to +5 (10 total). */
+  roadwayBaseThreshold(): number {
+    return 5 + Math.min(5, Math.floor(Math.max(0, this.wave - 1) / 2));
+  }
+
+  /** Upgrade cost for the next roadway level (0→1, 1→2, 2→3). */
+  roadwayUpgradeCost(level: number): number {
+    return Math.round(ROADWAY_COST * 0.5 * (level + 1));
+  }
+
+  /** Threshold for one plate: wave base (5→10), reduced by its upgrade level (down to 5), plus chain tax (+1 per 3×3 neighbour, cap +6). */
+  roadwayThresholdFor(s: RoadwayStructure): number {
+    const base = Math.max(5, this.roadwayBaseThreshold() - (s.level ?? 0));
+    return base + Math.min(6, this.roadwayChain(s));
+  }
+
+  /** Chained roadways also take longer to re-arm: 4s base +1s per neighbour in the 3×3 grid (capped at +6). */
+  roadwayCooldownFor(s: RoadwayStructure): number {
+    return 4 + Math.min(6, this.roadwayChain(s));
+  }
+
+  /** Advances every drivable trap: counts new ground vehicles on the tile and applies its effect. */
+  private updateRoadways(dt: number): void {
+    for (const s of [...this.structures.values()]) {
+      if (s.kind !== 'roadway' || !this.structures.has(s.id)) continue;
+      const trap: TrapKind = s.trapType ?? 'roadway';
+      s.cooldown = Math.max(0, (s.cooldown ?? 0) - dt);
+      const prev = new Set(s.seen ?? []);
+      const inside: Enemy[] = [];
+      for (const e of this.enemies.values()) {
+        if (!e.alive || e.air) continue;
+        if (Math.floor(e.x) === s.x && Math.floor(e.y) === s.y) inside.push(e);
+      }
+      s.seen = inside.map((e) => e.id);
+      const newcomers = inside.filter((e) => !prev.has(e.id));
+      if (newcomers.length === 0) continue;
+
+      if (trap === 'tar_pit') {
+        // Passive: every ground vehicle crossing is coated and slowed, no cooldown.
+        for (const e of newcomers) {
+          s.passes = (s.passes ?? 0) + 1;
+          e.slowUntil = Math.max(e.slowUntil, this.time + 2.6);
+          e.slowFactor = Math.min(e.slowFactor, e.boss ? 0.75 : 0.5);
+          this.emit({ type: 'trapTrigger', x: s.x + 0.5, y: s.y + 0.5, trapType: 'tar_pit', enemyType: e.type });
+        }
+        continue;
+      }
+      if (s.cooldown > 0) continue;
+
+      if (trap === 'caltrops') {
+        const victim = newcomers[0];
+        s.passes = (s.passes ?? 0) + 1;
+        s.snaps = (s.snaps ?? 0) + 1;
+        s.cooldown = 6;
+        this.applyDamage(victim, 38, { armorPen: 0.5, modifierId: 'none', sourceName: 'Spike Strip' });
+        if (victim.alive) {
+          victim.slowUntil = Math.max(victim.slowUntil, this.time + 2.0);
+          victim.slowFactor = Math.min(victim.slowFactor, 0.6);
+        }
+        this.emit({ type: 'trapTrigger', x: s.x + 0.5, y: s.y + 0.5, trapType: 'caltrops', enemyType: victim.type });
+        continue;
+      }
+      if (trap === 'magnet_mine') {
+        const first = newcomers[0];
+        s.passes = (s.passes ?? 0) + 1;
+        s.snaps = (s.snaps ?? 0) + 1;
+        s.cooldown = 9;
+        const cx = s.x + 0.5;
+        const cy = s.y + 0.5;
+        const victims = [...this.enemies.values()].filter((e) => e.alive && !e.air && Math.hypot(e.x - cx, e.y - cy) <= 2.4 + e.size * 0.3);
+        for (const e of victims) {
+          this.applyDamage(e, 42, { armorPen: 0.3, modifierId: 'none', sourceName: 'Magnet Mine' });
+          if (e.alive) this.pushEnemyAway(e, 1.8);
+          if (this.status !== 'playing') return;
+        }
+        this.emit({ type: 'trapTrigger', x: cx, y: cy, trapType: 'magnet_mine', enemyType: first.type });
+        continue;
+      }
+
+      // Vanishing Roadway: every Nth vehicle (any size, bosses included) is snapped out of the battle.
+      const threshold = this.roadwayThresholdFor(s);
+      for (const e of newcomers) {
+        s.passes = (s.passes ?? 0) + 1;
+        if (s.passes < threshold) continue;
+        const chained = this.roadwayChain(s);
+        s.passes = 0;
+        s.cooldown = this.roadwayCooldownFor(s);
+        s.snaps = (s.snaps ?? 0) + 1;
+        this.emit({ type: 'roadwaySnap', x: s.x + 0.5, y: s.y + 0.5, enemyType: e.type, boss: !!e.boss, chained, threshold });
+        this.killEnemy(e);
+        break;
+      }
+    }
+  }
+
   /** If a Saboteur's next planned cell holds a structure it can sabotage, returns it (locks the route onto that target). */
   private nextSabotageTarget(e: Enemy): Structure | null {
     if (e.type !== 'saboteur' || !e.path || e.pathIndex >= e.path.length) return null;
@@ -1565,12 +1755,12 @@ export class Simulation {
     const def = ENEMIES[e.type];
     const profile = ENEMY_MOVEMENT[e.type];
     const s = this.structureAtCell(next.x, next.y);
-    if (s) {
+    if (s && s.kind !== 'roadway') {
       if (def.saboteur && this.isSabotageTarget(s)) return false;
       return true;
     }
-    const chunk = this.world.chunkAtCell(next.x, next.y);
-    const li = localCoord(next.y) * 32 + localCoord(next.x);
+    const chunk = this.routeChunkAt(next.x, next.y);
+    const li = (next.y & 31) * 32 + (next.x & 31);
     const obsId = chunk.obstacleCells.get(li);
     if (obsId) {
       if (profile.obstacleBreaker) {
@@ -1882,16 +2072,36 @@ export class Simulation {
     const def = ENEMIES[e.type];
     const profile = ENEMY_MOVEMENT[e.type];
 
-    // Always re-evaluate: every ground unit recalculates its own route on every tick.
-    // A Saboteur already closing on a sabotage target (wall, long-range emplacement, Airbase) stays committed until it breaks it.
-    if (!this.nextSabotageTarget(e)) this.evaluateEnemyRoute(e, congestion);
-    if (!e.path) return;
+    // Route validity is checked every tick (blocked next cell, new grid version, or no route), while the
+    // full congestion-aware A* is refreshed on the unit's evaluation cadence and immediately on any grid change.
+    // A Saboteur already closing on a sabotage target stays committed until it breaks it.
+    e.thinkTimer -= dt;
+    if (!this.nextSabotageTarget(e)) {
+      const stale = e.pathVersion !== this.gridVersion;
+      if (!e.path || stale || e.thinkTimer <= 0) {
+        if (this.routeBudget > 0) {
+          this.routeBudget--;
+          this.evaluateEnemyRoute(e, congestion, true);
+          e.thinkTimer = profile.evaluatePeriod * (0.8 + this.rng.next() * 0.4);
+        } else {
+          // Defer to the next tick: route validity is still checked now, but heavy searches stay time-sliced.
+          e.thinkTimer = 0;
+        }
+      }
+    }
+    if (!e.path) {
+      e.thinkTimer = Math.min(e.thinkTimer, 0.25);
+      return;
+    }
 
     let next: Cell | null = e.pathIndex < e.path.length ? e.path[e.pathIndex] : null;
-    // If the route is now blocked by a new wall, obstacle or hazard, reroute immediately.
+    // If the route is now blocked by a new wall, obstacle or hazard, reroute immediately (subject to the per-tick search budget).
     let guard = 0;
     while (next && this.isCellHardBlockedFor(e, next) && guard++ < 2) {
+      if (this.routeBudget <= 0) return;
+      this.routeBudget--;
       this.evaluateEnemyRoute(e, congestion, true);
+      e.thinkTimer = profile.evaluatePeriod * 0.75;
       next = e.path && e.pathIndex < e.path.length ? e.path[e.pathIndex] : null;
       if (!next) break;
     }
@@ -2254,7 +2464,7 @@ export class Simulation {
     // Saw blades slice continuously while travelling; nothing extra happens at the end of their flight.
     if (p.family === 'saw') return;
     if (p.splash > 0) {
-      this.emit({ type: 'impact', x: p.x, y: p.y, radius: p.splash, kind: 'plasma' });
+      this.emit({ type: 'impact', x: p.x, y: p.y, radius: p.splash, kind: impactKind });
       const list = Array.from(this.enemies.values());
       let any = false;
       for (const e of list) {
@@ -2271,6 +2481,8 @@ export class Simulation {
           componentId: compId,
         });
         if (dealt > 0) any = true;
+        // Lava Coater globs stick to every vehicle they splash, coating them in burning lava.
+        if (p.weaponId === 'lava_coater' && e.alive) this.coatInLava(e, p.sourceId);
         if (this.status !== 'playing') return;
       }
       if (any && turret) this.registerTurretHit(turret);
@@ -2300,9 +2512,12 @@ export class Simulation {
     this.time += dt;
     this.tick++;
     this.stats.timePlayed += dt;
+    this.routeBudget = 2;
 
     this.updateSpawns(dt);
     this.updateEnemies(dt);
+    if (this.status !== 'playing') return;
+    this.updateRoadways(dt);
     if (this.status !== 'playing') return;
 
     for (const s of this.structures.values()) {
@@ -2506,12 +2721,21 @@ export class Simulation {
     sim.nextId = data.nextId;
     sim.gridVersion = data.gridVersion;
     sim.occupancy.clear();
+    sim.occupancyNum.clear();
     sim.structures.clear();
     for (const s of data.structures) {
       const st = structuredClone(s);
       sim.structures.set(st.id, st);
       if (st.kind === 'base') sim.baseId = st.id;
       sim.fillOccupancy(st, st.id);
+      if (st.kind === 'roadway') {
+        if (!st.trapType) st.trapType = 'roadway';
+        if (typeof st.passes !== 'number') st.passes = 0;
+        if (typeof st.cooldown !== 'number') st.cooldown = 0;
+        if (!Array.isArray(st.seen)) st.seen = [];
+        if (typeof st.snaps !== 'number') st.snaps = 0;
+        if (typeof st.level !== 'number') st.level = 0;
+      }
       if (st.kind === 'turret') {
         st.targetId = null;
         st.thinkTimer = 0;

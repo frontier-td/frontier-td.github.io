@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { GameRules, SaveGame } from '../sim/types';
-import { AIRBASE_COST, ENEMIES, WEAPONS, turretCost } from '../sim/content';
+import { AIRBASE_COST, ENEMIES, TRAP_DEFS, WEAPONS, turretCost } from '../sim/content';
 import type { AudioFx } from '../audio/audio';
 import { GameSession, type Snapshot } from '../session';
 import { formatCredits, formatNumber } from '../format';
@@ -56,6 +56,10 @@ function buildHint(snap: Snapshot): { label: string; text: string } | null {
   }
   if (tool.kind === 'airbase') {
     return { label: `Airbase · ${formatCredits(AIRBASE_COST)}`, text: 'Click a clear 4×3 area to place the Airbase.' };
+  }
+  if (tool.kind === 'trap') {
+    const trap = TRAP_DEFS[tool.trap];
+    return { label: `${trap.name} · ${formatCredits(trap.cost)}`, text: 'Click any open cell to lay a trap. Narrow paths catch the most enemies. Right-click or Esc to cancel.' };
   }
   const weapon = WEAPONS[tool.config.weaponId];
   return { label: `${weapon.name} turret · ${formatCredits(turretCost(tool.config))}`, text: 'Click a clear grid cell to place the turret.' };
@@ -550,6 +554,7 @@ export function GameScreen({ rules, save, audio, onExit, onRestart }: GameScreen
                 onClose={() => s.clearSelection()}
                 onSetPolicy={(id, policy) => s.setTurretPolicy(id, policy)}
                 onUpgrade={(id, stat) => s.upgradeTurret(id, stat)}
+                onUpgradeTrap={(id) => s.upgradeRoadway(id)}
                 onSell={(id) => s.sellStructure(id)}
                 onRepair={(id) => s.repairStructure(id)}
                 onBuildAircraft={() => s.buildAircraft()}
@@ -676,6 +681,10 @@ export function GameScreen({ rules, save, audio, onExit, onRestart }: GameScreen
               onPickAirbase={() => {
                 setPanel(null);
                 s.selectBuildAirbase();
+              }}
+              onPickTrap={(trap) => {
+                setPanel(null);
+                s.selectBuildTrap(trap);
               }}
               onOpenWorkshop={() => {
                 setPanel(null);

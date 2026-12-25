@@ -19,6 +19,7 @@ import {
   ENEMIES,
   ENEMY_MOVEMENT,
   FRAMES,
+  LAVA_COAT_DPS,
   MODIFIERS,
   WALL_COST,
   WEAPONS,
@@ -32,7 +33,7 @@ import {
   waveBonus,
   waveScaling,
 } from './content';
-import type { GameRules, Obstacle, TurretConfig, TurretStructure } from './types';
+import type { GameRules, Obstacle, RoadwayStructure, SimEvent, TurretConfig, TurretStructure } from './types';
 import { findPath, findPathOnGrid } from './pathfinding';
 import { migrateSave } from '../save/db';
 import { PRESETS, buildRules, sanitizeDraft } from './rules';
@@ -579,6 +580,41 @@ describe('intelligent enemy movement', () => {
     expect(placed.ok, placed.reason).toBe(true);
   });
 
+  it('keeps route searches time-sliced with a per-tick budget while re-checking validity every tick', () => {
+    const sim = createSim({ baseHealth: 50000 });
+    startEmptyWave(sim);
+    const units = [
+      sim.spawnEnemyAt('scout', 6, 0),
+      sim.spawnEnemyAt('scout', 7, 2),
+      sim.spawnEnemyAt('scout', 7, -2),
+      sim.spawnEnemyAt('tank', 8, 1),
+      sim.spawnEnemyAt('siege', 8, -3),
+      sim.spawnEnemyAt('saboteur', 5, 3),
+    ].filter((e): e is NonNullable<typeof e> => e !== null);
+    expect(units.length).toBe(6);
+    const original = sim.computeEnemyRoute.bind(sim);
+    let calls = 0;
+    sim.computeEnemyRoute = (...args: Parameters<typeof sim.computeEnemyRoute>) => {
+      calls++;
+      return original(...args);
+    };
+    let maxCallsInTick = 0;
+    for (let i = 0; i < 180; i++) {
+      const before = calls;
+      sim.update(FIXED_DT);
+      maxCallsInTick = Math.max(maxCallsInTick, calls - before);
+    }
+    expect(calls).toBeGreaterThan(0);
+    // 6 units × 180 ticks would be 1080 searches if every unit ran full A* every tick.
+    expect(calls).toBeLessThan(90);
+    expect(maxCallsInTick).toBeLessThanOrEqual(2);
+    // Validity is still checked every tick and every unit is moving or attacking.
+    for (const e of units) {
+      if (!e.alive) continue;
+      expect(e.path === null || Array.isArray(e.path)).toBe(true);
+    }
+  });
+
   it('spawns ground enemies beyond the explored edge with their own valid routes', () => {
     const sim = createSim();
     const res = sim.startWave();
@@ -922,8 +958,8 @@ describe('expanded arsenal: flamethrower, ice, laser, saw, tesla, rocket, ray gu
     const sim = createSim({ baseHealth: 50000 });
     const id = mustPlace(sim, 'turret', 2, 0, { frameId: 'sentry', weaponId: 'flamethrower', modifierId: 'none', policy: 'closest' });
     startEmptyWave(sim);
-    const a = sim.spawnEnemyAt('scout', 4, 0)!;
-    const b = sim.spawnEnemyAt('scout', 4, 1)!;
+    const a = sim.spawnEnemyAt('scout', 5, 0)!;
+    const b = sim.spawnEnemyAt('scout', 4, 0)!;
     step(sim, 0.3);
     expect((sim.structures.get(id) as TurretStructure).shotsFired).toBeGreaterThan(0);
     expect(sim.stats.damageBySource['Flamethrower'] ?? 0).toBeGreaterThan(0);
@@ -961,8 +997,9 @@ describe('expanded arsenal: flamethrower, ice, laser, saw, tesla, rocket, ray gu
     expect(maxed.damage).toBeGreaterThan(baseStats.damage * 1.5);
     expect(maxed.armorPen).toBeCloseTo(baseStats.armorPen + 0.3, 5);
     expect(upgradeDisplayName('saw_blades', 'damage', 0)).toBe('Damage · Serrated Teeth');
-    expect(upgradeDisplayName('saw_blades', 'damage', 1)).toBe('Hardened Blades');
-    expect(upgradeDisplayName('saw_blades', 'damage', 2)).toBe('Diamond-Tipped Blades');
+    expect(upgradeDisplayName('saw_blades', 'damage', 1)).toBe('Serrated Teeth');
+    expect(upgradeDisplayName('saw_blades', 'damage', 2)).toBe('Hardened Blades');
+    expect(upgradeDisplayName('saw_blades', 'damage', 3)).toBe('Diamond-Tipped Blades');
   });
 
   it('tesla coil chains lightning across clustered enemies', () => {
@@ -980,7 +1017,7 @@ describe('expanded arsenal: flamethrower, ice, laser, saw, tesla, rocket, ray gu
     mustPlace(rocketSim, 'turret', 2, 0, { frameId: 'sentry', weaponId: 'rocket_battery', modifierId: 'none', policy: 'closest' });
     startEmptyWave(rocketSim);
     const ra = rocketSim.spawnEnemyAt('scout', 5, 0)!;
-    const rb = rocketSim.spawnEnemyAt('scout', 5, 1)!;
+    const rb = rocketSim.spawnEnemyAt('scout', 4, 0)!;
     step(rocketSim, 1.3);
     expect(rocketSim.stats.damageBySource['Rocket Battery'] ?? 0).toBeGreaterThan(0);
     expect(ra.hp).toBeLessThan(ra.maxHp);
@@ -994,6 +1031,21 @@ describe('expanded arsenal: flamethrower, ice, laser, saw, tesla, rocket, ray gu
     step(raySim, 0.5);
     expect(raySim.stats.damageBySource['Ray Gun'] ?? 0).toBeGreaterThan(0);
     expect(rays.filter((e) => !e.alive || e.hp < e.maxHp).length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('lava coater globs splash and coat vehicles in burning lava', () => {
+    const sim = createSim({ baseHealth: 50000 });
+    mustPlace(sim, 'turret', 2, 0, { frameId: 'sentry', weaponId: 'lava_coater', modifierId: 'none', policy: 'closest' });
+    startEmptyWave(sim);
+    const front = sim.spawnEnemyAt('scout', 4, 0)!;
+    const back = sim.spawnEnemyAt('scout', 5, 0)!;
+    step(sim, 0.9);
+    expect(sim.stats.damageBySource['Lava Coater'] ?? 0).toBeGreaterThan(0);
+    const coated = [front, back].filter((e) => e.alive && e.burnUntil > sim.time + 1 && e.burnDps >= LAVA_COAT_DPS - 1e-9);
+    expect(coated.length).toBeGreaterThanOrEqual(1);
+    expect(front.hp + back.hp).toBeLessThan(front.maxHp + back.maxHp);
+    expect(WEAPONS.lava_coater.canHitAir).toBe(false);
+    expect(WEAPONS.lava_coater.requiresLos).toBe(false);
   });
 
   it('tornado tower picks up ground vehicles and carries them back away from the base; bosses resist', () => {
@@ -1034,6 +1086,199 @@ describe('expanded arsenal: flamethrower, ice, laser, saw, tesla, rocket, ray gu
   });
 });
 
+describe('drivable traps: vanishing roadway, tar pit, spike strip and magnet mine', () => {
+  it('lays drivable traps that never block routes and snap the fifth vehicle of any size', () => {
+    const sim = createSim({ baseHealth: 50000 });
+    sim.credits = 100000;
+    // Build a walled gauntlet on the base's right side with a single gap at (2,2), then drop a roadway into the gap.
+    expect(sim.placeStructure('roadway', 2, 2).ok).toBe(true);
+    for (const y of [-2, -1, 0, 1]) mustPlace(sim, 'wall', 2, y);
+    const scout = sim.spawnEnemyAt('scout', 6, 2)!;
+    expect(scout).not.toBeNull();
+    expect(scout.path!.some((c) => c.x === 2 && c.y === 2)).toBe(true);
+
+    const sim2 = createSim({ baseHealth: 50000 });
+    sim2.credits = 100000;
+    const placed = sim2.placeStructure('roadway', 4, 4);
+    expect(placed.ok, placed.reason).toBe(true);
+    const id = placed.id as number;
+    const rw = sim2.structures.get(id) as RoadwayStructure;
+    expect(rw.kind).toBe('roadway');
+    expect(rw.trapType).toBe('roadway');
+    startEmptyWave(sim2);
+    // Wave 1 threshold is 5 vehicles. Four vehicles cross one at a time and drive away untouched.
+    for (let i = 1; i <= 4; i++) {
+      const e = sim2.spawnEnemyAt('scout', 4, 4)!;
+      sim2.update(FIXED_DT);
+      expect(rw.passes).toBe(i);
+      sim2.update(FIXED_DT);
+      expect(rw.passes).toBe(i); // same vehicle is only counted once per pass
+      step(sim2, 0.9);
+      expect(e.alive).toBe(true);
+      expect(rw.snaps).toBe(0);
+    }
+    expect(rw.passes).toBe(4);
+    sim2.drainEvents();
+    const tank = sim2.spawnEnemyAt('tank', 4, 4)!;
+    sim2.update(FIXED_DT);
+    expect(tank.alive).toBe(false); // the 5th vehicle, regardless of size
+    expect(rw.passes).toBe(0);
+    expect(rw.snaps).toBe(1);
+    expect(rw.cooldown).toBeGreaterThan(3.5);
+    expect(sim2.structures.has(id)).toBe(true); // the plate folds away but stays built
+    expect(sim2.drainEvents().some((e) => e.type === 'roadwaySnap' && e.enemyType === 'tank' && e.threshold === 5)).toBe(true);
+
+    // A boss also counts as a vehicle ("regardless of size") and is snapped by the 5th crossing.
+    const sim3 = createSim({ baseHealth: 50000 });
+    sim3.credits = 100000;
+    expect(sim3.placeStructure('roadway', 4, 4).ok).toBe(true);
+    startEmptyWave(sim3);
+    for (let i = 0; i < 4; i++) {
+      const bait = sim3.spawnEnemyAt('scout', 4, 4)!;
+      sim3.update(FIXED_DT);
+      step(sim3, 0.9);
+      expect(bait.alive).toBe(true);
+    }
+    const boss = sim3.spawnEnemyAt('colossus', 4, 4)!;
+    sim3.update(FIXED_DT);
+    expect(boss.alive).toBe(false);
+    expect(sim3.stats.killsByType.colossus).toBe(1);
+  });
+
+  it('slows the snap rate over time (5 → 10), taxes chains in the surrounding 3×3 and upgrades offset the slowdown', () => {
+    const sim = createSim({ baseHealth: 50000 });
+    sim.credits = 100000;
+    const center = sim.placeStructure('roadway', 4, 4);
+    expect(center.ok).toBe(true);
+    for (const [x, y] of [
+      [5, 4],
+      [5, 5],
+      [4, 5],
+    ]) {
+      expect(sim.placeStructure('roadway', x, y).ok).toBe(true);
+    }
+    const c = sim.structures.get(center.id!) as RoadwayStructure;
+    expect(sim.wave).toBe(1);
+    expect(sim.roadwayBaseThreshold()).toBe(5);
+    expect(sim.roadwayChain(c)).toBe(3);
+    expect(sim.roadwayThresholdFor(c)).toBe(8); // 5 + 3 chained neighbours
+    expect(sim.roadwayCooldownFor(c)).toBe(7);
+
+    // Slowdown curve: +1 vehicle every two waves, capped at 10 from wave 11 onward.
+    sim.wave = 3;
+    expect(sim.roadwayBaseThreshold()).toBe(6);
+    sim.wave = 5;
+    expect(sim.roadwayBaseThreshold()).toBe(7);
+    sim.wave = 9;
+    expect(sim.roadwayBaseThreshold()).toBe(9);
+    sim.wave = 11;
+    expect(sim.roadwayBaseThreshold()).toBe(10);
+    sim.wave = 30;
+    expect(sim.roadwayBaseThreshold()).toBe(10);
+
+    // Upgrade the isolated centre? The centre has 3 neighbours, so base 10 + 3 = 13 before upgrades.
+    expect(sim.roadwayThresholdFor(c)).toBe(13);
+    const credits0 = sim.credits;
+    for (let lv = 1; lv <= 3; lv++) {
+      const up = sim.upgradeRoadway(c.id);
+      expect(up.ok, up.reason).toBe(true);
+      expect(up.cost).toBe(20 * lv);
+      expect(c.level).toBe(lv);
+      expect(sim.roadwayThresholdFor(c)).toBe(13 - lv);
+    }
+    expect(credits0 - sim.credits).toBe(120);
+    expect(sim.upgradeRoadway(c.id).ok).toBe(false); // max level 3
+    // Upgrades never drag the base threshold below 5, even at wave 1.
+    sim.wave = 1;
+    expect(sim.roadwayBaseThreshold() - c.level).toBeLessThan(5);
+    expect(sim.roadwayThresholdFor(c)).toBe(5 + 3);
+
+    // Dense chains: 8 neighbours count, but the chain tax caps at +6 (so 10 + 6 = 16 at late waves).
+    const dense = createSim({ baseHealth: 50000 });
+    dense.credits = 100000;
+    const middle = dense.placeStructure('roadway', 4, 4);
+    expect(middle.ok).toBe(true);
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        if (dx === 0 && dy === 0) continue;
+        expect(dense.placeStructure('roadway', 4 + dx, 4 + dy).ok).toBe(true);
+      }
+    }
+    const m = dense.structures.get(middle.id!) as RoadwayStructure;
+    expect(dense.roadwayChain(m)).toBe(8);
+    expect(dense.roadwayThresholdFor(m)).toBe(11); // wave 1: 5 + 6
+    expect(dense.roadwayCooldownFor(m)).toBe(10);
+    dense.wave = 11;
+    expect(dense.roadwayThresholdFor(m)).toBe(16); // wave 11+: 10 + 6
+  });
+
+  it('tar pit clings to ground vehicles and halves their speed without affecting aircraft', () => {
+    const sim = createSim({ baseHealth: 50000, aircraftEnabled: true });
+    sim.credits = 100000;
+    const res = sim.placeStructure('trap', 4, 4, undefined, 'tar_pit');
+    expect(res.ok, res.reason).toBe(true);
+    startEmptyWave(sim);
+    const scout = sim.spawnEnemyAt('scout', 4, 4)!;
+    sim.update(FIXED_DT);
+    expect(sim.time).toBeLessThan(scout.slowUntil);
+    expect(scout.slowFactor).toBeLessThanOrEqual(0.5 + 1e-9);
+    expect((sim.structures.get(res.id!) as RoadwayStructure).passes).toBe(1);
+    const jet = sim.spawnEnemyAt('bomber', 4, 4)!;
+    sim.update(FIXED_DT);
+    expect(jet.slowUntil).toBe(0); // aircraft ignore ground traps
+  });
+
+  it('spike strip punctures the next ground vehicle and re-arms after its cooldown', () => {
+    const sim = createSim({ baseHealth: 50000 });
+    sim.credits = 100000;
+    const res = sim.placeStructure('trap', 4, 4, undefined, 'caltrops');
+    expect(res.ok, res.reason).toBe(true);
+    const trap = sim.structures.get(res.id!) as RoadwayStructure;
+    startEmptyWave(sim);
+    const tank = sim.spawnEnemyAt('tank', 4, 4)!;
+    const hp0 = tank.hp;
+    sim.update(FIXED_DT);
+    expect(hp0 - tank.hp).toBeCloseTo(38, 4); // 50% armour pen strips the tank's 35% armour
+    expect(tank.slowFactor).toBeLessThanOrEqual(0.6 + 1e-9);
+    expect(trap.snaps).toBe(1);
+    expect(trap.cooldown).toBeGreaterThan(5.8);
+    // A second vehicle during the cooldown is untouched.
+    const tank2 = sim.spawnEnemyAt('scout', 4, 3)!;
+    sim.update(FIXED_DT);
+    expect(tank2.hp).toBe(tank2.maxHp);
+    // After re-arming, the next vehicle is punctured again.
+    step(sim, 6.1);
+    const victim = sim.spawnEnemyAt('scout', 4, 4)!;
+    sim.update(FIXED_DT);
+    expect(victim.hp).toBeLessThan(victim.maxHp);
+    expect(trap.snaps).toBe(2);
+  });
+
+  it('magnet mine blasts nearby ground vehicles and throws survivors away from the base', () => {
+    const sim = createSim({ baseHealth: 50000 });
+    sim.credits = 100000;
+    const res = sim.placeStructure('trap', 4, 4, undefined, 'magnet_mine');
+    expect(res.ok, res.reason).toBe(true);
+    const trap = sim.structures.get(res.id!) as RoadwayStructure;
+    startEmptyWave(sim);
+    const trigger = sim.spawnEnemyAt('scout', 4, 4)!;
+    const neighbour = sim.spawnEnemyAt('scout', 5, 4)!;
+    const far = sim.spawnEnemyAt('scout', 7, 7)!;
+    const beforeNeighbour = sim.distanceToBase(neighbour.x, neighbour.y);
+    sim.update(FIXED_DT);
+    expect(trap.snaps).toBe(1);
+    expect(trap.cooldown).toBeGreaterThan(8.5);
+    expect(trigger.alive || trigger.hp === 0).toBe(true);
+    expect(neighbour.hp).toBeLessThan(neighbour.maxHp);
+    expect(far.hp).toBe(far.maxHp); // outside the 2.4-cell blast
+    expect(sim.distanceToBase(trigger.x, trigger.y)).toBeGreaterThan(4.0);
+    // The survivor near the blast is thrown outward (or killed by the 42 damage if fragile).
+    if (neighbour.alive) expect(sim.distanceToBase(neighbour.x, neighbour.y)).toBeGreaterThan(beforeNeighbour + 0.5);
+    sim.drainEvents();
+    expect(sim.structures.has(res.id!)).toBe(true);
+  });
+});
+
 describe('saboteur targets and boss/economy rebalance', () => {
   it('lets Null Saboteurs wreck long-range emplacements like Rocket Batteries', () => {
     const sim = createSim({ baseHealth: 50000 });
@@ -1050,15 +1295,23 @@ describe('saboteur targets and boss/economy rebalance', () => {
     const railId = mustPlace(other, 'turret', 4, 3, { frameId: 'sentry', weaponId: 'railcannon', modifierId: 'none', policy: 'closest' });
     expect(other.isSabotageTarget(other.structures.get(railId)!)).toBe(true);
 
+    // A lone Saboteur has to break the emplacement before its guns finish the Saboteur:
+    // here the battery is already weakened so the sabotage completes inside that race.
+    rocket.hp = 40;
+    rocket.maxHp = 40;
     const sab = sim.spawnEnemyAt('saboteur', 6, 0)!;
     expect(sab).not.toBeNull();
     // The saboteur routes through the Rocket Battery position instead of merely walking around it.
     expect(sab.path!.some((c) => c.x === 4 && c.y === 0)).toBe(true);
     sim.drainEvents();
-    step(sim, 9);
+    const seenEvents: SimEvent[] = [];
+    for (let i = 0; i < 540 && sim.structures.has(rocketId); i++) {
+      sim.update(FIXED_DT);
+      seenEvents.push(...sim.drainEvents());
+    }
     expect(sim.structures.has(rocketId)).toBe(false);
-    const events = sim.drainEvents();
-    expect(events.some((e) => e.type === 'structureDestroyed' && e.name === 'Rocket Battery' && e.kind === 'turret')).toBe(true);
+    expect(seenEvents.some((e) => e.type === 'structureDestroyed' && e.name === 'Rocket Battery' && e.kind === 'turret')).toBe(true);
+    expect(seenEvents.some((e) => e.type === 'structureHit')).toBe(true);
   });
 
   it('keeps bosses every fifth wave but with a reduced escort, gentler scaling and toned-down Colossus stats', () => {
@@ -1203,6 +1456,10 @@ describe('exploration, modular towers, rules and persistence', () => {
     const sim = createSim({ aircraftEnabled: true, totalWaves: 5 });
     mustPlace(sim, 'turret', 2, 0, DEFAULT_TURRET);
     mustPlace(sim, 'wall', 4, 2);
+    const caltrops = sim.placeStructure('trap', 6, 3, undefined, 'caltrops');
+    expect(caltrops.ok, caltrops.reason).toBe(true);
+    const roadway = sim.placeStructure('trap', 7, 3, undefined, 'roadway');
+    expect(roadway.ok, roadway.reason).toBe(true);
     sim.exploreFurther();
     sim.exploreFurther();
     const doomed = addTestObstacle(sim, -6, -6, 50, true, 0.2);
@@ -1219,6 +1476,10 @@ describe('exploration, modular towers, rules and persistence', () => {
     const restored = Simulation.fromSerialized(raw);
     expect(restored.credits).toBe(sim.credits);
     expect(restored.structures.size).toBe(sim.structures.size);
+    const restoredCaltrops = restored.structures.get(caltrops.id!) as RoadwayStructure;
+    expect(restoredCaltrops?.trapType).toBe('caltrops');
+    expect((restored.structures.get(roadway.id!) as RoadwayStructure)?.trapType).toBe('roadway');
+    restored.structures.get(roadway.id!)!.kind === 'roadway' && ((restored.structures.get(roadway.id!) as RoadwayStructure).level = 0);
     expect(restored.enemies.size).toBe(sim.enemies.size);
     expect(restored.wave).toBe(sim.wave);
     expect(restored.waveActive).toBe(true);

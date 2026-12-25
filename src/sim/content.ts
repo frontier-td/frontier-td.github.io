@@ -10,6 +10,7 @@ import type {
   Policy,
   SpawnEntry,
   TerrainKind,
+  TrapKind,
   TurretConfig,
   TurretMetrics,
   TurretStats,
@@ -26,6 +27,64 @@ import { RNG } from './rng';
 
 export const WALL_COST = 25;
 export const WALL_HP = 180;
+export const ROADWAY_COST = 40;
+export const ROADWAY_HP = 120;
+
+export interface TrapDef {
+  id: TrapKind;
+  name: string;
+  cost: number;
+  hp: number;
+  short: string;
+  description: string;
+  tags: string[];
+}
+
+/** Drivable traps. Vehicles cross all of them like open ground, so they never block a route. */
+export const TRAP_DEFS: Record<TrapKind, TrapDef> = {
+  roadway: {
+    id: 'roadway',
+    name: 'Vanishing Roadway',
+    cost: ROADWAY_COST,
+    hp: ROADWAY_HP,
+    short: 'Snaps every 5th vehicle early on, slowing to every 10th later. Upgrades hold back the slowdown.',
+    description:
+      'A road plate that vanishes under the next vehicles and snaps them out of the convoy — every 5th vehicle at first, slowing to every 10th from wave 11. Even bosses count. Put it on a narrow path to catch whole columns; upgrades keep the snap rate higher for longer.',
+    tags: ['Snaps any vehicle', 'Upgrades reduce slowdown'],
+  },
+  tar_pit: {
+    id: 'tar_pit',
+    name: 'Tar Pit',
+    cost: 30,
+    hp: 100,
+    short: 'Sticky tar that halves the speed of ground vehicles.',
+    description:
+      'A pool of thick tar that clings to ground vehicles and halves their speed. Put it on a narrow path to bunch enemies up for your towers.',
+    tags: ['Slows 50%', 'Passive'],
+  },
+  caltrops: {
+    id: 'caltrops',
+    name: 'Spike Strip',
+    cost: 35,
+    hp: 100,
+    short: 'Punctures and slows the next ground vehicle.',
+    description:
+      'A hidden spike strip that punctures and slows the next ground vehicle to cross it. Perfect for narrow approaches where vehicles must pass one by one.',
+    tags: ['Heavy damage', 'Re-arms'],
+  },
+  magnet_mine: {
+    id: 'magnet_mine',
+    name: 'Magnet Mine',
+    cost: 55,
+    hp: 120,
+    short: 'Blasts nearby ground vehicles and throws survivors back.',
+    description:
+      'Detonates when a ground vehicle passes, blasting nearby vehicles and throwing survivors back. Best on narrow approaches; bosses resist the throw.',
+    tags: ['Area blast', 'Knockback'],
+  },
+};
+
+export const TRAP_ORDER: TrapKind[] = ['roadway', 'tar_pit', 'caltrops', 'magnet_mine'];
 export const AIRBASE_COST = 500;
 export const AIRBASE_HP = 650;
 export const AIRBASE_W = 4;
@@ -310,7 +369,31 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     description: 'Summons a whirlwind that lifts nearby ground vehicles (not the Colossus) and carries them back away from the base. Damage upgrades strengthen the winds and push further.',
     color: '#9ff5e3',
   },
+  lava_coater: {
+    id: 'lava_coater',
+    name: 'Lava Coater',
+    family: 'flame',
+    techBand: 'Magma · Band II',
+    cost: 160,
+    damage: 20,
+    fireRate: 0.8,
+    range: 7.0,
+    projectileSpeed: 8.5,
+    splash: 1.15,
+    armorPen: 0.2,
+    critChance: 0.03,
+    critMult: 1.4,
+    canHitAir: false,
+    requiresLos: false,
+    homing: false,
+    description: 'Lobs a glob of molten rock that splashes the target and nearby vehicles, coating them in lava for 16 damage/s over 5s on top of impact damage. Ground only.',
+    color: '#ff5a1f',
+  },
 };
+
+/** Lava Coater burn: strong, sticky damage-over-time that refreshes on every hit. */
+export const LAVA_COAT_DPS = 16;
+export const LAVA_COAT_DURATION = 5;
 
 export const MODIFIERS: Record<ModifierId, ModifierDef> = {
   none: {

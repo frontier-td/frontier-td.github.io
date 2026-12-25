@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
-import type { TurretConfig, WeaponFamily, WeaponId } from '../sim/types';
-import { AIRBASE_COST, MODIFIERS, WEAPONS, turretCost, waveBonus } from '../sim/content';
+import type { TrapKind, TurretConfig, WeaponFamily, WeaponId } from '../sim/types';
+import { AIRBASE_COST, MODIFIERS, TRAP_DEFS, TRAP_ORDER, WEAPONS, turretCost, waveBonus } from '../sim/content';
 import type { Snapshot } from '../session';
 import { formatCredits, formatNumber } from '../format';
 import { InfoButton } from './InfoButton';
@@ -16,6 +16,7 @@ import {
   IconSoundOn,
   IconSurvey,
   IconTurret,
+  IconWall,
 } from './icons';
 
 // ---------------------------------------------------------------------------
@@ -143,6 +144,14 @@ export const TURRET_PRESETS: TurretPreset[] = [
     family: 'saw',
   },
   {
+    id: 'lava',
+    name: 'Lava Coater',
+    config: { frameId: 'sentry', weaponId: 'lava_coater', modifierId: 'none', policy: 'closest' },
+    description: 'Lobs molten rock that coats the target and nearby vehicles in lava, burning them hard over time. Ground only.',
+    tags: ['Lava coating', 'Splash'],
+    family: 'flame',
+  },
+  {
     id: 'tesla',
     name: 'Tesla Coil',
     config: { frameId: 'sentry', weaponId: 'tesla_coil', modifierId: 'none', policy: 'closest' },
@@ -197,11 +206,12 @@ interface BuildPanelProps {
   onClose: () => void;
   onPickTurret: (config: TurretConfig) => void;
   onPickAirbase: () => void;
+  onPickTrap: (trap: TrapKind) => void;
   onOpenWorkshop: () => void;
   onExplore: () => void;
 }
 
-export function BuildPanel({ snap, onClose, onPickTurret, onPickAirbase, onOpenWorkshop, onExplore }: BuildPanelProps) {
+export function BuildPanel({ snap, onClose, onPickTurret, onPickAirbase, onPickTrap, onOpenWorkshop, onExplore }: BuildPanelProps) {
   const credits = snap.credits;
   const airbaseAffordable = credits >= AIRBASE_COST;
   // Air-capable turrets are only offered when the optional aircraft system is enabled.
@@ -256,6 +266,44 @@ export function BuildPanel({ snap, onClose, onPickTurret, onPickAirbase, onOpenW
               <span className="build-item-desc">Combine a chassis, weapon and payload for a specialised role.</span>
             </span>
           </button>
+        </div>
+      </div>
+
+      <div className="panel-section">
+        <SectionLabel topic="traps">Traps</SectionLabel>
+        <p className="field-help">Traps can be placed on any open cell. Line narrow paths with them to catch the biggest columns of enemies.</p>
+        <div className="build-list">
+          {TRAP_ORDER.map((trapId) => {
+            const trap = TRAP_DEFS[trapId];
+            const affordable = credits >= trap.cost;
+            return (
+              <button
+                key={trapId}
+                type="button"
+                className={`build-item trap trap-${trapId} ${affordable ? '' : 'unaffordable'}`}
+                onClick={() => onPickTrap(trapId)}
+                title={affordable ? `Lay a ${trap.name} (${formatCredits(trap.cost)})` : `Need ${formatCredits(trap.cost - credits)} more`}
+              >
+                <span className="build-item-icon wind">
+                  <IconWall size={20} />
+                </span>
+                <span className="build-item-text">
+                  <span className="build-item-title">
+                    <b>{trap.name}</b>
+                    <em>{formatCredits(trap.cost)}</em>
+                  </span>
+                  <span className="build-item-desc">{trap.description}</span>
+                  <span className="build-item-tags">
+                    {trap.tags.map((tag) => (
+                      <span className="mini-tag" key={tag}>
+                        {tag}
+                      </span>
+                    ))}
+                  </span>
+                </span>
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -336,7 +384,7 @@ export function BuildPanel({ snap, onClose, onPickTurret, onPickAirbase, onOpenW
 // Research panel
 // ---------------------------------------------------------------------------
 
-const WEAPON_ORDER: WeaponId[] = ['autocannon', 'flamethrower', 'cryo_emitter', 'pulse_laser', 'ray_gun', 'saw_blades', 'tesla_coil', 'rocket_battery', 'tornado_tower', 'railcannon', 'plasma_mortar'];
+const WEAPON_ORDER: WeaponId[] = ['autocannon', 'flamethrower', 'lava_coater', 'cryo_emitter', 'pulse_laser', 'ray_gun', 'saw_blades', 'tesla_coil', 'rocket_battery', 'tornado_tower', 'railcannon', 'plasma_mortar'];
 
 interface ResearchPanelProps {
   snap: Snapshot;

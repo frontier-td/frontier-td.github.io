@@ -698,6 +698,25 @@ function drawTurretHead(weapon: WeaponId, ctx: Ctx, s: number): void {
     for (const [x, y] of [[-0.11, -0.09], [-0.11, 0.09]] as const) {
       circle(ctx, s * x, s * y, s * 0.035, '#1f4a48', '#9ff5e3', s * 0.016);
     }
+  } else if (weapon === 'lava_coater') {
+    // Armoured crucible on a short, wide spout, brimming with molten rock.
+    fillRR(ctx, -s * 0.2, -s * 0.19, s * 0.36, s * 0.38, s * 0.1, metal, '#9a7a6a', s * 0.028);
+    fillRR(ctx, s * 0.04, -s * 0.135, s * 0.3, s * 0.27, s * 0.08, '#2b1c16', '#ff8a4a', s * 0.03);
+    ctx.save();
+    ctx.shadowColor = '#ff5a1f';
+    ctx.shadowBlur = s * 0.09;
+    circle(ctx, s * 0.12, 0, s * 0.105, '#ff7a2f', '#ffe0a8', s * 0.026);
+    circle(ctx, s * 0.19, -s * 0.03, s * 0.04, '#ffd166', '#fff4d4', s * 0.015);
+    poly(ctx, [[s * 0.34, -s * 0.075], [s * 0.41, 0], [s * 0.34, s * 0.075]], '#ff5a1f', '#ffd9a0', s * 0.02);
+    ctx.restore();
+    for (const y of [-0.16, 0.16]) circle(ctx, -s * 0.12, s * y, s * 0.045, '#3b241b', '#c98b62', s * 0.018);
+    // Drip streaks over the lip.
+    ctx.strokeStyle = 'rgba(255,122,47,0.8)';
+    ctx.lineWidth = s * 0.03;
+    ctx.beginPath();
+    ctx.moveTo(s * 0.2, s * 0.085);
+    ctx.lineTo(s * 0.2, s * 0.15);
+    ctx.stroke();
   } else {
     // Plasma mortar: fat barrel with magnetic rings
     fillRR(ctx, -s * 0.18, -s * 0.19, s * 0.34, s * 0.38, s * 0.1, metal, '#7ea3b8', s * 0.03);
@@ -1101,6 +1120,159 @@ function drawWarning(ctx: Ctx, s: number): void {
   ctx.restore();
 }
 
+function drawRoadway(ctx: Ctx, s: number): void {
+  // Disguised "road" trap tile: dark tarmac plate with worn lane markings and hazard chevrons.
+  ctx.save();
+  ctx.translate(s / 2, s / 2);
+  fillRR(ctx, -s * 0.47, -s * 0.47, s * 0.94, s * 0.94, s * 0.09, '#1b242b', '#516672', s * 0.035);
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(-s * 0.43, -s * 0.43, s * 0.86, s * 0.86);
+  ctx.clip();
+  ctx.fillStyle = 'rgba(255,255,255,0.035)';
+  for (let i = -4; i < 6; i++) ctx.fillRect(-s * 0.48 + i * s * 0.18, -s * 0.5, s * 0.07, s);
+  // Center lane dashes.
+  ctx.fillStyle = 'rgba(240, 214, 140, 0.62)';
+  ctx.fillRect(-s * 0.035, -s * 0.36, s * 0.07, s * 0.19);
+  ctx.fillRect(-s * 0.035, -s * 0.07, s * 0.07, s * 0.19);
+  ctx.fillRect(-s * 0.035, s * 0.22, s * 0.07, s * 0.17);
+  // Hazard chevrons pointing off the edges to hint at the folding plate.
+  ctx.strokeStyle = 'rgba(255, 181, 71, 0.8)';
+  ctx.lineWidth = s * 0.055;
+  ctx.lineJoin = 'miter';
+  for (const dir of [-1, 1]) {
+    ctx.beginPath();
+    ctx.moveTo(dir * s * 0.44, -s * 0.16);
+    ctx.lineTo(dir * s * 0.3, 0);
+    ctx.lineTo(dir * s * 0.44, s * 0.16);
+    ctx.stroke();
+  }
+  // Hinge seams near the outer edges.
+  ctx.strokeStyle = 'rgba(8, 12, 16, 0.8)';
+  ctx.lineWidth = s * 0.03;
+  for (const x of [-0.34, 0.34]) {
+    ctx.beginPath();
+    ctx.moveTo(s * x, -s * 0.43);
+    ctx.lineTo(s * x, s * 0.43);
+    ctx.stroke();
+  }
+  ctx.restore();
+  circle(ctx, s * 0.38, -s * 0.38, s * 0.035, '#9ff5e3', '#effffb', s * 0.014);
+  circle(ctx, -s * 0.38, s * 0.38, s * 0.035, '#9ff5e3', '#effffb', s * 0.014);
+  ctx.restore();
+}
+
+function drawTarPit(ctx: Ctx, s: number): void {
+  ctx.save();
+  ctx.translate(s / 2, s / 2);
+  fillRR(ctx, -s * 0.47, -s * 0.47, s * 0.94, s * 0.94, s * 0.16, '#0d0f12', '#6c5a3c', s * 0.035);
+  // Thick tar blobs with glossy highlights.
+  const blobs: [number, number, number][] = [
+    [-0.16, 0.1, 0.24],
+    [0.14, -0.06, 0.27],
+    [0.02, 0.22, 0.2],
+    [-0.22, -0.2, 0.17],
+    [0.26, 0.2, 0.15],
+  ];
+  for (const [bx, by, br] of blobs) {
+    const g = ctx.createRadialGradient((bx - 0.35 * br) * s, (by - 0.35 * br) * s, s * 0.02, bx * s, by * s, br * s);
+    g.addColorStop(0, '#3d3a36');
+    g.addColorStop(0.45, '#151416');
+    g.addColorStop(1, 'rgba(6,6,8,0.92)');
+    circle(ctx, s * bx, s * by, s * br, g, '#7a6647', s * 0.022);
+    ctx.fillStyle = 'rgba(255,220,160,0.3)';
+    ctx.beginPath();
+    ctx.ellipse(s * (bx - br * 0.28), s * (by - br * 0.32), s * br * 0.26, s * br * 0.13, -0.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // Bubble highlights.
+  circle(ctx, s * 0.1, s * 0.12, s * 0.035, '#5b4d3a', '#b39a72', s * 0.014);
+  circle(ctx, s * -0.14, s * 0.2, s * 0.026, '#4d4032', '#a38a62', s * 0.012);
+  ctx.restore();
+}
+
+function drawCaltrops(ctx: Ctx, s: number): void {
+  ctx.save();
+  ctx.translate(s / 2, s / 2);
+  fillRR(ctx, -s * 0.47, -s * 0.47, s * 0.94, s * 0.94, s * 0.09, '#232b31', '#8a4b45', s * 0.035);
+  // Retracted slot lines.
+  ctx.strokeStyle = 'rgba(255,110,110,0.4)';
+  ctx.lineWidth = s * 0.028;
+  for (const y of [-0.24, 0.0, 0.24]) {
+    ctx.beginPath();
+    ctx.moveTo(-s * 0.36, s * y);
+    ctx.lineTo(s * 0.36, s * y);
+    ctx.stroke();
+  }
+  // Sharp spikes.
+  const spikes: [number, number][] = [
+    [-0.2, -0.2],
+    [0.18, -0.22],
+    [-0.03, 0.02],
+    [0.24, 0.16],
+    [-0.24, 0.22],
+  ];
+  for (const [sx, sy] of spikes) {
+    poly(
+      ctx,
+      [
+        [s * (sx - 0.085), s * (sy + 0.075)],
+        [s * sx, s * (sy - 0.12)],
+        [s * (sx + 0.085), s * (sy + 0.075)],
+      ],
+      '#c9d6de',
+      '#ffffff',
+      s * 0.022,
+    );
+    ctx.fillStyle = 'rgba(15,22,28,0.65)';
+    ctx.beginPath();
+    ctx.moveTo(s * sx, s * (sy - 0.12));
+    ctx.lineTo(s * (sx + 0.085), s * (sy + 0.075));
+    ctx.lineTo(s * (sx + 0.02), s * (sy + 0.075));
+    ctx.closePath();
+    ctx.fill();
+  }
+  // Hazard stripes at the edges.
+  for (const dir of [-1, 1]) {
+    ctx.fillStyle = 'rgba(255,120,90,0.55)';
+    for (let i = 0; i < 4; i++) ctx.fillRect(-s * 0.32 + i * s * 0.18, dir * s * 0.41 - s * 0.02, s * 0.09, s * 0.04);
+  }
+  ctx.restore();
+}
+
+function drawMagnetMine(ctx: Ctx, s: number): void {
+  ctx.save();
+  ctx.translate(s / 2, s / 2);
+  fillRR(ctx, -s * 0.47, -s * 0.47, s * 0.94, s * 0.94, s * 0.14, '#101a22', '#3b6a80', s * 0.035);
+  circle(ctx, 0, 0, s * 0.34, '#1c2c38', '#7fd0ff', s * 0.035);
+  ctx.save();
+  ctx.shadowColor = '#7fd0ff';
+  ctx.shadowBlur = s * 0.08;
+  // Horseshoe magnet.
+  ctx.strokeStyle = '#ff6b6b';
+  ctx.lineWidth = s * 0.11;
+  ctx.lineCap = 'butt';
+  ctx.beginPath();
+  ctx.arc(0, s * 0.02, s * 0.16, Math.PI * 0.05, Math.PI * 0.95, true);
+  ctx.stroke();
+  ctx.strokeStyle = '#c6d6e0';
+  ctx.lineWidth = s * 0.11;
+  ctx.beginPath();
+  ctx.moveTo(-s * 0.155, s * 0.035);
+  ctx.lineTo(-s * 0.155, -s * 0.13);
+  ctx.moveTo(s * 0.155, s * 0.035);
+  ctx.lineTo(s * 0.155, -s * 0.13);
+  ctx.stroke();
+  ctx.restore();
+  glowDot(ctx, 0, s * 0.04, s * 0.06, '#9ff5e3', '#f1fffb');
+  for (let i = 0; i < 4; i++) {
+    const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
+    circle(ctx, Math.cos(a) * s * 0.4, Math.sin(a) * s * 0.4, s * 0.028, '#ff6b6b', '#ffd2d2', s * 0.012);
+  }
+  circle(ctx, 0, 0, s * 0.41, undefined, 'rgba(127,208,255,0.35)', s * 0.022);
+  ctx.restore();
+}
+
 function drawSawBlade(ctx: Ctx, s: number): void {
   ctx.save();
   ctx.translate(s / 2, s / 2);
@@ -1150,6 +1322,10 @@ export interface SpriteTextures {
   pipFilled: THREE.Texture;
   pipEmpty: THREE.Texture;
   sawBlade: THREE.Texture;
+  roadway: THREE.Texture;
+  tarpit: THREE.Texture;
+  caltrops: THREE.Texture;
+  magnetMine: THREE.Texture;
   turretBases: Record<FrameId, THREE.Texture>;
   turretHeads: Record<WeaponId, THREE.Texture>;
   enemies: Record<EnemyType, THREE.Texture>;
@@ -1190,6 +1366,10 @@ export function createTextures(): SpriteTextures {
     ctx.fill();
   });
   const sawBlade = canvasTex(128, 128, drawSawBlade);
+  const roadway = canvasTex(128, 128, drawRoadway);
+  const tarpit = canvasTex(128, 128, drawTarPit);
+  const caltrops = canvasTex(128, 128, drawCaltrops);
+  const magnetMine = canvasTex(128, 128, drawMagnetMine);
   const glow = canvasTex(64, 64, (ctx, s) => {
     const g = ctx.createRadialGradient(s / 2, s / 2, 0, s / 2, s / 2, s / 2);
     g.addColorStop(0, 'rgba(255,255,255,1)');
@@ -1216,6 +1396,7 @@ export function createTextures(): SpriteTextures {
     rocket_battery: canvasTex(128, 128, (c, s) => drawTurretHead('rocket_battery', c, s)),
     ray_gun: canvasTex(128, 128, (c, s) => drawTurretHead('ray_gun', c, s)),
     tornado_tower: canvasTex(128, 128, (c, s) => drawTurretHead('tornado_tower', c, s)),
+    lava_coater: canvasTex(128, 128, (c, s) => drawTurretHead('lava_coater', c, s)),
   };
   const enemies: Record<EnemyType, THREE.Texture> = {
     scout: canvasTex(128, 128, drawScout),
@@ -1242,6 +1423,10 @@ export function createTextures(): SpriteTextures {
     pipFilled,
     pipEmpty,
     sawBlade,
+    roadway,
+    tarpit,
+    caltrops,
+    magnetMine,
     glow,
     playerAircraft,
     ...Object.values(turretBases),
@@ -1249,5 +1434,5 @@ export function createTextures(): SpriteTextures {
     ...Object.values(enemies),
     ...Object.values(bossComponents),
   ];
-  return { rock, crystal, wall, base, airbase, gate, warning, pipFilled, pipEmpty, sawBlade, glow, turretBases, turretHeads, enemies, playerAircraft, bossComponents, all };
+  return { rock, crystal, wall, base, airbase, gate, warning, pipFilled, pipEmpty, sawBlade, roadway, tarpit, caltrops, magnetMine, glow, turretBases, turretHeads, enemies, playerAircraft, bossComponents, all };
 }

@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "type": "module",
   "description": "FRONTIER — 2D top-down sci-fi tower defence and battlefield engineering.",
+  "homepage": "https://frontier-td.github.io/",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",

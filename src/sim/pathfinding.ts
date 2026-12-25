@@ -96,19 +96,20 @@ export function findPath(opts: AStarOptions): AStarResult | null {
 
   const nodes: HeapNode[] = [];
   const heap = new NodeHeap();
-  const bestG = new Map<string, number>();
-  const closed = new Set<string>();
+  // Numeric cell ids are much faster than template-string keys in the hot loop.
+  const bestG = new Map<number, number>();
+  const closed = new Set<number>();
   const startNode: HeapNode = { idx: 0, x: start.x, y: start.y, g: 0, f: heuristic(start.x, start.y), parent: -1 };
   nodes.push(startNode);
   heap.push(startNode);
-  bestG.set(`${start.x},${start.y}`, 0);
+  bestG.set(cellId(start.x, start.y), 0);
   let expansions = 0;
 
   while (heap.size > 0) {
     const cur = heap.pop() as HeapNode;
-    const curKey = `${cur.x},${cur.y}`;
-    if (closed.has(curKey)) continue;
-    closed.add(curKey);
+    const curId = cellId(cur.x, cur.y);
+    if (closed.has(curId)) continue;
+    closed.add(curId);
     expansions++;
     if (expansions > maxExpansions) return null;
 
@@ -123,24 +124,32 @@ export function findPath(opts: AStarOptions): AStarResult | null {
       return { path, cost: cur.g, expansions };
     }
 
-    for (const [dx, dy] of DIRS) {
+    for (let d = 0; d < 4; d++) {
+      const dx = DIRS[d][0];
+      const dy = DIRS[d][1];
       const nx = cur.x + dx;
       const ny = cur.y + dy;
       if (bounds && (nx < bounds.minX || nx > bounds.maxX || ny < bounds.minY || ny > bounds.maxY)) continue;
-      const key = `${nx},${ny}`;
-      if (closed.has(key)) continue;
+      const id = cellId(nx, ny);
+      if (closed.has(id)) continue;
       const step = cost(nx, ny);
       if (!Number.isFinite(step) || step <= 0) continue;
       const ng = cur.g + step;
-      const prev = bestG.get(key);
+      const prev = bestG.get(id);
       if (prev !== undefined && ng >= prev - 1e-9) continue;
-      bestG.set(key, ng);
+      bestG.set(id, ng);
       const idx = nodes.length;
       nodes.push({ idx, x: nx, y: ny, g: ng, f: ng + heuristic(nx, ny), parent: cur.idx });
       heap.push(nodes[idx]);
     }
   }
   return null;
+}
+
+const CELL_ID_PAD = 32768;
+/** Fast numeric id for a cell (valid for coordinates within ±32768). */
+export function cellId(x: number, y: number): number {
+  return (x + CELL_ID_PAD) * 65536 + (y + CELL_ID_PAD);
 }
 
 export interface BfsOptions {

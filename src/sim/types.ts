@@ -103,7 +103,8 @@ export type WeaponId =
   | 'tesla_coil'
   | 'rocket_battery'
   | 'ray_gun'
-  | 'tornado_tower';
+  | 'tornado_tower'
+  | 'lava_coater';
 export type ModifierId = 'none' | 'incendiary' | 'cryo';
 export type WeaponFamily = 'kinetic' | 'laser' | 'plasma' | 'flame' | 'cryo' | 'saw' | 'wind';
 export type UpgradeStat = 'damage' | 'rate' | 'range';
@@ -216,7 +217,10 @@ export interface TowerWarning {
 // Structures
 // ---------------------------------------------------------------------------
 
-export type StructureKind = 'base' | 'wall' | 'turret' | 'airbase';
+export type StructureKind = 'base' | 'wall' | 'turret' | 'airbase' | 'roadway';
+
+/** Drivable trap variants laid with Build → Traps. */
+export type TrapKind = 'roadway' | 'tar_pit' | 'caltrops' | 'magnet_mine';
 
 export interface StructureCommon {
   id: number;
@@ -260,7 +264,25 @@ export interface AirbaseStructure extends StructureCommon {
   totalCost: number;
 }
 
-export type Structure = BaseStructure | WallStructure | TurretStructure | AirbaseStructure;
+/** Disguised road trap: vehicles drive over it; every Nth vehicle is snapped away. */
+export interface RoadwayStructure extends StructureCommon {
+  kind: 'roadway';
+  /** Which drivable trap this tile is (defaults to the vanishing roadway). */
+  trapType: TrapKind;
+  totalCost: number;
+  /** Vehicles counted toward the next snap. */
+  passes: number;
+  /** Seconds until re-armed after a snap. */
+  cooldown: number;
+  /** Enemy ids currently standing on this tile (each vehicle counts once per pass). */
+  seen: number[];
+  /** Snap count so far. */
+  snaps: number;
+  /** Upgrade level 0-3; each level offsets the late-wave slowdown penalty by one vehicle. */
+  level: number;
+}
+
+export type Structure = BaseStructure | WallStructure | TurretStructure | AirbaseStructure | RoadwayStructure;
 
 // ---------------------------------------------------------------------------
 // Enemies
@@ -439,6 +461,8 @@ export type SimEvent =
   | { type: 'wallDestroyed'; x: number; y: number; by: 'saboteur' | 'aircraft' }
   | { type: 'structureHit'; x: number; y: number; by: 'saboteur' }
   | { type: 'structureDestroyed'; id: number; kind: StructureKind; x: number; y: number; by: 'saboteur'; name: string }
+  | { type: 'roadwaySnap'; x: number; y: number; enemyType: EnemyType; boss: boolean; chained: number; threshold: number }
+  | { type: 'trapTrigger'; x: number; y: number; trapType: TrapKind; enemyType: EnemyType | null }
   | { type: 'obstacleHit'; x: number; y: number; by: 'siege' | 'colossus' }
   | { type: 'obstacleDestroyed'; id: string; x: number; y: number; name: string }
   | { type: 'componentDestroyed'; enemyId: number; componentId: string; name: string; x: number; y: number }

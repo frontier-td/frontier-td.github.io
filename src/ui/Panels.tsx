@@ -1,5 +1,5 @@
 import type { UpgradeStat } from '../sim/types';
-import { POLICY_OPTIONS, upgradeDisplayEffect, upgradeDisplayName } from '../sim/content';
+import { POLICY_OPTIONS, TRAP_DEFS, upgradeDisplayEffect, upgradeDisplayName } from '../sim/content';
 import type { FocusReport } from '../sim/simulation';
 import type { DepositPanelInfo, EnemyPanelInfo, ObstaclePanelInfo, Snapshot, StructurePanelInfo, TurretPanelInfo } from '../session';
 import { formatCredits, formatNumber, formatPercent } from '../format';
@@ -218,6 +218,7 @@ interface StructurePanelProps {
   onClose: () => void;
   onSetPolicy: (id: number, policy: TurretPanelInfo['policy']) => void;
   onUpgrade: (id: number, stat: UpgradeStat) => void;
+  onUpgradeTrap: (id: number) => void;
   onSell: (id: number) => void;
   onRepair: (id: number) => void;
   onBuildAircraft: () => void;
@@ -371,6 +372,7 @@ export function StructurePanel({
   onClose,
   onSetPolicy,
   onUpgrade,
+  onUpgradeTrap,
   onSell,
   onRepair,
   onBuildAircraft,
@@ -378,6 +380,7 @@ export function StructurePanel({
   onOpenMenu,
 }: StructurePanelProps) {
   const ratio = info.maxHp > 0 ? info.hp / info.maxHp : 0;
+  const roadway = info.roadway;
   let kicker = 'Structure';
   let title = 'Structure';
   let infoTopic: string | undefined;
@@ -393,6 +396,11 @@ export function StructurePanel({
     kicker = 'Support';
     title = 'Airbase';
     infoTopic = 'aircraft';
+  } else if (info.kind === 'roadway') {
+    const trap = TRAP_DEFS[roadway?.trapType ?? 'roadway'];
+    kicker = trap.id === 'roadway' ? 'Trap · Upgradable' : 'Trap';
+    title = trap.name;
+    infoTopic = trap.id === 'roadway' ? 'roadway' : 'traps';
   } else if (info.kind === 'turret' && info.turret) {
     kicker = `${info.turret.frameName} · ${info.turret.techBand}`;
     title = info.turret.weaponName;
@@ -414,13 +422,73 @@ export function StructurePanel({
         </div>
       </header>
 
-      <div className="health-block">
-        <div className="health-labels">
-          <span>{info.kind === 'base' ? 'Base health' : 'Health'}</span>
-          <b>{formatNumber(Math.ceil(info.hp))} <em>/ {formatNumber(info.maxHp)}</em></b>
+      {info.kind !== 'roadway' && (
+        <div className="health-block">
+          <div className="health-labels">
+            <span>{info.kind === 'base' ? 'Base health' : 'Health'}</span>
+            <b>{formatNumber(Math.ceil(info.hp))} <em>/ {formatNumber(info.maxHp)}</em></b>
+          </div>
+          <HealthBar value={info.hp} max={info.maxHp} tone={healthTone(ratio)} height={9} />
         </div>
-        <HealthBar value={info.hp} max={info.maxHp} tone={healthTone(ratio)} height={9} />
-      </div>
+      )}
+
+      {info.kind === 'roadway' && roadway && (
+        <>
+          <div className="stat-row three">
+            <div><span>Vehicles</span><b>{roadway.passes} <em>/ {roadway.trapType === 'roadway' ? roadway.threshold : '—'}</em></b></div>
+            <div><span>{roadway.trapType === 'roadway' ? 'Snapped' : 'Triggers'}</span><b>{roadway.snaps}</b></div>
+            <div><span>Neighbours</span><b>{roadway.chain}</b></div>
+          </div>
+          <div className="info-box">
+            <span className="section-label">
+              {roadway.cooldown > 0
+                ? `Re-arming · ${roadway.cooldown.toFixed(1)}s`
+                : roadway.trapType === 'roadway'
+                  ? 'Armed and ready'
+                  : 'Passive / ready'}
+            </span>
+            <p>{TRAP_DEFS[roadway.trapType].description}</p>
+            {roadway.trapType === 'roadway' && (
+              <p>
+                Current rate: every <b>{roadway.threshold}</b>th vehicle. Line plates up along a narrow path to catch whole columns.
+              </p>
+            )}
+          </div>
+          {roadway.trapType === 'roadway' && (
+            <div className="upgrade-section">
+              <div className="section-line">
+                <h3>Plate upgrades</h3>
+                <span className="helper">Level {roadway.level} / 3</span>
+              </div>
+              <div className="upgrade-row">
+                <div className="upgrade-name">
+                  <b>{roadway.level >= 3 ? 'Slipstream Plating' : ['Reinforced Plate', 'Slipstream Plating', 'Phase-Shift Plate'][roadway.level]}</b>
+                  <span className="pips" aria-label={`Level ${roadway.level} of 3`}>
+                    {[0, 1, 2].map((i) => (
+                      <i key={i} className={i < roadway.level ? 'on' : ''} />
+                    ))}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="btn secondary small upgrade-btn"
+                  disabled={roadway.upgradeCost === null || credits < roadway.upgradeCost}
+                  title={roadway.upgradeCost === null ? 'Maximum level reached' : 'Offsets the late-wave slowdown by one vehicle. Click to upgrade.'}
+                  onClick={() => onUpgradeTrap(info.id)}
+                >
+                  {roadway.upgradeCost === null ? 'Max' : `Upgrade · ${formatCredits(roadway.upgradeCost)}`}
+                </button>
+              </div>
+              <p className="field-help">Each level keeps the snap rate higher for longer (max 3 levels).</p>
+            </div>
+          )}
+          <div className="panel-actions">
+            <button type="button" className="btn danger small" onClick={() => onSell(info.id)}>
+              Remove trap · +{formatCredits(info.sellValue)}
+            </button>
+          </div>
+        </>
+      )}
 
       {info.kind === 'turret' && info.turret && (
         <TurretDetails

@@ -6,7 +6,7 @@ import { CHUNK_SIZE, DEPLOY_REVEAL_RADIUS, RESOURCE_INFO, WORLD_PAN_LIMIT } from
 import { createTextures, type SpriteTextures } from './textures';
 
 export interface GhostInfo {
-  tool: 'wall' | 'turret' | 'airbase' | 'base';
+  tool: 'wall' | 'turret' | 'airbase' | 'base' | 'roadway' | 'trap';
   x: number;
   y: number;
   w: number;
@@ -41,6 +41,7 @@ interface StructureView {
   /** 3×3 cluster of upgrade pips: rows = damage / rate / range, columns = level 1-3. */
   pipGroup?: THREE.Group;
   pips?: { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; row: number; col: number; filled: boolean }[];
+  pipBackingMat?: THREE.MeshBasicMaterial;
 }
 
 const UPGRADE_ROW_COLORS = [0xffb547, 0x5fe3ff, 0x74e39a] as const;
@@ -796,6 +797,23 @@ export class Renderer {
       group.position.set(s.x + s.w / 2, s.y + s.h / 2, 0.3);
       return { group, kind: s.kind, baseMat: mat };
     }
+    if (s.kind === 'roadway') {
+      const trapTex =
+        s.trapType === 'tar_pit'
+          ? this.tex.tarpit
+          : s.trapType === 'caltrops'
+            ? this.tex.caltrops
+            : s.trapType === 'magnet_mine'
+              ? this.tex.magnetMine
+              : this.tex.roadway;
+      const mat = new THREE.MeshBasicMaterial({ map: trapTex, transparent: true, depthTest: false, depthWrite: false });
+      const mesh = new THREE.Mesh(this.plane, mat);
+      mesh.scale.set(0.96, 0.96, 1);
+      mesh.renderOrder = 3;
+      group.add(mesh);
+      group.position.set(s.x + 0.5, s.y + 0.5, 0.2);
+      return { group, kind: s.kind, baseMat: mat };
+    }
     if (s.kind === 'wall') {
       const mat = new THREE.MeshBasicMaterial({ map: this.tex.wall, transparent: true, depthTest: false, depthWrite: false });
       const mesh = new THREE.Mesh(this.plane, mat);
@@ -822,21 +840,28 @@ export class Renderer {
       const pipGroup = new THREE.Group();
       pipGroup.position.z = 0.035;
       pipGroup.visible = false;
+      // Dark backing plate keeps the markers legible over turret art, walls or the base.
+      const pipBackingMat = new THREE.MeshBasicMaterial({ color: 0x06121b, transparent: true, opacity: 0.78, depthTest: false, depthWrite: false });
+      const pipBacking = new THREE.Mesh(this.plane, pipBackingMat);
+      pipBacking.position.set(0, -0.325, -0.012);
+      pipBacking.scale.set(0.48, 0.37, 1);
+      pipBacking.renderOrder = 6;
+      pipGroup.add(pipBacking);
       const pips: { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; row: number; col: number; filled: boolean }[] = [];
       for (let row = 0; row < 3; row++) {
         for (let col = 0; col < 3; col++) {
-          const mat = new THREE.MeshBasicMaterial({ map: this.tex.pipEmpty, transparent: true, opacity: 0.5, depthTest: false, depthWrite: false, color: 0x7a8a96 });
+          const mat = new THREE.MeshBasicMaterial({ map: this.tex.pipEmpty, transparent: true, opacity: 0.7, depthTest: false, depthWrite: false, color: 0x91a3b0 });
           const mesh = new THREE.Mesh(this.plane, mat);
           mesh.renderOrder = 7;
-          mesh.position.set((col - 1) * 0.13, -0.19 - row * 0.12, 0);
-          mesh.scale.set(0.12, 0.12, 1);
+          mesh.position.set((col - 1) * 0.135, -0.21 - row * 0.115, 0);
+          mesh.scale.set(0.125, 0.125, 1);
           pipGroup.add(mesh);
           pips.push({ mesh, mat, row, col, filled: false });
         }
       }
       group.add(pipGroup);
       group.position.set(s.x + 0.5, s.y + 0.5, 0.3);
-      return { group, kind: s.kind, head, baseMat, headMat, pipGroup, pips };
+      return { group, kind: s.kind, head, baseMat, headMat, pipGroup, pips, pipBackingMat };
     }
     // Every Structure kind is handled above; this satisfies the return type.
     return { group, kind: 'wall' };
@@ -849,6 +874,11 @@ export class Renderer {
         view = this.createStructureView(s);
         this.scene.add(view.group);
         this.structureViews.set(s.id, view);
+      }
+      if (s.kind === 'roadway' && view.baseMat) {
+        // Fades while re-arming after a snap, so players can see which traps are live.
+        view.baseMat.opacity = s.cooldown > 0 ? 0.32 : 0.96;
+        view.baseMat.color.setHex(s.cooldown > 0 ? 0x7d8a93 : 0xffffff);
       }
       if (s.kind === 'wall' && view.baseMat) {
         // Show structural wear: undamaged walls stay steel-blue, damaged walls shift toward hot orange.
@@ -869,8 +899,8 @@ export class Renderer {
                 pip.mat.map = filled ? this.tex.pipFilled : this.tex.pipEmpty;
                 pip.mat.needsUpdate = true;
               }
-              pip.mat.color.setHex(filled ? UPGRADE_ROW_COLORS[pip.row] : 0x7a8a96);
-              pip.mat.opacity = filled ? 1 : 0.5;
+              pip.mat.color.setHex(filled ? UPGRADE_ROW_COLORS[pip.row] : 0x91a3b0);
+              pip.mat.opacity = filled ? 1 : 0.7;
             }
           }
         }
@@ -901,6 +931,7 @@ export class Renderer {
         view.baseMat?.dispose();
         view.headMat?.dispose();
         if (view.pips) for (const pip of view.pips) pip.mat.dispose();
+        view.pipBackingMat?.dispose();
         if (view.warning) {
           this.scene.remove(view.warning);
           view.warningMat?.dispose();
@@ -1476,6 +1507,24 @@ export class Renderer {
       case 'structureDestroyed':
         this.spawnExplosion(ev.x, ev.y, 1.35, 'explosion');
         this.shake = Math.max(this.shake, 0.28);
+        break;
+      case 'roadwaySnap':
+        // The disguised plate folds open, swallows the vehicle, then snaps shut.
+        this.spawnExplosion(ev.x, ev.y, ev.boss ? 1.9 : 0.95, ev.boss ? 'explosion' : 'wind');
+        this.spawnRing(ev.x, ev.y, 0x9ff5e3, 0.25, ev.boss ? 2.6 : 1.2, 0.34, 0.9);
+        this.shake = Math.max(this.shake, ev.boss ? 0.45 : 0.14);
+        break;
+      case 'trapTrigger':
+        if (ev.trapType === 'magnet_mine') {
+          this.spawnExplosion(ev.x, ev.y, 2.3, 'explosion');
+          this.spawnRing(ev.x, ev.y, 0x7fd0ff, 0.3, 2.4, 0.35, 0.9);
+          this.shake = Math.max(this.shake, 0.3);
+        } else if (ev.trapType === 'caltrops') {
+          this.spawnExplosion(ev.x, ev.y, 0.65, 'saw');
+          this.shake = Math.max(this.shake, 0.08);
+        } else if (ev.trapType === 'tar_pit') {
+          this.spawnExplosion(ev.x, ev.y, 0.35, 'spark');
+        }
         break;
       case 'componentDestroyed':
         this.spawnExplosion(ev.x, ev.y, 1.4, 'explosion');

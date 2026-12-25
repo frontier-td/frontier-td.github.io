@@ -13,6 +13,7 @@ import type {
   SimStatus,
   Structure,
   TowerWarning,
+  TrapKind,
   TurretConfig,
   TurretStats,
   TurretStructure,
@@ -57,7 +58,7 @@ import { Renderer, type GhostInfo, type RenderSelection, type RenderState } from
 import { AudioFx, type SoundName } from './audio/audio';
 import { deleteSaveFromDb, saveGameToDb } from './save/db';
 
-export type BuildTool = { kind: 'wall' } | { kind: 'turret'; config: TurretConfig } | { kind: 'airbase' };
+export type BuildTool = { kind: 'wall' } | { kind: 'turret'; config: TurretConfig } | { kind: 'airbase' } | { kind: 'trap'; trap: TrapKind };
 
 export type Selection =
   | { kind: 'enemy'; id: number; componentId?: string | null }
@@ -151,6 +152,16 @@ export interface StructurePanelInfo {
   canRepair: boolean;
   turret?: TurretPanelInfo;
   airbase?: { aircraftCount: number; capacity: number; aircraftCost: number };
+  roadway?: {
+    trapType: TrapKind;
+    passes: number;
+    threshold: number;
+    cooldown: number;
+    chain: number;
+    snaps: number;
+    level: number;
+    upgradeCost: number | null;
+  };
 }
 
 export interface DepositPanelInfo {
@@ -342,6 +353,7 @@ const TOWER_WEAPONS: WeaponId[] = [
   'rocket_battery',
   'ray_gun',
   'tornado_tower',
+  'lava_coater',
 ];
 /** Ground-only fallback loadout used when the aircraft system is disabled (air-capable turrets are hidden). */
 const GROUND_DRAFT_WEAPON: WeaponId = 'flamethrower';
@@ -622,6 +634,16 @@ export class GameSession {
         case 'structureDestroyed':
           this.audio.play('explosion');
           this.pushToast(`Saboteur destroyed your ${ev.name}`, 'bad');
+          break;
+        case 'roadwaySnap': {
+          this.audio.play(ev.boss ? 'explosion' : 'wall');
+          if (ev.boss) {
+            this.pushToast(`Vanishing roadway snapped the ${ENEMIES[ev.enemyType].name}!`, 'good');
+          }
+          break;
+        }
+        case 'trapTrigger':
+          this.audio.play(ev.trapType === 'magnet_mine' ? 'explosion' : 'wall');
           break;
         case 'componentDestroyed':
           this.pushToast(`Component destroyed: ${ev.name}`, 'good');
@@ -989,7 +1011,8 @@ export class GameSession {
     }
     const tool = this.buildTool;
     const config = tool.kind === 'turret' ? tool.config : undefined;
-    const chk = this.sim.canPlace(tool.kind, this.hoverCell.x, this.hoverCell.y, config);
+    const trap = tool.kind === 'trap' ? tool.trap : undefined;
+    const chk = this.sim.canPlace(tool.kind, this.hoverCell.x, this.hoverCell.y, config, trap);
     let range = 0;
     let cx = this.hoverCell.x + 0.5;
     let cy = this.hoverCell.y + 0.5;
@@ -1013,7 +1036,8 @@ export class GameSession {
     const tool = this.buildTool;
     if (!tool) return false;
     const config = tool.kind === 'turret' ? tool.config : undefined;
-    const res = this.sim.placeStructure(tool.kind, cx, cy, config);
+    const trap = tool.kind === 'trap' ? tool.trap : undefined;
+    const res = this.sim.placeStructure(tool.kind, cx, cy, config, trap);
     if (res.ok) {
       this.audio.play('place');
       if (tool.kind === 'airbase') {
@@ -1192,6 +1216,37 @@ export class GameSession {
     }
     this.audio.play('ui');
     this.refreshHoverAfterCamera();
+    this.emitNow();
+  }
+
+  /** Toggles placement mode for a drivable trap type (multiple traps can be placed in sequence). */
+  selectBuildTrap(trap: TrapKind): void {
+    if (this.modal === 'summary' || this.sim.status !== 'playing' || this.sim.deploying) return;
+    if (this.modal !== 'none') this.modal = 'none';
+    if (this.buildTool?.kind === 'trap' && this.buildTool.trap === trap) this.buildTool = null;
+    else {
+      this.buildTool = { kind: 'trap', trap };
+      this.selection = null;
+    }
+    this.audio.play('ui');
+    this.refreshHoverAfterCamera();
+    this.emitNow();
+  }
+
+  /** Toggles placement mode for the Vanishing Roadway trap. */
+  selectBuildRoadway(): void {
+    this.selectBuildTrap('roadway');
+  }
+
+  upgradeRoadway(id: number): void {
+    if (this.sim.status !== 'playing' || this.sim.deploying) return;
+    const res = this.sim.upgradeRoadway(id);
+    if (!res.ok) {
+      this.deny(res.reason ?? 'Cannot upgrade this trap');
+      return;
+    }
+    this.audio.play('upgrade');
+    this.pushToast('Vanishing Roadway upgraded — late-wave slowdown reduced by one vehicle', 'good');
     this.emitNow();
   }
 
@@ -1677,6 +1732,19 @@ export class GameSession {
       };
     } else if (s.kind === 'airbase') {
       panel.airbase = { aircraftCount: this.sim.aircraftCount(), capacity: AIRCRAFT_CAPACITY, aircraftCost: AIRCRAFT_COST };
+    } else if (s.kind === 'roadway') {
+      const chain = this.sim.roadwayChain(s);
+      const level = s.level ?? 0;
+      panel.roadway = {
+        trapType: s.trapType ?? 'roadway',
+        passes: s.passes,
+        threshold: this.sim.roadwayThresholdFor(s),
+        cooldown: s.cooldown,
+        chain,
+        snaps: s.snaps,
+        level,
+        upgradeCost: (s.trapType ?? 'roadway') === 'roadway' && level < 3 ? this.sim.roadwayUpgradeCost(level) : null,
+      };
     }
     return { ...empty, structure: panel };
   }
@@ -1820,7 +1888,13 @@ export class GameSession {
       rules: sim.rules,
       paused: sim.deploying ? false : this.isPaused(),
       speed: this.speed,
-      buildTool: this.buildTool ? (this.buildTool.kind === 'turret' ? { kind: 'turret', config: { ...this.buildTool.config } } : { kind: this.buildTool.kind }) : null,
+      buildTool: this.buildTool
+        ? this.buildTool.kind === 'turret'
+          ? { kind: 'turret', config: { ...this.buildTool.config } }
+          : this.buildTool.kind === 'trap'
+            ? { kind: 'trap', trap: this.buildTool.trap }
+            : { kind: this.buildTool.kind }
+        : null,
       towerDraft: { ...this.towerDraft },
       towerDraftStats: draftStats,
       towerDraftCost: draftCost,

@@ -2,6 +2,8 @@
 
 A 2D top-down sci-fi tower-defence and battlefield-engineering game for the browser. Pick a base site in an endless, procedurally generated frontier, shape the grid with walls, design modular turrets, read live combat telemetry, and hold the command base against increasingly dangerous assault waves.
 
+**Play online:** https://frontier-td.github.io/ (static build hosted on GitHub Pages)
+
 The interface is battle-first: a calm dark graphite HUD, contextual panels that appear only when something is selected, a central field guide and tip library, and ordinary player-facing language.
 
 ## Run it
@@ -56,10 +58,15 @@ Top-bar buttons open the **Combat Report** (chart icon), the **Field Guide** (in
 - **Natural formations** — irregular multi-cell rock, ice, crater-rock, obsidian and thicket formations. Some are indestructible; some are destructible and release their cells when destroyed. Destructible formations can be breached by Siege vehicles and Colossi; formations also block construction, block line of sight and temporarily obstruct routes.
 - **Resource deposits** — colour-coded crystal clusters with a glow matching a consistent per-resource colour identity (see the Field Guide → Resources legend and deployment panel). Selecting a deposit shows its resource, quantity, cells and intended use. Deposits block construction. **Mining and extraction are not implemented in this slice** — deposits are honest world features with a selection panel, not active income sources.
 - **Economy** — credits from the configured starting amount, model-specific kill bounties, and wave-clear bonuses. Waves are free and there is no upkeep. Starting credits, bounties and wave bonuses were raised (wave bonus `70 + 18 × wave`, bounties scaling `+5%` per wave) and regular enemy HP/damage scaling was softened (`+10%` HP / `+4.5%` damage per wave) so players can build up defences and savings between pushes.
-- **Walls** — £50 each, aligned to grid cells. Walls can only be damaged by **Null Saboteurs** and, when aircraft are enabled, **enemy bombers**; they visually show wear as their health drops.
+- **Walls** — £25 each (cheaper early-game crutch), aligned to grid cells. Walls can only be damaged by **Null Saboteurs** and, when aircraft are enabled, **enemy bombers**; they visually show wear as their health drops.
+- **Saboteur targets** — Null Saboteurs breach walls **and** sabotage long-range emplacements that fire into the battle — Rocket Batteries, Plasma Mortars and Rail Cannons — plus Airbases. Short-range point-defence towers are not valid sabotage targets; a Saboteur committed to a target stays on it until it breaks.
 - **Independent, always-on, congestion-aware enemy routing** — every ground enemy re-evaluates its own A* route on every simulation tick over the unbounded map, using terrain costs for its unit class, a small per-unit route preference and live traffic congestion. A newly placed wall, formation or closing lane is avoided on the very next tick; units switch lanes when a route becomes meaningfully cheaper. A progress guard re-routes and frees any unit that stops making headway, so enemies cannot sit stuck. Queueing behind allies in narrow lanes still slows units down.
 - **No building on enemies** — wall, turret and Airbase placement is refused if any ground or air enemy overlaps the footprint (including when only the edge of an enemy body overlaps the cell), with an "Enemy in the way" message.
-- **Modular towers** — predefined turret presets from the Build panel plus the **Turret Workshop** (Sentry/Bastion/Aegis × Autocannon/Rail Cannon/Pulse Laser/Plasma Mortar × Standard/Incendiary/Cryogenic). Damage, Fire Rate and Range upgrades; targeting policies; elemental burn and slow payloads.
+- **Tower arsenal** — 12 weapon systems: Autocannon, Flamethrower, Lava Coater, Cryo Emitter (Ice Tower), Pulse Laser (Laser Tower), Ray Gun, Saw Blade Launcher, Tesla Coil, Rocket Battery, Tornado Tower, Rail Cannon and Plasma Mortar. Special behaviours: Flamethrower sprays splash + built-in burn; Lava Coater lobs a glob that splashes and coats vehicles in lava for 16 damage/s over 5s; Cryo Emitter beams + built-in 55% chill; Laser Tower single-target beam; Ray Gun pierces a straight lane with 75% falloff after the first hit; Saw Blade Launcher sends a spinning blade through every enemy in its lane (Damage upgrades: Serrated Teeth → Hardened Blades → Diamond-Tipped Blades, each +10 percentage points of armour penetration); Tesla Coil chains to up to 4 targets with 25% falloff per jump; Rocket Battery fires homing splash rockets over walls; Tornado Tower lifts nearby ground vehicles (bosses resist) and carries them back away from the base, further per Damage upgrade; Rail Cannon and Plasma Mortar keep their long-range / arcing-splash roles.
+- **Upgrade markers** — upgraded towers show a 3×3 pip grid beneath them on the battlefield: top row Damage (amber), middle row Fire Rate (cyan), bottom row Range (green), one pip lit per level. The tower panel explains the layout and the Saw Blade tier names.
+- **Aircraft-only menu filtering** — anti-air specialist weapons (Laser Tower, Ice Tower, Tesla Coil) are hidden from Build, Research and the Workshop when the aircraft system is off; core dual-role towers such as the Autocannon and Ray Gun stay available. The Airbase is hidden when aircraft are off.
+- **Drivable traps** — laid from Build → Traps on any open cell; vehicles cross them and they never block routes. The **Vanishing Roadway** (£40) snaps every 5th vehicle at wave 1, needing one more vehicle every two waves up to every 10th from wave 11; upgrades (£20/£40/£60, max level 3) offset the late-wave slowdown by one vehicle per level (never below 5). It comes with a chain tax over the surrounding 3×3 grid (+1 vehicle and +1s re-arm per neighbouring roadway, cap +6, 4s base re-arm). **Tar Pit** (£30) passively slows ground vehicles to 50% for 2.6s. **Spike Strip** (£35) punctures the next vehicle for 38 armour-piercing damage and slows it, re-arming in 6s. **Magnet Mine** (£55) blasts nearby ground vehicles for 42 damage and throws survivors away from the base, re-arming in 9s. Aircraft ignore traps.
+- **Modular towers** — predefined presets from the Build panel plus the **Turret Workshop** (Sentry/Bastion/Aegis × 12 weapons × Standard/Incendiary/Cryogenic). Damage, Fire Rate and Range upgrades; targeting policies; elemental burn and slow payloads.
 - **Enemies and bosses** — Jackal Scouts, Mite Drones, Bulwark Tanks, Manticore Siege artillery, Null Saboteurs, Vulture Bombers (aircraft rules only), and the **Siege Colossus** boss with four independently targetable components (Drive Engine, Shield Generator, Siege Cannon, Reactor Core). Bosses arrive every fifth wave but were rebalanced: lower hull/component health with gentler boss-only scaling (`+7.5%` HP per wave), 22% armour, a 25% shield, lower cannon damage, a reduced escort (70% of a normal wave's support units), a 4-second arrival pause after the escort, and a larger £700 bounty. Siege and Colossus units can destroy destructible formations blocking their path.
 - **Global Focus Target** — select an enemy (or a boss component), then issue Priority or Exclusive orders to every turret. Each turret reports whether it is engaging, preparing, out of range, blocked, incompatible or missing its target.
 - **Live combat telemetry** — per-tower wave damage, kills, shots, accuracy and total damage; per-wave damage by weapon and by enemy type. A compact strip in tower panels shows current-wave performance.
@@ -78,6 +85,25 @@ Top-bar buttons open the **Combat Report** (chart icon), the **Field Guide** (in
 - `src/save/` provides IndexedDB persistence with a versioned migration entry point (`migrateSave`).
 - `src/audio/` synthesises all sounds at runtime with WebAudio; no audio assets are shipped.
 
+### Performance
+
+Late waves stay smooth under heavy mazes and dozens of enemies:
+
+- Ground units only run full congestion-aware A* on their unit-profile cadence (`evaluatePeriod`, 1.25–3.0s) or immediately when the grid changes (new wall, destroyed obstacle), a next cell is blocked, or the stuck watchdog fires. Route validity is still checked every tick.
+- A* searches are time-sliced with a per-tick budget (2 route searches) so periodic re-planning never produces a frame spike; stuck recovery, sabotage targets and spawn routes bypass or consume that budget as needed.
+- Pathfinding uses numeric cell ids, numeric occupancy lookups, cached chunk references and typed-array-free flat structures instead of per-neighbour string keys.
+- Benchmark at wave 15 with 80-cell exploration radius: empty defence ≈ **13.5 ms → 0.25 ms** per simulation tick; wall maze + 8 turrets ≈ **28 ms → 0.55 ms** per tick.
+- Rendering batches chunk ground into a data-texture shader, uses instanced props/rocks/crystals and pooled effects/meshes; UI snapshots are throttled and leave panel/DOM work out of the simulation loop.
+
+### Deployment (GitHub Pages)
+
+The site is a fully static single-page build served at **https://frontier-td.github.io/** from the `frontier-td/frontier-td.github.io` repository.
+
+- `vite.config.ts` uses `base: './'`, so built assets resolve from the root (or any subpath) without a server.
+- `.github/workflows/deploy.yml` installs dependencies with `npm ci`, runs `npm test`, builds `dist/`, and deploys it with GitHub Pages Actions on every push to `main`.
+- `public/.nojekyll` is copied to `dist/` so Pages serves the build verbatim.
+- Saves use browser IndexedDB and all game data is bundled locally — no backend required.
+
 ## Tests
 
 `npm test` runs deterministic simulation tests covering:
@@ -89,9 +115,11 @@ Top-bar buttons open the **Combat Report** (chart icon), the **Field Guide** (in
 - boss-wave balance: fifth-wave bosses, reduced escort, slower boss HP scaling, toned-down Colossus stats and shield, raised wave bonuses/starting credits
 - colour-coded deposits, starter deposits blocking construction and discovery rules
 - free wave start/advance (zero fees and no upkeep deductions), kill bounties, bonuses and victory
-- independent unit route choices, congestion avoidance, dynamic rerouting, every-tick re-evaluation, wall-line gap finding and stuck recovery
+- independent unit route choices, congestion avoidance, dynamic rerouting, immediate wall reroutes, wall-line gap finding, stuck recovery and the per-tick route search budget
 - placement refused when any enemy overlaps the footprint (including partial body overlap), including air enemies
-- Saboteur wall breaching vs. other ground units, Siege breaching destructible formations, aircraft opt-in
+- Saboteur wall breaching vs. other ground units, sabotage of long-range emplacements (Rocket Batteries, Rail Cannons etc.) and Airbases, Siege breaching destructible formations, aircraft opt-in
+- expanded arsenal behaviours: Flamethrower burn/splash, Lava Coater splash + lava coating (16 dps for 5s), Cryo Emitter chill vs aircraft, Saw Blade lane piercing + Diamond-Tipped Blades armour penetration, Tesla chain, Rocket Battery splash, Ray Gun piercing, Tornado Tower push-back with boss resistance, and air-specialist menu flags
+- drivable traps: Vanishing Roadway drivable routing, 5→10 wave slowdown, 3×3 chain tax, level-up offset, upgrades (max 3) and boss snaps; Tar Pit slow, Spike Strip puncture/re-arm, Magnet Mine blast/knockback
 - global Focus Target eligibility/lifecycle, bosses with destructible components
 - per-tower/wave combat telemetry, damage events, warnings for armour, line of sight and incompatible weapons, no false warnings
 - free unlimited exploration in every direction
@@ -109,12 +137,12 @@ node scripts/smoke.mjs http://localhost:5199
 
 ## Scope of this slice
 
-FRONTIER is built incrementally. This iteration implements the endless chunked world, seven biomes with terrain rules, multi-cell destructible/indestructible formations, player-chosen base deployment, colour-coded resource deposits with consistent identity and a selection panel, free waves and upkeep removal, independent congestion-aware routing, live combat telemetry, warning triangles with explanations, damage numbers, info buttons and the field-guide/tips library.
+FRONTIER is built incrementally. The current build includes the endless chunked world, seven biomes with buildable rough terrain, multi-cell formations, player-chosen base deployment, colour-coded deposits, free waves and upkeep removal, independent always-on enemy routing, 12 weapon systems, upgrade markers, four drivable traps, saboteur sabotage targets, rebalanced bosses and economy, live combat telemetry, warning triangles with explanations, damage numbers, info buttons and the field-guide/tips library.
 
 Systems that are **not** implemented in this slice (their UI hooks are intentionally absent rather than faked):
 
 - mining/extraction facilities, haulers, rail/pipelines/quantum logistics, and any resource-income use for deposits
-- a research/unlock tech tree beyond the four weapon systems and payloads
+- a research/unlock tech tree beyond the weapon systems and payloads
 - power infrastructure and energy budgets
 - enemy factions beyond the shared roster, or game modes beyond wave-survival/Endless
 - replay/combat-history viewers beyond the after-action report and live combat panel

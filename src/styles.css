@@ -5317,6 +5317,31 @@ button.build-item:hover:not(:disabled) {
 
 /* --- New weapon families, upgrade markers and loot-free balance additions --- */
 
+.build-item.trap .build-item-icon {
+  color: #9ff5e3;
+  border-color: rgba(159, 245, 227, 0.35);
+}
+
+.build-item.trap-roadway .build-item-icon {
+  color: #ffcf7a;
+  border-color: rgba(255, 207, 122, 0.38);
+}
+
+.build-item.trap-tar_pit .build-item-icon {
+  color: #d9b98a;
+  border-color: rgba(217, 185, 138, 0.38);
+}
+
+.build-item.trap-caltrops .build-item-icon {
+  color: #ff958c;
+  border-color: rgba(255, 149, 140, 0.38);
+}
+
+.build-item.trap-magnet_mine .build-item-icon {
+  color: #7fd0ff;
+  border-color: rgba(127, 208, 255, 0.38);
+}
+
 .tag-wind {
   color: #c8fff4;
   border-color: rgba(159, 245, 227, 0.45);

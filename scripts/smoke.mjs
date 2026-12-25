@@ -113,6 +113,9 @@ result.desktop.tutorial1 = (await page.locator('.tutorial-prompt').innerText().c
 await page.locator('.tutorial-prompt').getByRole('button', { name: /Open Build/i }).click();
 await page.waitForTimeout(300);
 await page.screenshot({ path: `${outDir}/v2-build-panel.png` });
+result.desktop.buildNames = await page.locator('.panel-build .build-item-title b').allInnerTexts();
+result.desktop.trapItems = await page.locator('.panel-build .build-item.trap').count();
+result.desktop.buildHelp = (await page.locator('.panel-build .panel-section', { hasText: 'Traps' }).innerText().catch(() => '')).replace(/\n+/g, ' | ').slice(0, 420);
 await page.locator('.panel-build .build-item', { hasText: 'Autocannon' }).click();
 await page.waitForTimeout(150);
 const turretPos = await inGamePoint(page, 2.5, 0.5);
@@ -122,6 +125,42 @@ await page.screenshot({ path: `${outDir}/v2-placement-preview.png` });
 await page.mouse.click(turretPos.x, turretPos.y);
 await page.waitForTimeout(500);
 await page.screenshot({ path: `${outDir}/v2-game-turret.png` });
+
+// Upgrade markers: place a Saw Blade tower via the dev hook, fit Diamond-Tipped Blades (Damage 3) and select it.
+const sawId = await page.evaluate(() => {
+  const s = window.__FRONTIER__;
+  s.cancelBuild();
+  s.sim.credits += 1000;
+  const b = s.sim.getBase();
+  const r = s.sim.placeStructure('turret', b.x + 2, b.y + 4, { frameId: 'sentry', weaponId: 'saw_blades', modifierId: 'none', policy: 'closest' });
+  if (!r.ok) return null;
+  s.sim.upgradeTurret(r.id, 'damage');
+  s.sim.upgradeTurret(r.id, 'damage');
+  s.sim.upgradeTurret(r.id, 'damage');
+  return r.id;
+});
+result.desktop.sawId = sawId;
+await page.waitForTimeout(450);
+result.desktop.upgradeMarkers = await page.evaluate((id) => {
+  const s = window.__FRONTIER__;
+  const v = id ? s.renderer.structureViews.get(id) : null;
+  const t = id ? s.sim.structures.get(id) : null;
+  return {
+    hasView: !!v,
+    pipGroupVisible: !!v?.pipGroup?.visible,
+    filledPips: v?.pips ? v.pips.filter((p) => p.filled).length : 0,
+    pipRows: t?.upgrades ? [t.upgrades.damage, t.upgrades.rate, t.upgrades.range] : null,
+  };
+}, sawId);
+await page.screenshot({ path: `${outDir}/v2-upgrade-markers.png` });
+if (sawId) {
+  await page.evaluate((id) => window.__FRONTIER__.selectStructureById(id), sawId);
+  await page.waitForTimeout(350);
+  await page.screenshot({ path: `${outDir}/v2-saw-panel.png` });
+  result.desktop.sawPanel = (await page.locator('.context-panel').innerText().catch(() => '')).replace(/\n+/g, ' | ').slice(0, 520);
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(250);
+}
 
 // Walls below the base via drag (paint).
 const wallsTip = page.locator('.tutorial-prompt').getByRole('button', { name: /Select Walls/i });
@@ -253,6 +292,17 @@ await page.locator('.panel-guide .guide-tab', { hasText: 'Resources' }).click();
 await page.waitForTimeout(250);
 await page.screenshot({ path: `${outDir}/v2-guide-resources.png` });
 result.desktop.legendRows = await page.locator('.resource-legend .legend-row').count();
+result.desktop.guideScroll = await page.locator('.guide-body').evaluate((el) => {
+  const cs = getComputedStyle(el);
+  const before = el.scrollTop;
+  el.scrollTop = 80;
+  const moved = el.scrollTop;
+  el.scrollTop = before;
+  return { overflowY: cs.overflowY, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight, canScroll: el.scrollHeight > el.clientHeight, scrollMoved: moved > 0 };
+});
+await page.locator('.panel-guide .guide-tab', { hasText: 'Construction' }).click();
+await page.waitForTimeout(250);
+await page.screenshot({ path: `${outDir}/v2-guide-construction.png` });
 await page.keyboard.press('Escape');
 await page.waitForTimeout(250);
 
@@ -275,6 +325,37 @@ const ironPos = await page.evaluate(() => {
   const c = dep.cells[0];
   return s.renderer.worldToClient(c.x + 0.5, c.y + 0.5);
 });
+// Lay one of each trap below the base and inspect the Vanishing Roadway panel.
+const trapInfo = await page.evaluate(() => {
+  const s = window.__FRONTIER__;
+  const b = s.sim.getBase();
+  s.sim.credits += 500;
+  const ids = [];
+  for (const [trap, dx] of [['tar_pit', -2], ['caltrops', -1], ['magnet_mine', 0], ['roadway', 1]]) {
+    const r = s.sim.placeStructure('trap', b.x + 2 + dx, b.y + 5, undefined, trap);
+    if (r.ok) ids.push({ trap, id: r.id, x: r.x, y: r.y });
+  }
+  return ids;
+});
+result.desktop.trapPlacement = trapInfo;
+await page.waitForTimeout(450);
+result.desktop.trapViews = await page.evaluate((ids) => {
+  const s = window.__FRONTIER__;
+  return ids.map((t) => {
+    const v = s.renderer.structureViews.get(t.id);
+    return { trap: t.trap, rendered: !!v?.group?.parent, textured: !!v?.baseMat?.map };
+  });
+}, trapInfo);
+const roadwayTrap = trapInfo.find((t) => t.trap === 'roadway');
+if (roadwayTrap) {
+  await page.evaluate((id) => window.__FRONTIER__.selectStructureById(id), roadwayTrap.id);
+  await page.waitForTimeout(350);
+  await page.screenshot({ path: `${outDir}/v2-trap-panel.png` });
+  result.desktop.trapPanel = (await page.locator('.context-panel').innerText().catch(() => '')).replace(/\n+/g, ' | ').slice(0, 520);
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(250);
+}
+
 if (ironPos) {
   await page.mouse.click(ironPos.x, ironPos.y);
   await page.waitForTimeout(400);
@@ -360,6 +441,28 @@ result.desktop.settingsRows = await page.locator('.panel-settings .setting-row')
 await page.keyboard.press('Escape');
 await page.waitForTimeout(200);
 await ctx.close();
+
+// Air-enabled rules check: anti-air specialist towers and Airbase become available in Build.
+const airCtx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+const airPage = await airCtx.newPage();
+wire(airPage, 'air');
+await airPage.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+await airPage.waitForTimeout(450);
+await airPage.getByRole('radio', { name: /Custom/ }).click();
+await airPage.waitForTimeout(200);
+await airPage.locator('label.toggle-row', { hasText: 'Aircraft system' }).click();
+await airPage.waitForTimeout(200);
+await airPage.getByRole('button', { name: /Start game/i }).click();
+await airPage.waitForTimeout(1100);
+await airPage.getByRole('button', { name: /Establish base/i }).click();
+await airPage.waitForTimeout(900);
+await airPage.keyboard.press('Escape');
+await airPage.keyboard.press('KeyB');
+await airPage.waitForTimeout(350);
+await airPage.screenshot({ path: `${outDir}/v2-build-air-enabled.png` });
+result.desktop.airOnBuildNames = await airPage.locator('.panel-build .build-item-title b').allInnerTexts();
+await airPage.keyboard.press('Escape');
+await airCtx.close();
 
 // ---------------------------------------------------------------------------
 // Mobile flow
