@@ -4,6 +4,7 @@ import type {
   BossComponentDef,
   BossComponentState,
   DamageKind,
+  DefenseStructure,
   Deposit,
   Eligibility,
   Enemy,
@@ -61,11 +62,11 @@ import {
   buildSpawnQueue,
   computeTurretStats,
   emptyMetrics,
+  turretUpgradeCost,
   emptyUpgrades,
   terrainMoveCost,
   terrainSpeedFactor,
   turretCost,
-  upgradeCost,
   waveBonus,
   waveScaling,
 } from './content';
@@ -88,6 +89,27 @@ import { bfsReach, cellId, findPath, type AStarResult, type Cell } from './pathf
 import { RNG } from './rng';
 import { localId, canonicalId } from '../Game/Content/ContentIdentifier';
 import { getCostResearchModifiers } from '../Game/Progression/researchEffects';
+import {
+  AMMUNITION,
+  DEFENSE_DEFS,
+  STANDARD_AMMO,
+  TERRAIN_DEFS,
+  UPGRADE_DEFS,
+  WALL_MOUNT_MIN_LEVEL,
+  ammoPotency,
+  canMountWeaponOnWall,
+  compatibleAmmoFor,
+  defenseStats,
+  defenseUpgradeCost,
+  enemyDisplacementMass,
+  safeUpgradeLevel,
+  wallUpgradeQuote,
+  weaponMagazineProfile,
+  type AmmoDef,
+  type DefenseType,
+  type DefenseUpgradeStat,
+  type EngineeredTerrain,
+} from './arsenal';
 
 export const FIXED_DT = 1 / 60;
 const BLOCK_SENTINEL = -2;
@@ -153,6 +175,23 @@ interface DamageOptions {
   isDot?: boolean;
   crit?: boolean;
   kind?: DamageKind;
+  ammo?: AmmoDef;
+  potency?: number;
+}
+
+interface GravityWell {
+  x: number;
+  y: number;
+  radius: number;
+  pullStrength: number;
+  remaining: number;
+  captureRadius: number;
+  potency: number;
+  sourceId?: number;
+  kind: 'void' | 'singularity';
+  ownerWeapon?: string;
+  damagePerSecond: number;
+  tickClock: number;
 }
 
 const DIRS: readonly [number, number][] = [
@@ -232,6 +271,10 @@ export class Simulation {
   enemies = new Map<number, Enemy>();
   projectiles: Projectile[] = [];
   playerAircraft: PlayerAircraft[] = [];
+  /** Engineered terrain added during the match (cellKey -> water | lava). */
+  terrainBlocks = new Map<string, EngineeredTerrain>();
+  /** Transient gravity wells created by void / singularity ammunition. */
+  private gravityWells: GravityWell[] = [];
   focus: FocusOrder | null = null;
   status: SimStatus = 'playing';
   deploying = true;
@@ -475,8 +518,10 @@ export class Simulation {
     if (id !== undefined) {
       // Vanishing roadways are drivable traps, not obstacles: they never block a route.
       const s = id >= 0 ? this.structures.get(id) : undefined;
-      if (!s || s.kind !== 'roadway') return false;
+      const passableStructure = s?.kind === 'roadway' || (s?.kind === 'defense' && DEFENSE_DEFS[s.defenseType as DefenseType]?.blocksRouting === false);
+      if (!s || !passableStructure) return false;
     }
+    if (this.terrainBlocks.has(cellKey(x, y))) return false;
     return this.world.isPassableTerrain(x, y);
   }
 
@@ -515,6 +560,164 @@ export class Simulation {
       return { x: cx - Math.floor(AIRBASE_W / 2), y: cy - Math.floor(AIRBASE_H / 2), w: AIRBASE_W, h: AIRBASE_H };
     }
     return { x: cx, y: cy, w: 1, h: 1 };
+  }
+
+  // -------------------------------------------------------------------------
+  // Engineered terrain (water / lava channels)
+  // -------------------------------------------------------------------------
+
+  terrainAtCell(x: number, y: number): EngineeredTerrain | undefined {
+    return this.terrainBlocks.get(cellKey(x, y));
+  }
+
+  canPlaceTerrain(type: EngineeredTerrain, cx: number, cy: number): { ok: boolean; reason?: string; cost: number } {
+    const def = TERRAIN_DEFS[type];
+    const cost = def?.cost ?? 0;
+    const fail = (reason: string) => ({ ok: false, reason, cost });
+    if (!def) return fail('Unknown terrain type');
+    if (this.deploying) return fail('Deploy the command base first');
+    if (this.status !== 'playing') return fail('Mission ended');
+    if (!this.world.isExplored(cx, cy)) return fail('Outside explored area — explore further first');
+    if (this.terrainBlocks.has(cellKey(cx, cy))) return fail('Terrain already engineered here');
+    if (this.structureAtCell(cx, cy)) return fail('Structure in the way');
+    if (this.isBaseCell(cx, cy)) return fail('Cannot replace the command base');
+    if (this.world.obstacleAt(cx, cy)) return fail('Blocked by a natural obstacle');
+    if (this.world.depositAt(cx, cy)) return fail('Resource deposit in the way');
+    if (this.world.terrainAt(cx, cy) === 2) return fail('Natural hazard already occupies this cell');
+    for (const e of this.enemies.values()) {
+      if (!e.alive || e.air) continue;
+      if (Math.floor(e.x) === cx && Math.floor(e.y) === cy) return fail('Enemy in the way');
+    }
+    if (this.credits < cost) return fail(`Insufficient credits — need £${Math.ceil(cost - this.credits)} more`);
+    const key = cellKey(cx, cy);
+    this.terrainBlocks.set(key, type);
+    const intact = this.routesIntact();
+    this.terrainBlocks.delete(key);
+    if (!intact) return fail('Denied — engineered terrain cannot seal the last route to the base');
+    return { ok: true, cost };
+  }
+
+  placeTerrain(type: EngineeredTerrain, cx: number, cy: number): PlacementResult {
+    const check = this.canPlaceTerrain(type, cx, cy);
+    if (!check.ok) return { ok: false, reason: check.reason };
+    this.terrainBlocks.set(cellKey(cx, cy), type);
+    this.credits -= check.cost;
+    this.stats.creditsSpent += check.cost;
+    this.gridVersion++;
+    this.emit({ type: 'terrain', x: cx, y: cy, terrain: type });
+    return { ok: true, cost: check.cost, x: cx, y: cy };
+  }
+
+  /** Removes engineered terrain (no refund). Returns true when a block was removed. */
+  removeTerrain(cx: number, cy: number): boolean {
+    const key = cellKey(cx, cy);
+    if (!this.terrainBlocks.has(key)) return false;
+    this.terrainBlocks.delete(key);
+    this.gridVersion++;
+    this.emit({ type: 'terrain', x: cx, y: cy, terrain: 'clear' });
+    return true;
+  }
+
+  // -------------------------------------------------------------------------
+  // Static defensive structures (radiation, blades, push, gate, black hole)
+  // -------------------------------------------------------------------------
+
+  canPlaceDefense(type: DefenseType, cx: number, cy: number): PlacementCheck {
+    const def = DEFENSE_DEFS[type];
+    const fp = { x: cx, y: cy, w: 1, h: 1 };
+    if (!def) return { ok: false, reason: 'Unknown defensive structure', cost: 0, footprint: fp, hp: 0 };
+    const cost = def.cost;
+    const hp = def.hp;
+    const fail = (reason: string): PlacementCheck => ({ ok: false, reason, cost, footprint: fp, hp });
+    if (this.deploying) return fail('Deploy the command base first');
+    if (this.status !== 'playing') return fail('Mission ended');
+    if (!this.world.isExplored(cx, cy)) return fail('Outside explored area — explore further first');
+    if (this.world.terrainAt(cx, cy) === 2) return fail('Hazardous terrain — cannot build here');
+    if (this.world.obstacleAt(cx, cy)) return fail('Blocked by a natural obstacle');
+    if (this.world.depositAt(cx, cy)) return fail('Resource deposit in the way');
+    if (this.occupancy.has(cellKey(cx, cy))) return fail('Cell occupied');
+    if (this.terrainBlocks.has(cellKey(cx, cy))) return fail('Engineered terrain in the way');
+    if (this.isBaseCell(cx, cy)) return fail('Cell occupied by the command base');
+    for (const e of this.enemies.values()) {
+      if (!e.alive) continue;
+      const radius = Math.max(0.42, e.size * 0.5);
+      const nx = Math.max(cx, Math.min(e.x, cx + 1));
+      const ny = Math.max(cy, Math.min(e.y, cy + 1));
+      if (Math.hypot(e.x - nx, e.y - ny) < radius + 0.08) return fail('Enemy in the way');
+    }
+    if (this.credits < cost) return fail(`Insufficient credits — need £${Math.ceil(cost - this.credits)} more`);
+    if (def.blocksRouting && !this.routesIntact(fp)) return fail('Denied — permanent construction cannot seal the last route to the base');
+    return { ok: true, cost, footprint: fp, hp };
+  }
+
+  placeDefense(type: DefenseType, cx: number, cy: number): PlacementResult {
+    const check = this.canPlaceDefense(type, cx, cy);
+    if (!check.ok) return { ok: false, reason: check.reason };
+    const id = this.allocId();
+    const s: DefenseStructure = {
+      id,
+      kind: 'defense',
+      defenseType: type,
+      x: cx,
+      y: cy,
+      w: 1,
+      h: 1,
+      hp: check.hp,
+      maxHp: check.hp,
+      totalCost: check.cost,
+      upgrades: {},
+      cooldown: 0,
+      angle: -Math.PI / 2,
+      spin: 0,
+      hitTimers: {},
+    };
+    this.credits -= check.cost;
+    this.stats.creditsSpent += check.cost;
+    this.structures.set(id, s);
+    this.fillOccupancy(s, id);
+    this.gridVersion++;
+    this.emit({ type: 'place', kind: 'defense', x: cx, y: cy, entityId: type });
+    return { ok: true, id, cost: check.cost, x: cx, y: cy };
+  }
+
+  /** Lists structures that would be affected by a black hole tower placed at (cx, cy). */
+  blackholeInfluenceAt(cx: number, cy: number, levels: Record<string, number> = {}): Array<{ id: number; name: string; distance: number; x: number; y: number }> {
+    const stats = defenseStats('blackhole', levels);
+    const radius = stats.radius;
+    const tx = cx + 0.5;
+    const ty = cy + 0.5;
+    const out: Array<{ id: number; name: string; distance: number; x: number; y: number }> = [];
+    for (const s of this.structures.values()) {
+      if (s.kind === 'base' || s.kind === 'roadway') continue;
+      if (s.x === cx && s.y === cy) continue;
+      const sx = s.x + s.w / 2;
+      const sy = s.y + s.h / 2;
+      const d = Math.hypot(sx - tx, sy - ty);
+      if (d > radius) continue;
+      const name = s.kind === 'turret' ? WEAPONS[s.config.weaponId].name : s.kind === 'defense' ? DEFENSE_DEFS[s.defenseType as DefenseType]?.name ?? 'Defence' : s.kind === 'airbase' ? 'Airbase' : s.kind === 'wall' ? (s.mount ? `Wall + ${WEAPONS[s.mount.config.weaponId].name}` : 'Wall') : 'Structure';
+      out.push({ id: s.id, name, distance: Math.round(d * 10) / 10, x: sx, y: sy });
+    }
+    out.sort((a, b) => a.distance - b.distance);
+    return out;
+  }
+
+  upgradeDefense(id: number, stat: DefenseUpgradeStat): { ok: boolean; reason?: string; cost?: number } {
+    const s = this.structures.get(id);
+    if (!s || s.kind !== 'defense') return { ok: false, reason: 'Not a defensive structure' };
+    const def = DEFENSE_DEFS[s.defenseType as DefenseType];
+    if (!def || !def.upgrades[stat]) return { ok: false, reason: 'Unknown upgrade for this structure' };
+    const level = safeUpgradeLevel(s.upgrades[stat] ?? 0);
+    const cost = defenseUpgradeCost(def, stat, level);
+    if (this.credits < cost) return { ok: false, reason: `Insufficient credits — need £${Math.ceil(cost - this.credits)} more` };
+    this.credits -= cost;
+    this.stats.creditsSpent += cost;
+    s.upgrades[stat] = level + 1;
+    s.totalCost += cost;
+    const hpGain = Math.round(def.hp * 0.1);
+    s.maxHp += hpGain;
+    s.hp = Math.min(s.maxHp, s.hp + hpGain);
+    this.emit({ type: 'upgrade', x: s.x, y: s.y, entityId: s.defenseType, structureKind: 'defense' });
+    return { ok: true, cost };
   }
 
   costFor(kind: BuildableKind, config?: TurretConfig, trapType?: TrapKind): number {
@@ -586,7 +789,7 @@ export class Simulation {
     const isTrap = kind === 'trap' || kind === 'roadway';
     let s: Structure;
     if (kind === 'wall') {
-      s = { ...common, kind: 'wall' } satisfies WallStructure;
+      s = { ...common, kind: 'wall', level: 0, armor: 0, totalCost: check.cost } satisfies WallStructure;
     } else if (kind === 'airbase') {
       s = { ...common, kind: 'airbase', totalCost: check.cost } satisfies AirbaseStructure;
     } else if (isTrap) {
@@ -636,7 +839,8 @@ export class Simulation {
   }
 
   sellValue(s: Structure): number {
-    if (s.kind === 'base' || s.kind === 'wall') return Math.floor(WALL_COST * SELL_REFUND);
+    if (s.kind === 'base') return 0;
+    if (s.kind === 'wall') return Math.floor(((s.totalCost ?? WALL_COST)) * SELL_REFUND);
     return Math.floor(s.totalCost * SELL_REFUND);
   }
 
@@ -653,25 +857,172 @@ export class Simulation {
     return { ok: true, refund };
   }
 
-  upgradeTurret(id: number, stat: UpgradeStat): { ok: boolean; reason?: string; cost?: number } {
+  /** Locate a turret, including weapons mounted on fortified walls (sharing the wall id). */
+  private findTurretById(id: number): TurretStructure | undefined {
     const s = this.structures.get(id);
-    if (!s || s.kind !== 'turret') return { ok: false, reason: 'Not a turret' };
-    const level = s.upgrades[stat];
-    if (level >= MAX_UPGRADE_LEVEL) return { ok: false, reason: 'Already at maximum level' };
-    const cost = upgradeCost(s.totalCost, level);
+    if (!s) return undefined;
+    if (s.kind === 'turret') return s;
+    if (s.kind === 'wall' && s.mount) return s.mount;
+    return undefined;
+  }
+
+  upgradeTurret(id: number, stat: UpgradeStat): { ok: boolean; reason?: string; cost?: number } {
+    const s = this.findTurretById(id);
+    if (!s) return { ok: false, reason: 'Not a turret' };
+    const def = UPGRADE_DEFS[stat];
+    if (!def) return { ok: false, reason: 'Unknown upgrade' };
+    if (!def.applies(s.config.weaponId)) return { ok: false, reason: `${def.name} does not apply to this weapon` };
+    const level = safeUpgradeLevel((s.upgrades as unknown as Record<string, number | undefined>)[stat] ?? 0);
+    const cost = turretUpgradeCost(s.config, stat, level);
     if (this.credits < cost) return { ok: false, reason: `Insufficient credits — need £${cost}` };
     this.credits -= cost;
     this.stats.creditsSpent += cost;
-    s.upgrades[stat] = level + 1;
+    (s.upgrades as unknown as Record<string, number>)[stat] = level + 1;
     s.totalCost += cost;
-    const hpGain = Math.round(FRAMES[s.config.frameId].hp * 0.12);
-    s.maxHp += hpGain;
-    s.hp = Math.min(s.maxHp, s.hp + hpGain);
-    // Let the player see fresh performance data after investing in the tower.
+    const host = this.structures.get(id);
+    if (host && host.kind === 'wall') {
+      // Upgrading a wall-mounted weapon also reinforces the host wall slightly.
+      host.totalCost = (host.totalCost ?? WALL_COST) + cost;
+      const gain = Math.round(FRAMES[s.config.frameId].hp * 0.06);
+      host.maxHp += gain;
+      host.hp = Math.min(host.maxHp, host.hp + gain);
+    } else if (host && host.kind === 'turret') {
+      const hpGain = Math.round(FRAMES[s.config.frameId].hp * 0.12);
+      s.maxHp += hpGain;
+      s.hp = Math.min(s.maxHp, s.hp + hpGain);
+    }
+    // Let the player see fresh performance data after investing.
     s.lastMetrics = emptyMetrics();
     s.metrics = emptyMetrics();
-    this.emit({ type: 'upgrade', x: s.x, y: s.y, entityId: s.config.weaponId, structureKind: 'turret' });
+    this.emit({ type: 'upgrade', x: s.x, y: s.y, entityId: s.config.weaponId, structureKind: host?.kind === 'wall' ? 'wall' : 'turret' });
     return { ok: true, cost };
+  }
+
+  /** Returns this weapon's compatible ammunition ids and which are already unlocked. */
+  getTurretAmmoInfo(id: number): { compatible: string[]; unlocked: string[]; equipped: string; weaponId: string } | null {
+    const s = this.findTurretById(id);
+    if (!s) return null;
+    const weapon = WEAPONS[s.config.weaponId];
+    if (!weapon) return null;
+    const compatible = compatibleAmmoFor(s.config.weaponId, weapon.family);
+    const unlocked = s.ammoUnlocked && s.ammoUnlocked.length > 0 ? [...s.ammoUnlocked] : ['standard'];
+    if (!unlocked.includes('standard')) unlocked.push('standard');
+    return { compatible, unlocked, equipped: s.config.ammoId ?? 'standard', weaponId: s.config.weaponId };
+  }
+
+  /** Equips ammunition. First-time equipping pays a one-time unlock cost; there is no per-shot charge. */
+  setTurretAmmo(id: number, ammoId: string): { ok: boolean; reason?: string; cost?: number; unlockedNow?: boolean } {
+    const s = this.findTurretById(id);
+    if (!s) return { ok: false, reason: 'Not a turret' };
+    const weapon = WEAPONS[s.config.weaponId];
+    const ammo = AMMUNITION[ammoId];
+    if (!ammo || !weapon) return { ok: false, reason: 'Unknown ammunition' };
+    const compatible = compatibleAmmoFor(s.config.weaponId, weapon.family);
+    if (!compatible.includes(ammoId)) return { ok: false, reason: `${ammo.name} is not compatible with ${weapon.name}` };
+    const unlocked = s.ammoUnlocked && s.ammoUnlocked.length > 0 ? s.ammoUnlocked : ['standard'];
+    s.ammoUnlocked = unlocked;
+    let cost = 0;
+    let unlockedNow = false;
+    if (!unlocked.includes(ammoId)) {
+      cost = ammo.unlockCost;
+      if (this.credits < cost) return { ok: false, reason: `Insufficient credits — need £${cost} to unlock ${ammo.name}`, cost };
+      this.credits -= cost;
+      this.stats.creditsSpent += cost;
+      unlocked.push(ammoId);
+      s.totalCost += cost;
+      const host = this.structures.get(id);
+      if (host && host.kind === 'wall') host.totalCost = (host.totalCost ?? WALL_COST) + cost;
+      unlockedNow = true;
+    }
+    s.config.ammoId = ammoId;
+    // Fresh magazine when switching ammunition type.
+    s.magazineLeft = undefined;
+    s.reloadTimer = 0;
+    this.emit({ type: 'upgrade', x: s.x, y: s.y, entityId: s.config.weaponId, structureKind: this.structures.get(id)?.kind === 'wall' ? 'wall' : 'turret' });
+    return { ok: true, cost, unlockedNow };
+  }
+
+  /** Progressive fortification upgrade for a wall (unlimited levels; cost grows exponentially). */
+  upgradeWall(id: number): { ok: boolean; reason?: string; cost?: number } {
+    const wall = this.structures.get(id);
+    if (!wall || wall.kind !== 'wall') return { ok: false, reason: 'Not a wall' };
+    const level = safeUpgradeLevel(wall.level ?? 0);
+    const quote = wallUpgradeQuote(level, this.hpFor('wall') || WALL_HP);
+    if (this.credits < quote.cost) return { ok: false, reason: `Insufficient credits — need £${quote.cost}` };
+    this.credits -= quote.cost;
+    this.stats.creditsSpent += quote.cost;
+    const baseMax = this.hpFor('wall') || WALL_HP;
+    const newMax = Math.max(1, Math.min(1_000_000_000, Math.round(baseMax * quote.nextHpMult)));
+    const gain = newMax - wall.maxHp;
+    wall.level = level + 1;
+    wall.maxHp = newMax;
+    wall.hp = Math.min(newMax, Math.max(wall.hp + Math.max(0, gain), wall.hp));
+    wall.armor = quote.nextArmor;
+    wall.totalCost = (wall.totalCost ?? WALL_COST) + quote.cost;
+    this.emit({ type: 'upgrade', x: wall.x, y: wall.y, entityId: 'wall', structureKind: 'wall' });
+    return { ok: true, cost: quote.cost };
+  }
+
+  /** Installs a compatible weapon on a fortified wall. Requires wall level >= 1. */
+  mountWallWeapon(wallId: number, config: TurretConfig): { ok: boolean; reason?: string; cost?: number } {
+    const wall = this.structures.get(wallId);
+    if (!wall || wall.kind !== 'wall') return { ok: false, reason: 'Select a wall first' };
+    if (wall.mount) return { ok: false, reason: 'This wall already has a mounted weapon' };
+    if (safeUpgradeLevel(wall.level ?? 0) < WALL_MOUNT_MIN_LEVEL) return { ok: false, reason: 'Fortify the wall once before mounting a weapon' };
+    if (!canMountWeaponOnWall(config.weaponId) || !WEAPONS[config.weaponId]) return { ok: false, reason: 'This weapon cannot be mounted on a wall' };
+    const cost = turretCost(config);
+    if (this.credits < cost) return { ok: false, reason: `Insufficient credits — need £${cost}` };
+    this.credits -= cost;
+    this.stats.creditsSpent += cost;
+    const mount: TurretStructure = {
+      id: wall.id,
+      kind: 'turret',
+      x: wall.x,
+      y: wall.y,
+      w: 1,
+      h: 1,
+      hp: wall.hp,
+      maxHp: wall.maxHp,
+      config: { ...config, ammoId: config.ammoId ?? 'standard', policy: config.policy ?? 'closest' },
+      upgrades: emptyUpgrades(),
+      totalCost: cost,
+      ammoUnlocked: ['standard'],
+      cooldown: 0,
+      angle: -Math.PI / 2,
+      targetId: null,
+      thinkTimer: 0,
+      shotsFired: 0,
+      shotsHit: 0,
+      kills: 0,
+      damageDealt: 0,
+      waveDamage: 0,
+      lastWaveDamage: 0,
+      metrics: emptyMetrics(),
+      lastMetrics: emptyMetrics(),
+    };
+    wall.mount = mount;
+    wall.totalCost = (wall.totalCost ?? WALL_COST) + cost;
+    this.emit({ type: 'upgrade', x: wall.x, y: wall.y, entityId: mount.config.weaponId, structureKind: 'wall' });
+    return { ok: true, cost };
+  }
+
+  unmountWallWeapon(wallId: number): { ok: boolean; reason?: string; refund?: number } {
+    const wall = this.structures.get(wallId);
+    if (!wall || wall.kind !== 'wall' || !wall.mount) return { ok: false, reason: 'No mounted weapon on this wall' };
+    const refund = Math.floor(wall.mount.totalCost * SELL_REFUND);
+    wall.mount = undefined;
+    wall.totalCost = Math.max(WALL_COST, (wall.totalCost ?? WALL_COST) - (wall.totalCost ?? 0) * 0);
+    this.credits += refund;
+    this.stats.creditsEarned += refund;
+    this.emit({ type: 'toast', text: 'Wall weapon removed', tone: 'info' });
+    return { ok: true, refund };
+  }
+
+  /** Cost quote for the next wall or defense upgrade (used by UI). */
+  wallUpgradeQuote(wallId: number): { cost: number; hpMult: number; armor: number; nextHpMult: number; nextArmor: number } | null {
+    const wall = this.structures.get(wallId);
+    if (!wall || wall.kind !== 'wall') return null;
+    return wallUpgradeQuote(safeUpgradeLevel(wall.level ?? 0), this.hpFor('wall') || WALL_HP);
   }
 
   /** Upgrades a Vanishing Roadway to offset the late-wave slowdown (max level 3). */
@@ -813,9 +1164,10 @@ export class Simulation {
     this.waveRewardCredits = 0;
     this.waveCombat = emptyCombat();
     for (const s of this.structures.values()) {
-      if (s.kind === 'turret') {
-        s.waveDamage = 0;
-        s.metrics = emptyMetrics();
+      const turret = s.kind === 'turret' ? s : s.kind === 'wall' ? s.mount : undefined;
+      if (turret) {
+        turret.waveDamage = 0;
+        turret.metrics = emptyMetrics();
       }
     }
     this.waveActive = true;
@@ -836,9 +1188,10 @@ export class Simulation {
     this.stats.creditsEarned += bonus;
     this.stats.wavesCleared++;
     for (const s of this.structures.values()) {
-      if (s.kind === 'turret') {
-        s.lastWaveDamage = s.waveDamage;
-        s.lastMetrics = { ...s.metrics };
+      const turret = s.kind === 'turret' ? s : s.kind === 'wall' ? s.mount : undefined;
+      if (turret) {
+        turret.lastWaveDamage = turret.waveDamage;
+        turret.lastMetrics = { ...turret.metrics };
       }
     }
     this.lastWaveCombat = cloneCombat(this.waveCombat);
@@ -1022,8 +1375,42 @@ export class Simulation {
     t.metrics.time = Math.min(MAX_TURRET_METRICS_TIME, t.metrics.time + window);
   }
 
-  private updateTurret(t: TurretStructure, dt: number): void {
+  /** Black-hole towers interfere with nearby turrets, reducing range and fire rate by 15% per field. */
+  private turretInterference(t: TurretStructure): number {
+    let factor = 1;
+    const tx = t.x + 0.5;
+    const ty = t.y + 0.5;
+    for (const s of this.structures.values()) {
+      if (s.kind !== 'defense' || s.defenseType !== 'blackhole') continue;
+      const radius = defenseStats('blackhole', s.upgrades ?? {}).radius;
+      if (Math.hypot(s.x + 0.5 - tx, s.y + 0.5 - ty) <= radius) factor *= 0.85;
+    }
+    return factor;
+  }
+
+  /** Effective turret stats including black-hole interference (used by simulation and UI). */
+  getTurretStats(t: TurretStructure): TurretStats {
     const stats = computeTurretStats(t.config, t.upgrades);
+    const factor = this.turretInterference(t);
+    if (factor < 0.999) {
+      stats.range *= factor;
+      stats.fireRate *= factor;
+      stats.dps = stats.damage * stats.fireRate;
+    }
+    return stats;
+  }
+
+  private updateTurret(t: TurretStructure, dt: number): void {
+    const stats = this.getTurretStats(t);
+    if (t.reloadTimer && t.reloadTimer > 0) {
+      t.reloadTimer -= dt;
+      if (t.reloadTimer <= 0) {
+        t.reloadTimer = 0;
+        t.magazineLeft = stats.magazineSize || undefined;
+      }
+      return;
+    }
+    if (stats.magazineSize && t.magazineLeft === undefined) t.magazineLeft = stats.magazineSize;
     t.cooldown = Math.max(0, t.cooldown - dt);
     t.thinkTimer -= dt;
     const focus = this.focus;
@@ -1080,8 +1467,8 @@ export class Simulation {
     const cx = Math.floor(x);
     const cy = Math.floor(y);
     const s = this.structureAtCell(cx, cy);
-    if (s && s.kind !== 'roadway') return false;
-    return this.world.isPassableTerrain(cx, cy);
+    if (s && !(s.kind === 'roadway' || (s.kind === 'defense' && DEFENSE_DEFS[s.defenseType as DefenseType]?.blocksRouting === false))) return false;
+    return this.world.isPassableTerrain(cx, cy) || this.terrainBlocks.has(cellKey(cx, cy));
   }
 
   /** Carries a ground enemy away from the base along the radial line, stopping at obstacles. Bosses resist. */
@@ -1121,6 +1508,289 @@ export class Simulation {
     return moved;
   }
 
+  // -------------------------------------------------------------------------
+  // Ammunition resolution, status effects and gravity helpers
+  // -------------------------------------------------------------------------
+
+  private turretAmmo(t: TurretStructure): AmmoDef {
+    return AMMUNITION[t.config.ammoId ?? 'standard'] ?? STANDARD_AMMO;
+  }
+
+  /** Moves a ground enemy by a displacement vector, stopping at blocking structures/obstacles but allowing hazards. */
+  private displaceEnemy(e: Enemy, dx: number, dy: number, distance: number): number {
+    if (!e.alive || e.air || distance <= 0) return 0;
+    const len = Math.hypot(dx, dy) || 1;
+    const ux = dx / len;
+    const uy = dy / len;
+    let nx = e.x;
+    let ny = e.y;
+    let remaining = distance;
+    while (remaining > 0.04) {
+      const step = Math.min(0.18, remaining);
+      const tx = nx + ux * step;
+      const ty = ny + uy * step;
+      const cx = Math.floor(tx);
+      const cy = Math.floor(ty);
+      const s = this.structureAtCell(cx, cy);
+      const passableStructure = s && (s.kind === 'roadway' || (s.kind === 'defense' && DEFENSE_DEFS[s.defenseType as DefenseType]?.blocksRouting === false));
+      if (s && !passableStructure) break;
+      if (this.world.obstacleAt(cx, cy) || this.world.depositAt(cx, cy)) break;
+      if (this.terrainBlocks.has(cellKey(cx, cy))) {
+        // Stop inside the hazard cell so the caller can resolve the environmental kill.
+        nx = cx + 0.5;
+        ny = cy + 0.5;
+        break;
+      }
+      nx = tx;
+      ny = ty;
+      remaining -= step;
+    }
+    const moved = Math.hypot(nx - e.x, ny - e.y);
+    if (moved > 0.02) {
+      e.x = nx;
+      e.y = ny;
+      e.path = null;
+      e.pathIndex = 0;
+      e.pathVersion = -1;
+      e.thinkTimer = Math.min(e.thinkTimer, 0.05);
+    }
+    return moved;
+  }
+
+  /** Destroys any ground enemy standing in engineered water/lava (or natural hazard if forced there). */
+  private consumeHazard(e: Enemy): boolean {
+    if (!e.alive || e.air) return false;
+    const cx = Math.floor(e.x);
+    const cy = Math.floor(e.y);
+    const engineered = this.terrainBlocks.get(cellKey(cx, cy));
+    if (engineered) {
+      this.emit({ type: 'impact', x: e.x, y: e.y, radius: 0.8, kind: engineered === 'lava' ? 'flame' : 'cryo' });
+      this.killEnemy(e);
+      return true;
+    }
+    return false;
+  }
+
+  /** Pulls enemies inside a radius toward a point; returns number affected. Hazards remain lethal. */
+  private pullEnemiesToward(cx: number, cy: number, radius: number, distance: number, excludeId?: number, strengthScale = 1): number {
+    let affected = 0;
+    for (const e of this.enemies.values()) {
+      if (!e.alive || (excludeId !== undefined && e.id === excludeId)) continue;
+      const dx = cx - e.x;
+      const dy = cy - e.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > radius + e.size * 0.3 || dist < 0.02) continue;
+      const mass = enemyDisplacementMass(e.type, e.air, !!e.boss);
+      const pull = Math.min(dist - 0.02, (distance * strengthScale) / Math.max(0.6, mass));
+      if (pull > 0.01) {
+        const moved = this.displaceEnemy(e, dx, dy, pull);
+        if (moved > 0.01 && !e.boss && !e.air) {
+          affected++;
+          this.consumeHazard(e);
+        }
+      }
+    }
+    return affected;
+  }
+
+  private applyAmmoStatus(e: Enemy, ammo: AmmoDef, potency: number): void {
+    if (!e.alive || ammo.effect === 'standard' || ammo.effect === 'tracer') return;
+    const p = Math.max(0.25, potency);
+    if (ammo.burnDps && ammo.burnDuration) {
+      e.burnDps = Math.max(e.burnDps, ammo.burnDps * p);
+      e.burnUntil = Math.max(e.burnUntil, this.time + ammo.burnDuration);
+      if (e.burnTick <= 0) e.burnTick = BURN_TICK;
+    }
+    if (ammo.slowFactor !== undefined && ammo.slowDuration) {
+      e.slowFactor = Math.min(e.slowFactor, Math.max(0.15, ammo.slowFactor));
+      e.slowUntil = Math.max(e.slowUntil, this.time + ammo.slowDuration * Math.min(2, p));
+    }
+    if (ammo.freezeChance) {
+      const chance = Math.min(0.9, ammo.freezeChance * (0.8 + 0.2 * p));
+      if (this.rng.chance(chance) && !e.boss) {
+        if (e.air) {
+          e.slowFactor = Math.min(e.slowFactor, 0.35);
+          e.slowUntil = Math.max(e.slowUntil, this.time + (ammo.slowDuration ?? 2) * 0.6);
+        } else {
+          e.frozenUntil = Math.max(e.frozenUntil ?? 0, this.time + (ammo.slowDuration ?? 2) * Math.min(1.8, p));
+        }
+        this.emit({ type: 'status', x: e.x, y: e.y, status: 'frozen' });
+      }
+    }
+    if (ammo.corrodeDps && ammo.corrodeDuration) {
+      const active = (e.corrodeUntil ?? 0) > this.time;
+      e.corrodeStacks = Math.min(ammo.corrodeMaxStacks ?? 3, (active ? e.corrodeStacks ?? 0 : 0) + 1);
+      e.corrodeDps = ammo.corrodeDps * p;
+      e.corrodeUntil = this.time + ammo.corrodeDuration;
+      if (e.corrodeTick === undefined || e.corrodeTick <= 0) e.corrodeTick = BURN_TICK;
+    }
+    if (ammo.empDuration) {
+      e.empUntil = Math.max(e.empUntil ?? 0, this.time + ammo.empDuration * Math.min(2, p));
+      this.emit({ type: 'status', x: e.x, y: e.y, status: 'emp' });
+    }
+  }
+
+  private addGravityWell(x: number, y: number, ammo: AmmoDef, potency: number, damage: number, sourceId?: number): void {
+    if (ammo.effect !== 'void' && ammo.effect !== 'singularity') return;
+    const p = Math.max(0.5, potency);
+    const radius = (ammo.pullRadius ?? 2.4) * (1 + 0.04 * (p - 1));
+    const duration = (ammo.pullDuration ?? 1.8) * Math.min(1.6, p);
+    this.gravityWells.push({
+      x,
+      y,
+      radius,
+      pullStrength: (ammo.pullStrength ?? 1) * p,
+      remaining: duration,
+      captureRadius: ammo.effect === 'singularity' ? (ammo.captureRadius ?? 0.8) * (1 + 0.06 * (p - 1)) : 0,
+      potency: p,
+      sourceId,
+      kind: ammo.effect,
+      damagePerSecond: ammo.effect === 'singularity' ? damage * 0.25 * Math.min(2, p) : 0,
+      tickClock: 0,
+    });
+    this.emit({ type: 'pulse', x, y, radius, kind: ammo.effect === 'singularity' ? 'singularity' : 'void', color: ammo.trailColor });
+    if (this.gravityWells.length > 24) this.gravityWells.splice(0, this.gravityWells.length - 24);
+  }
+
+  /** Applies ammunition-specific impact behaviours once per projectile or beam hit. */
+  private triggerAmmoImpact(
+    target: Enemy | null,
+    x: number,
+    y: number,
+    t: TurretStructure,
+    ammo: AmmoDef,
+    potency: number,
+    rawDamage: number,
+    crit: boolean,
+    allowSplash: boolean,
+  ): void {
+    if (this.status !== 'playing') return;
+    void crit;
+    const p = Math.max(0.5, potency);
+    const sourceId = t.id;
+    const weapon = WEAPONS[t.config.weaponId];
+    switch (ammo.effect) {
+      case 'fragmentation': {
+        const count = ammo.fragmentCount ?? 4;
+        const radius = (ammo.fragmentRadius ?? 2.0) * (1 + 0.04 * (p - 1));
+        const victims: Enemy[] = [];
+        for (const e of this.enemies.values()) {
+          if (!e.alive || (target && e.id === target.id)) continue;
+          if (Math.hypot(e.x - x, e.y - y) <= radius + e.size * 0.3) victims.push(e);
+        }
+        victims.sort((a, b) => Math.hypot(a.x - x, a.y - y) - Math.hypot(b.x - x, b.y - y));
+        for (const e of victims.slice(0, count)) {
+          this.emit({ type: 'shot', family: 'kinetic', beam: false, fromX: x, fromY: y, toX: e.x, toY: e.y, color: ammo.color });
+          this.applyDamage(e, rawDamage * (ammo.fragmentDamageMult ?? 0.3) * p, {
+            armorPen: 0.15, modifierId: 'none', sourceName: weapon.name, sourceId, kind: 'kinetic', crit: false, ammo: { ...ammo, effect: 'standard', damageMult: 1 },
+          });
+          if (this.status !== 'playing') return;
+        }
+        this.emit({ type: 'impact', x, y, radius, kind: 'kinetic' });
+        break;
+      }
+      case 'shock':
+      case 'chain_lightning': {
+        const maxJumps = ammo.chainCount ?? 3;
+        const range = (ammo.chainRange ?? 2.4) * (1 + 0.03 * (p - 1));
+        const falloff = ammo.chainFalloff ?? 0.7;
+        const struck = new Set<number>();
+        if (target) struck.add(target.id);
+        let fromX = x;
+        let fromY = y;
+        let jumpBase = rawDamage;
+        let last = target;
+        for (let i = 0; i < maxJumps; i++) {
+          let best: Enemy | undefined;
+          let bestDist = Infinity;
+          for (const e of this.enemies.values()) {
+            if (!e.alive || struck.has(e.id)) continue;
+            const d = Math.hypot(e.x - fromX, e.y - fromY);
+            if (d <= range + e.size * 0.3 && d < bestDist) {
+              bestDist = d;
+              best = e;
+            }
+          }
+          if (!best) break;
+          struck.add(best.id);
+          jumpBase *= falloff;
+          this.emit({ type: 'arc', fromX, fromY, toX: best.x, toY: best.y, color: ammo.color });
+          this.emit({ type: 'shot', family: 'laser', beam: false, fromX, fromY, toX: best.x, toY: best.y, color: ammo.color });
+          this.applyDamage(best, jumpBase, {
+            armorPen: 0.2, modifierId: 'none', sourceName: weapon.name, sourceId, kind: 'shock', crit: false, ammo: { ...ammo, effect: 'standard', damageMult: 1 },
+          });
+          fromX = best.x;
+          fromY = best.y;
+          last = best;
+          if (this.status !== 'playing') return;
+        }
+        void last;
+        break;
+      }
+      case 'magnetic': {
+        this.emit({ type: 'pulse', x, y, radius: ammo.pullRadius ?? 2.2, kind: 'void', color: ammo.color });
+        this.pullEnemiesToward(x, y, (ammo.pullRadius ?? 2.2) * (1 + 0.05 * (p - 1)), (ammo.pullStrength ?? 0.6) * p * 0.9, target?.id);
+        break;
+      }
+      case 'void':
+      case 'singularity': {
+        this.addGravityWell(x, y, ammo, p, rawDamage, sourceId);
+        break;
+      }
+      case 'frost_nova': {
+        const radius = (ammo.pullRadius ?? 2.4) * (1 + 0.04 * (p - 1));
+        this.emit({ type: 'pulse', x, y, radius, kind: 'frost', color: ammo.color });
+        for (const e of this.enemies.values()) {
+          if (!e.alive) continue;
+          if (Math.hypot(e.x - x, e.y - y) > radius + e.size * 0.3) continue;
+          e.slowFactor = Math.min(e.slowFactor, ammo.slowFactor ?? 0.3);
+          e.slowUntil = Math.max(e.slowUntil, this.time + (ammo.slowDuration ?? 3) * Math.min(1.8, p));
+          if (ammo.freezeChance && this.rng.chance(Math.min(0.75, ammo.freezeChance * (0.8 + 0.2 * p))) && !e.boss) {
+            if (e.air) e.slowFactor = Math.min(e.slowFactor, 0.35);
+            else e.frozenUntil = Math.max(e.frozenUntil ?? 0, this.time + (ammo.slowDuration ?? 3));
+          }
+        }
+        break;
+      }
+      case 'reality_fracture': {
+        const radius = (ammo.pullRadius ?? 2.6) * (1 + 0.04 * (p - 1));
+        this.emit({ type: 'pulse', x, y, radius, kind: 'fracture', color: ammo.color });
+        for (const e of this.enemies.values()) {
+          if (!e.alive) continue;
+          if (Math.hypot(e.x - x, e.y - y) > radius + e.size * 0.3) continue;
+          e.slowFactor = Math.min(e.slowFactor, ammo.slowFactor ?? 0.55);
+          e.slowUntil = Math.max(e.slowUntil, this.time + (ammo.slowDuration ?? 2.2) * Math.min(1.8, p));
+          e.empUntil = Math.max(e.empUntil ?? 0, this.time + (ammo.empDuration ?? 2.2) * Math.min(1.8, p));
+        }
+        break;
+      }
+      case 'annihilation': {
+        this.emit({ type: 'pulse', x, y, radius: 1.8, kind: 'annihilation', color: ammo.color });
+        break;
+      }
+      default:
+        break;
+    }
+    // Explosive ammunition adds a blast to direct/beam weapons (projectile splash is handled separately).
+    if (allowSplash && (ammo.splashMult > 1 || ammo.splashAdd > 0)) {
+      const baseSplash = weapon.splash ?? 0;
+      const radius = baseSplash * ammo.splashMult + ammo.splashAdd;
+      if (radius > 0.2) {
+        this.emit({ type: 'impact', x, y, radius, kind: 'explosion' });
+        for (const e of this.enemies.values()) {
+          if (!e.alive || (target && e.id === target.id)) continue;
+          const d = Math.hypot(e.x - x, e.y - y);
+          if (d > radius + e.size * 0.3) continue;
+          const falloff = 1 - 0.5 * Math.max(0, Math.min(1, d / radius));
+          this.applyDamage(e, rawDamage * falloff * 0.55, {
+            armorPen: 0.1, modifierId: 'none', sourceName: weapon.name, sourceId, kind: 'plasma', crit: false, ammo, potency: p,
+          });
+          if (this.status !== 'playing') return;
+        }
+      }
+    }
+  }
+
   private fireTurret(t: TurretStructure, target: Enemy, stats: TurretStats, componentId: string | null): void {
     t.shotsFired++;
     t.metrics.shots++;
@@ -1128,15 +1798,25 @@ export class Simulation {
     const weapon = WEAPONS[t.config.weaponId];
     const modifierId = weapon.innateModifier ?? t.config.modifierId;
     const hitKind = this.weaponDamageKind(weapon);
+    const ammo = this.turretAmmo(t);
+    const potency = ammoPotency(safeUpgradeLevel(t.upgrades.ammoPotency ?? 0));
     const cx = t.x + 0.5;
     const cy = t.y + 0.5;
     const mx = cx + Math.cos(t.angle) * 0.42;
     const my = cy + Math.sin(t.angle) * 0.42;
-    const crit = this.rng.chance(stats.critChance);
+    const crit = this.rng.chance(Math.min(1, stats.critChance + ammo.critChanceBonus));
     const damage = stats.damage * (crit ? stats.critMult : 1);
+    const shotColor = ammo.effect === 'standard' ? weapon.color : ammo.altColor ?? ammo.color;
+    // Magazine consumption is authoritative at fire time; reloading begins when the magazine empties.
+    const magProfile = weaponMagazineProfile(weapon.id);
+    if (magProfile) {
+      if (t.magazineLeft === undefined) t.magazineLeft = stats.magazineSize || magProfile.magazine;
+      t.magazineLeft = Math.max(0, t.magazineLeft - 1);
+      if (t.magazineLeft <= 0) t.reloadTimer = stats.reloadTime || magProfile.reload;
+    }
     if (localId(weapon.id) === 'tornado_tower') {
       // Whirlwind centred on the target: light damage plus a push away from the base for nearby ground vehicles.
-      this.emit({ type: 'shot', family: 'wind', beam: false, fromX: mx, fromY: my, toX: target.x, toY: target.y, color: weapon.color });
+      this.emit({ type: 'shot', family: 'wind', beam: false, fromX: mx, fromY: my, toX: target.x, toY: target.y, color: shotColor });
       const victims: Enemy[] = [];
       for (const e of this.enemies.values()) {
         if (!e.alive || e.air) continue;
@@ -1154,10 +1834,12 @@ export class Simulation {
           componentId: e.id === target.id ? componentId : null,
           crit,
           kind: hitKind,
+          ammo,
+          potency,
         });
         if (dealt > 0) anyDealt = true;
         if (e.alive) {
-          const moved = this.pushEnemyAway(e, pushDistance);
+          const moved = this.pushEnemyAway(e, pushDistance * Math.sqrt(potency));
           if (moved > 0.15) {
             pushed++;
             this.emit({ type: 'impact', x: e.x, y: e.y, radius: 0.65, kind: 'wind' });
@@ -1166,6 +1848,7 @@ export class Simulation {
         if (this.status !== 'playing') return;
       }
       if (anyDealt) this.registerTurretHit(t);
+      this.triggerAmmoImpact(target, target.x, target.y, t, ammo, potency, damage, crit, false);
       if (pushed > 0 || victims.length === 0) this.emit({ type: 'impact', x: target.x, y: target.y, radius: 1.9, kind: 'wind' });
       return;
     }
@@ -1179,7 +1862,7 @@ export class Simulation {
       const reach = stats.range;
       const ex = mx + ux * (reach - 0.42);
       const ey = my + uy * (reach - 0.42);
-      this.emit({ type: 'shot', family: 'laser', beam: true, fromX: mx, fromY: my, toX: ex, toY: ey, color: weapon.color });
+      this.emit({ type: 'shot', family: 'laser', beam: true, fromX: mx, fromY: my, toX: ex, toY: ey, color: shotColor });
       const pierced: { e: Enemy; along: number }[] = [];
       for (const e of this.enemies.values()) {
         if (!e.alive) continue;
@@ -1205,6 +1888,8 @@ export class Simulation {
           componentId: e.id === target.id ? componentId : null,
           crit,
           kind: hitKind,
+          ammo,
+          potency,
         });
         if (dealt > 0) {
           anyDealt = true;
@@ -1213,6 +1898,7 @@ export class Simulation {
         if (this.status !== 'playing') return;
       }
       if (anyDealt) this.registerTurretHit(t);
+      this.triggerAmmoImpact(target, target.x, target.y, t, ammo, potency, damage, crit, false);
       return;
     }
     if (localId(weapon.id) === 'tesla_coil') {
@@ -1227,7 +1913,7 @@ export class Simulation {
         const cx2 = current.x;
         const cy2 = current.y;
         struck.add(current.id);
-        this.emit({ type: 'shot', family: 'laser', beam: true, fromX, fromY, toX: cx2, toY: cy2, color: weapon.color });
+        this.emit({ type: 'shot', family: 'laser', beam: true, fromX, fromY, toX: cx2, toY: cy2, color: shotColor });
         const dealt = this.applyDamage(current, jumpDamage, {
           armorPen: stats.armorPen,
           modifierId,
@@ -1236,6 +1922,8 @@ export class Simulation {
           componentId: struck.size === 1 ? componentId : null,
           crit,
           kind: hitKind,
+          ammo,
+          potency,
         });
         if (dealt > 0) anyDealt = true;
         this.emit({ type: 'impact', x: cx2, y: cy2, radius: 0.24, kind: 'laser' });
@@ -1256,11 +1944,12 @@ export class Simulation {
         current = next;
       }
       if (anyDealt) this.registerTurretHit(t);
+      this.triggerAmmoImpact(target, target.x, target.y, t, ammo, potency, damage, crit, false);
       return;
     }
     if (weapon.family === 'laser' || weapon.family === 'cryo') {
       const kind: DamageKind = weapon.family === 'cryo' ? 'cryo' : 'laser';
-      this.emit({ type: 'shot', family: weapon.family, beam: true, fromX: mx, fromY: my, toX: target.x, toY: target.y, color: weapon.color });
+      this.emit({ type: 'shot', family: weapon.family, beam: true, fromX: mx, fromY: my, toX: target.x, toY: target.y, color: shotColor });
       const dealt = this.applyDamage(target, damage, {
         armorPen: stats.armorPen,
         modifierId,
@@ -1269,9 +1958,12 @@ export class Simulation {
         componentId,
         crit,
         kind: hitKind,
+        ammo,
+        potency,
       });
       if (dealt > 0) this.registerTurretHit(t);
       this.emit({ type: 'impact', x: target.x, y: target.y, radius: 0.22, kind });
+      this.triggerAmmoImpact(target, target.x, target.y, t, ammo, potency, damage, crit, true);
       return;
     }
     if (localId(weapon.id) === 'saw_blades') {
@@ -1282,6 +1974,7 @@ export class Simulation {
       const reach = Math.max(1.2, stats.range - 0.42);
       const tx = mx + (dx / len) * reach;
       const ty = my + (dy / len) * reach;
+      const bladeSpeed = Math.min(1000, stats.projectileSpeed * ammo.projectileSpeedMult);
       const blade: Projectile = {
         id: this.allocId(),
         x: mx,
@@ -1290,7 +1983,7 @@ export class Simulation {
         ty,
         targetId: target.id,
         componentId: null,
-        speed: stats.projectileSpeed,
+        speed: bladeSpeed,
         splash: 0,
         damage,
         armorPen: stats.armorPen,
@@ -1300,13 +1993,18 @@ export class Simulation {
         homing: false,
         crit,
         sourceId: t.id,
-        life: reach / stats.projectileSpeed + 0.08,
+        life: reach / Math.max(1, bladeSpeed) + 0.08,
         hitIds: [],
+        ammoId: ammo.id,
+        ammoPotency: potency,
       };
       this.projectiles.push(blade);
-      this.emit({ type: 'shot', family: 'saw', beam: false, fromX: mx, fromY: my, toX: tx, toY: ty, color: weapon.color });
+      this.emit({ type: 'shot', family: 'saw', beam: false, fromX: mx, fromY: my, toX: tx, toY: ty, color: shotColor });
       return;
     }
+    const projectileSpeed = Math.min(1000, stats.projectileSpeed * ammo.projectileSpeedMult);
+    const baseSplash = stats.splash > 0 ? stats.splash : 0;
+    const effectiveSplash = ammo.splashMult === 1 && ammo.splashAdd === 0 ? baseSplash : Math.min(20, baseSplash * ammo.splashMult + ammo.splashAdd);
     const projectile: Projectile = {
       id: this.allocId(),
       x: mx,
@@ -1315,8 +2013,8 @@ export class Simulation {
       ty: target.y,
       targetId: target.id,
       componentId,
-      speed: stats.projectileSpeed,
-      splash: stats.splash,
+      speed: projectileSpeed,
+      splash: effectiveSplash,
       damage,
       armorPen: stats.armorPen,
       modifierId,
@@ -1325,10 +2023,14 @@ export class Simulation {
       homing: stats.homing,
       crit,
       sourceId: t.id,
-      life: Math.max(0.5, (stats.range / Math.max(1, stats.projectileSpeed)) * 1.6),
+      life: Math.max(0.5, (stats.range / Math.max(1, projectileSpeed)) * 1.6),
+      ammoId: ammo.id,
+      ammoPotency: potency,
+      tracerAlt: ammo.effect === 'tracer' ? this.rng.chance(0.5) : undefined,
     };
     this.projectiles.push(projectile);
-    this.emit({ type: 'shot', family: weapon.family, beam: false, fromX: mx, fromY: my, toX: target.x, toY: target.y, color: weapon.color });
+    const color = ammo.effect === 'tracer' && ammo.altColor ? (projectile.tracerAlt ? ammo.altColor : ammo.color) : shotColor;
+    this.emit({ type: 'shot', family: weapon.family, beam: false, fromX: mx, fromY: my, toX: target.x, toY: target.y, color });
   }
 
   // -------------------------------------------------------------------------
@@ -1368,12 +2070,17 @@ export class Simulation {
     let dmg = amount;
     const boss = e.boss;
     const comp = boss && opts.componentId ? boss.components.find((c) => c.id === opts.componentId) : undefined;
+    const ammo = opts.ammo;
+    if (ammo) {
+      dmg *= ammo.damageMult;
+      if (ammo.effect === 'hollow_point' && e.armor < 0.25) dmg *= ammo.lightArmorBonus ?? 1.4;
+    }
     if (boss && boss.shieldActive && comp?.id !== 'shield') dmg *= 0.75;
-    const armor = Math.max(0, Math.min(0.85, e.armor - opts.armorPen));
+    const armor = Math.max(0, Math.min(0.85, e.armor - (opts.armorPen + (ammo?.armorPenBonus ?? 0))));
     dmg = Math.max(1, dmg * (1 - armor));
 
     const source = opts.sourceId !== undefined ? this.structures.get(opts.sourceId) : undefined;
-    const turret = source && source.kind === 'turret' ? source : undefined;
+    const turret = source && source.kind === 'turret' ? source : source && source.kind === 'wall' ? source.mount : undefined;
     e.lastHitSourceId = opts.sourceId ?? e.lastHitSourceId;
 
     let bodyDamage = dmg;
@@ -1408,6 +2115,7 @@ export class Simulation {
       e.slowUntil = Math.max(e.slowUntil, this.time + mod.slowDuration);
       e.slowFactor = Math.min(e.slowFactor, mod.slowFactor);
     }
+    if (ammo && !opts.isDot) this.applyAmmoStatus(e, ammo, opts.potency ?? 1);
 
     // Every actual application of damage produces one authoritative indicator event.
     // Amounts reflect what the enemy (or its component) really lost after armour and caps,
@@ -1482,9 +2190,10 @@ export class Simulation {
     let killerWeaponId: WeaponId | undefined;
     if (e.lastHitSourceId !== null) {
       const src = this.structures.get(e.lastHitSourceId);
-      if (src && src.kind === 'turret') {
-        src.kills++;
-        killerWeaponId = src.config.weaponId;
+      const killerTurret = src && src.kind === 'turret' ? src : src && src.kind === 'wall' ? src.mount : undefined;
+      if (killerTurret) {
+        killerTurret.kills++;
+        killerWeaponId = killerTurret.config.weaponId;
       }
     }
     this.emit({
@@ -1524,7 +2233,8 @@ export class Simulation {
   }
 
   private damageWall(wall: WallStructure, amount: number, by: 'saboteur' | 'aircraft'): void {
-    wall.hp -= amount;
+    const armor = Math.max(0, Math.min(0.75, wall.armor ?? 0));
+    wall.hp -= amount * (1 - armor);
     if (by === 'saboteur') this.emit({ type: 'wallHit', x: wall.x + 0.5, y: wall.y + 0.5, by: 'saboteur' });
     else this.emit({ type: 'impact', x: wall.x + 0.5, y: wall.y + 0.5, radius: 0.9, kind: 'explosion' });
     if (wall.hp <= 0) {
@@ -1543,7 +2253,7 @@ export class Simulation {
     const cy = s.y + s.h / 2;
     this.emit({ type: 'structureHit', x: cx, y: cy, by: 'saboteur' });
     if (s.hp > 0) return;
-    const name = s.kind === 'airbase' ? 'Airbase' : s.kind === 'turret' ? WEAPONS[s.config.weaponId].name : 'Roadway';
+    const name = s.kind === 'airbase' ? 'Airbase' : s.kind === 'turret' ? WEAPONS[s.config.weaponId].name : s.kind === 'defense' ? DEFENSE_DEFS[s.defenseType as DefenseType]?.name ?? 'Defence' : 'Roadway';
     if (s.kind === 'airbase') this.playerAircraft = this.playerAircraft.filter((a) => a.airbaseId !== s.id);
     const kind = s.kind;
     const id = s.id;
@@ -1572,16 +2282,18 @@ export class Simulation {
     const sid = this.occupancyNum.get(cid);
     if (sid !== undefined) {
       const s = this.structures.get(sid);
-      if (s && s.kind !== 'roadway') {
+      const passThrough = s && (s.kind === 'roadway' || (s.kind === 'defense' && DEFENSE_DEFS[s.defenseType as DefenseType]?.blocksRouting === false));
+      if (s && !passThrough) {
         if (allowWalls) {
           if (s.kind === 'wall') return WALL_BREACH_COST;
           // Saboteurs also route through (and wreck) long-range emplacements and Airbases.
-          if (s.kind === 'airbase' || (s.kind === 'turret' && SABOTAGE_WEAPONS.includes(s.config.weaponId))) return SABOTAGE_COST;
+          if (s.kind === 'airbase' || s.kind === 'defense' || (s.kind === 'turret' && SABOTAGE_WEAPONS.includes(s.config.weaponId))) return SABOTAGE_COST;
         }
         return Infinity;
       }
-      // Roadways are driven over like open ground; fall through to terrain + congestion costs.
+      // Roadways and electrical gates are traversed like open ground; fall through to terrain + congestion costs.
     }
+    if (this.terrainBlocks.has(cellKey(x, y))) return Infinity;
     const chunk = this.routeChunkAt(x, y);
     const li = (y & 31) * 32 + (x & 31);
     const obsId = chunk.obstacleCells.get(li);
@@ -1702,7 +2414,7 @@ export class Simulation {
 
   /** Structures a Null Saboteur is willing to stop and destroy en route: walls, Airbases and long-range weapons. */
   isSabotageTarget(s: Structure): boolean {
-    if (s.kind === 'wall' || s.kind === 'airbase') return true;
+    if (s.kind === 'wall' || s.kind === 'airbase' || s.kind === 'defense') return true;
     return s.kind === 'turret' && SABOTAGE_WEAPONS.includes(s.config.weaponId);
   }
 
@@ -1826,10 +2538,11 @@ export class Simulation {
     const def = ENEMIES[e.type];
     const profile = ENEMY_MOVEMENT[e.type];
     const s = this.structureAtCell(next.x, next.y);
-    if (s && s.kind !== 'roadway') {
+    if (s && !(s.kind === 'roadway' || (s.kind === 'defense' && DEFENSE_DEFS[s.defenseType as DefenseType]?.blocksRouting === false))) {
       if (def.saboteur && this.isSabotageTarget(s)) return false;
       return true;
     }
+    if (this.terrainBlocks.has(cellKey(next.x, next.y))) return true;
     const chunk = this.routeChunkAt(next.x, next.y);
     const li = (next.y & 31) * 32 + (next.x & 31);
     const obsId = chunk.obstacleCells.get(li);
@@ -2105,6 +2818,19 @@ export class Simulation {
     const list = Array.from(this.enemies.values());
     for (const e of list) {
       if (!e.alive) continue;
+      if (this.consumeHazard(e)) continue;
+      if (this.time < (e.corrodeUntil ?? 0) && (e.corrodeDps ?? 0) > 0) {
+        e.corrodeTick = (e.corrodeTick ?? 0) - dt;
+        while (e.corrodeTick <= 0 && e.alive) {
+          e.corrodeTick += BURN_TICK;
+          const stacks = Math.max(1, e.corrodeStacks ?? 1);
+          this.applyDamage(e, (e.corrodeDps ?? 0) * stacks * BURN_TICK, {
+            armorPen: 0.85, modifierId: 'none', sourceName: 'Corrosive rounds', isDot: true, kind: 'acid', crit: false,
+          });
+          if (this.status !== 'playing') return;
+        }
+        if (!e.alive) continue;
+      }
       if (this.time < e.burnUntil && e.burnDps > 0) {
         e.burnTick -= dt;
         while (e.burnTick <= 0 && e.alive) {
@@ -2206,6 +2932,8 @@ export class Simulation {
       e.angle = Math.atan2(ty - e.y, tx - e.x);
       if (dist > 0.96) {
         this.moveToward(e, tx, ty, e.speed * 0.85, buckets);
+      } else if (this.time < (e.empUntil ?? 0)) {
+        return;
       } else {
         e.wallAttackTimer -= dt;
         if (e.wallAttackTimer <= 0) {
@@ -2225,6 +2953,8 @@ export class Simulation {
       e.angle = Math.atan2(oy - e.y, ox - e.x);
       if (dist > 1.08) {
         this.moveToward(e, ox, oy, e.speed * 0.85, buckets);
+      } else if (this.time < (e.empUntil ?? 0)) {
+        return;
       } else {
         e.obstacleAttackTimer -= dt;
         if (e.obstacleAttackTimer <= 0) {
@@ -2330,10 +3060,12 @@ export class Simulation {
   }
 
   private speedFactor(e: Enemy): number {
+    if (this.time < (e.frozenUntil ?? 0)) return 0.06;
     return this.time < e.slowUntil ? e.slowFactor : 1;
   }
 
   private enemyAttacksBase(e: Enemy, dt: number): void {
+    if (this.time < (e.empUntil ?? 0)) return; // EMP / reality fracture disables weapon systems
     if (!e.reachedBase) {
       e.reachedBase = true;
       this.stats.enemiesReachedBase++;
@@ -2366,6 +3098,7 @@ export class Simulation {
     } else {
       this.enemyAttacksBase(e, dt);
     }
+    if (this.time < (e.empUntil ?? 0)) return;
     e.bombTimer -= dt;
     if (e.bombTimer <= 0) {
       let best: WallStructure | null = null;
@@ -2467,7 +3200,9 @@ export class Simulation {
     if (p.family !== 'saw') return;
     const weapon = WEAPONS[p.weaponId];
     const source = this.structures.get(p.sourceId);
-    const turret = source && source.kind === 'turret' ? source : undefined;
+    const turret = source && source.kind === 'turret' ? source : source && source.kind === 'wall' ? source.mount : undefined;
+    const ammo = AMMUNITION[p.ammoId ?? 'standard'] ?? STANDARD_AMMO;
+    const potency = p.ammoPotency ?? 1;
     const already = p.hitIds ?? (p.hitIds = []);
     let newHits = 0;
     for (const e of [...this.enemies.values()]) {
@@ -2484,6 +3219,8 @@ export class Simulation {
         componentId: null,
         crit: p.crit,
         kind: 'saw',
+        ammo,
+        potency,
       });
       if (dealt > 0) {
         newHits++;
@@ -2527,7 +3264,9 @@ export class Simulation {
   private projectileArrives(p: Projectile, target: Enemy | undefined): void {
     const weapon = WEAPONS[p.weaponId];
     const source = this.structures.get(p.sourceId);
-    const turret = source && source.kind === 'turret' ? source : undefined;
+    const turret = source && source.kind === 'turret' ? source : source && source.kind === 'wall' ? source.mount : undefined;
+    const ammo = AMMUNITION[p.ammoId ?? 'standard'] ?? STANDARD_AMMO;
+    const potency = p.ammoPotency ?? 1;
     const impactKind: ImpactKind =
       p.family === 'saw'
         ? 'saw'
@@ -2560,6 +3299,8 @@ export class Simulation {
           componentId: compId,
           crit: p.crit,
           kind: this.projectileDamageKind(p),
+          ammo,
+          potency,
         });
         if (dealt > 0) any = true;
         // Lava Coater globs stick to every vehicle they splash, coating them in burning lava.
@@ -2567,6 +3308,10 @@ export class Simulation {
         if (this.status !== 'playing') return;
       }
       if (any && turret) this.registerTurretHit(turret);
+      if (turret && this.status === 'playing') {
+        this.triggerAmmoImpact(target && target.alive ? target : null, p.x, p.y, turret, ammo, potency, p.damage, p.crit, false);
+        if (ammo.effect === 'quantum' && target) this.penetrateQuantum(p, target, turret, ammo, potency);
+      }
       return;
     }
     if (target && target.alive) {
@@ -2579,10 +3324,56 @@ export class Simulation {
         componentId: p.componentId,
         crit: p.crit,
         kind: this.projectileDamageKind(p),
+        ammo,
+        potency,
       });
       if (dealt > 0 && turret) this.registerTurretHit(turret);
+      if (turret && this.status === 'playing') {
+        this.triggerAmmoImpact(target, target.x, target.y, turret, ammo, potency, p.damage, p.crit, false);
+        if (this.status === 'playing' && ammo.effect === 'quantum') this.penetrateQuantum(p, target, turret, ammo, potency);
+      }
     } else {
       this.emit({ type: 'impact', x: p.x, y: p.y, radius: 0.12, kind: impactKind });
+      if (turret && this.status === 'playing') this.triggerAmmoImpact(null, p.x, p.y, turret, ammo, potency, p.damage, p.crit, false);
+    }
+  }
+
+  /** Quantum rounds phase through a line of targets behind the primary hit. */
+  private penetrateQuantum(p: Projectile, primary: Enemy, turret: TurretStructure, ammo: AmmoDef, potency: number): void {
+    if (!this.rng.chance(Math.min(0.95, (ammo.penetrateChance ?? 0.7) * (0.8 + 0.2 * potency)))) return;
+    const ox = turret.x + 0.5;
+    const oy = turret.y + 0.5;
+    const dx = p.x - ox;
+    const dy = p.y - oy;
+    const len = Math.hypot(dx, dy) || 1;
+    const ux = dx / len;
+    const uy = dy / len;
+    const candidates: Array<{ e: Enemy; along: number }> = [];
+    for (const e of this.enemies.values()) {
+      if (!e.alive || e.id === primary.id) continue;
+      const rx = e.x - primary.x;
+      const ry = e.y - primary.y;
+      const along = rx * ux + ry * uy;
+      if (along < 0.15 || along > 8) continue;
+      const lateral = Math.abs(rx * uy - ry * ux);
+      if (lateral > 0.55 + e.size * 0.3) continue;
+      candidates.push({ e, along });
+    }
+    candidates.sort((a, b) => a.along - b.along);
+    const maxCount = Math.min(6, safeUpgradeLevel(ammo.penetrateCount ?? 3));
+    let fromX = p.x;
+    let fromY = p.y;
+    for (const { e } of candidates.slice(0, maxCount)) {
+      if (!e.alive) continue;
+      this.emit({ type: 'shot', family: 'laser', beam: true, fromX, fromY, toX: e.x, toY: e.y, color: ammo.trailColor });
+      this.emit({ type: 'impact', x: e.x, y: e.y, radius: 0.2, kind: 'laser' });
+      this.applyDamage(e, p.damage * 0.75, {
+        armorPen: p.armorPen, modifierId: p.modifierId, sourceName: WEAPONS[p.weaponId].name, sourceId: p.sourceId,
+        componentId: null, crit: false, kind: 'laser', ammo, potency,
+      });
+      fromX = e.x;
+      fromY = e.y;
+      if (this.status !== 'playing') return;
     }
   }
 
@@ -2641,6 +3432,197 @@ export class Simulation {
     return { ok: false, reason: 'No reachable spawn point for the enemy' };
   }
 
+  // -------------------------------------------------------------------------
+  // Static defence runtime
+  // -------------------------------------------------------------------------
+
+  private updateDefenses(dt: number): void {
+    let enemyList: Enemy[] | null = null;
+    const activeEnemies = (): Enemy[] => {
+      if (!enemyList) enemyList = Array.from(this.enemies.values()).filter((e) => e.alive);
+      return enemyList;
+    };
+    for (const s of this.structures.values()) {
+      if (s.kind !== 'defense') continue;
+      const type = s.defenseType as DefenseType;
+      const def = DEFENSE_DEFS[type];
+      if (!def) continue;
+      const st = defenseStats(type, s.upgrades as Record<string, number>);
+      s.cooldown = Math.max(0, (s.cooldown ?? 0) - dt);
+      const cx = s.x + 0.5;
+      const cy = s.y + 0.5;
+      if (type === 'radiation') {
+        if (s.cooldown > 0) continue;
+        s.cooldown = st.interval;
+        let touched = false;
+        for (const e of activeEnemies()) {
+          if (!e.alive) continue;
+          const d = Math.hypot(e.x - cx, e.y - cy);
+          if (d > st.radius + e.size * 0.3) continue;
+          this.applyDamage(e, st.damage, { armorPen: st.armorPen, modifierId: 'none', sourceName: def.name, kind: 'radiation', crit: false });
+          touched = true;
+          if (this.status !== 'playing') return;
+        }
+        if (touched) this.emit({ type: 'pulse', x: cx, y: cy, radius: st.radius, kind: 'radiation', color: '#c8ff6a' });
+        continue;
+      }
+      if (type === 'blades') {
+        s.spin = ((s.spin ?? 0) + st.rotationSpeed * dt) % (Math.PI * 2);
+        s.angle = s.spin;
+        s.hitTimers = s.hitTimers ?? {};
+        let touched = false;
+        for (const e of activeEnemies()) {
+          if (!e.alive || e.air) continue;
+          const dx = e.x - cx;
+          const dy = e.y - cy;
+          const dist = Math.hypot(dx, dy);
+          if (dist > st.radius + e.size * 0.35) continue;
+          if ((s.hitTimers[e.id] ?? 0) > this.time) continue;
+          const enemyAngle = Math.atan2(dy, dx);
+          let collides = false;
+          for (let i = 0; i < st.bladeCount; i++) {
+            const bladeAngle = s.spin + (i * Math.PI * 2) / st.bladeCount;
+            const delta = Math.abs(normalizeAngle(enemyAngle - bladeAngle));
+            const tol = (0.24 + e.size * 0.22) / Math.max(0.55, dist) + 0.1;
+            if (delta <= tol) {
+              collides = true;
+              break;
+            }
+          }
+          if (!collides) continue;
+          s.hitTimers[e.id] = this.time + st.interval;
+          this.applyDamage(e, st.damage, { armorPen: 0.25, modifierId: 'none', sourceName: def.name, kind: 'blade', crit: false });
+          this.emit({ type: 'impact', x: e.x, y: e.y, radius: 0.4, kind: 'saw' });
+          touched = true;
+          if (this.status !== 'playing') return;
+        }
+        if (touched) this.emit({ type: 'pulse', x: cx, y: cy, radius: st.radius, kind: 'blades', color: '#e8f4ff' });
+        continue;
+      }
+      if (type === 'push') {
+        if (s.cooldown > 0) continue;
+        s.cooldown = st.interval;
+        const effLv = safeUpgradeLevel(s.upgrades.efficiency ?? 0);
+        const efficiency = 1 + 0.06 * effLv;
+        let pushedAny = 0;
+        for (const e of activeEnemies()) {
+          if (!e.alive || e.air) continue;
+          const dx = e.x - cx;
+          const dy = e.y - cy;
+          const dist = Math.hypot(dx, dy) || 1;
+          if (dist > st.radius + e.size * 0.3) continue;
+          const mass = enemyDisplacementMass(e.type, false, !!e.boss);
+          const pushDistance = (st.pullStrength / mass) * efficiency;
+          if (pushDistance < 0.05) continue;
+          const moved = this.displaceEnemy(e, dx, dy, pushDistance);
+          if (moved > 0.05) {
+            pushedAny++;
+            this.consumeHazard(e);
+          }
+          if (this.status !== 'playing') return;
+        }
+        this.emit({ type: 'pulse', x: cx, y: cy, radius: st.radius, kind: 'push', color: '#7fe7ff' });
+        void pushedAny;
+        continue;
+      }
+      if (type === 'gate') {
+        if (s.cooldown > 0) continue;
+        s.cooldown = st.interval;
+        let touched = false;
+        for (const e of activeEnemies()) {
+          if (!e.alive) continue;
+          const d = Math.hypot(e.x - cx, e.y - cy);
+          if (d > st.radius + 0.3 + e.size * 0.25) continue;
+          this.emit({ type: 'arc', fromX: cx + (this.rng.next() - 0.5) * 0.5, fromY: cy - 0.35, toX: e.x, toY: e.y, color: '#9fe6ff' });
+          this.applyDamage(e, st.damage, { armorPen: st.armorPen, modifierId: 'none', sourceName: def.name, kind: 'shock', crit: false });
+          touched = true;
+          if (this.status !== 'playing') return;
+        }
+        if (touched) this.emit({ type: 'pulse', x: cx, y: cy, radius: st.radius, kind: 'gate', color: '#8fdcff' });
+        continue;
+      }
+      if (type === 'blackhole') {
+        if (s.cooldown > 0) continue;
+        s.cooldown = st.interval;
+        this.emit({ type: 'pulse', x: cx, y: cy, radius: st.radius, kind: 'blackhole', color: '#9b6bff' });
+        for (const e of activeEnemies()) {
+          if (!e.alive) continue;
+          const dx = cx - e.x;
+          const dy = cy - e.y;
+          const dist = Math.hypot(dx, dy);
+          if (dist > st.radius + e.size * 0.3) continue;
+          const mass = e.boss ? 5 : e.air ? 2.4 : Math.max(0.7, enemyDisplacementMass(e.type, false, false) * 0.62);
+          const pull = Math.min(dist - 0.02, st.pullStrength / mass);
+          if (pull > 0.01) {
+            this.displaceEnemy(e, dx, dy, pull);
+            if (!e.air) this.consumeHazard(e);
+          }
+          if (!e.alive || this.status !== 'playing') continue;
+          const after = Math.hypot(cx - e.x, cy - e.y);
+          if (after <= st.captureRadius + e.size * 0.25) {
+            if (e.boss) {
+              this.applyDamage(e, 160, { armorPen: 0.6, modifierId: 'none', sourceName: def.name, kind: 'void', crit: false });
+              if (e.alive) this.displaceEnemy(e, e.x - cx, e.y - cy, st.captureRadius * 2.5 + 0.5);
+            } else {
+              this.emit({ type: 'pulse', x: e.x, y: e.y, radius: 0.9, kind: 'singularity', color: '#c39bff' });
+              this.killEnemy(e);
+            }
+          }
+          if (this.status !== 'playing') return;
+        }
+      }
+    }
+  }
+
+  /** Resolves temporary gravity wells created by void / singularity ammunition. */
+  private updateGravityWells(dt: number): void {
+    if (this.gravityWells.length === 0) return;
+    const list = Array.from(this.enemies.values());
+    for (let wi = this.gravityWells.length - 1; wi >= 0; wi--) {
+      const w = this.gravityWells[wi];
+      w.remaining -= dt;
+      if (w.remaining <= 0) {
+        this.gravityWells.splice(wi, 1);
+        continue;
+      }
+      w.tickClock += dt;
+      const tickDamage = w.tickClock >= 0.35 && w.damagePerSecond > 0;
+      if (tickDamage) w.tickClock = 0;
+      for (const e of list) {
+        if (!e.alive) continue;
+        const dx = w.x - e.x;
+        const dy = w.y - e.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist > w.radius + e.size * 0.3) continue;
+        const mass = e.boss ? 4.5 : e.air ? 2.2 : Math.max(0.65, enemyDisplacementMass(e.type, false, false) * 0.6);
+        const pull = Math.min(Math.max(0, dist - 0.02), (w.pullStrength * dt / mass) * 2.1);
+        if (pull > 0.002) {
+          this.displaceEnemy(e, dx, dy, pull);
+          if (!e.air) this.consumeHazard(e);
+        }
+        if (!e.alive || this.status !== 'playing') continue;
+        if (tickDamage) {
+          this.applyDamage(e, w.damagePerSecond * 0.35, { armorPen: 0.35, modifierId: 'none', sourceName: 'Gravity well', kind: 'void', crit: false });
+          if (!e.alive || this.status !== 'playing') continue;
+        }
+        if (w.captureRadius > 0) {
+          const after = Math.hypot(w.x - e.x, w.y - e.y);
+          if (after <= w.captureRadius + e.size * 0.2) {
+            this.emit({ type: 'pulse', x: e.x, y: e.y, radius: 0.85, kind: 'singularity', color: '#c39bff' });
+            if (e.boss) {
+              this.applyDamage(e, 140, { armorPen: 0.6, modifierId: 'none', sourceName: 'Singularity', kind: 'void', crit: false });
+              if (e.alive) this.displaceEnemy(e, e.x - w.x, e.y - w.y, w.captureRadius * 2 + 0.4);
+            } else {
+              this.killEnemy(e);
+            }
+          }
+        }
+        if (this.status !== 'playing') return;
+      }
+      if (this.status !== 'playing') return;
+    }
+  }
+
   update(dt: number): void {
     if (this.status !== 'playing' || this.deploying) return;
     this.time += dt;
@@ -2658,8 +3640,15 @@ export class Simulation {
       if (s.kind === 'turret') {
         this.updateTurret(s, dt);
         if (this.status !== 'playing') return;
+      } else if (s.kind === 'wall' && s.mount) {
+        this.updateTurret(s.mount, dt);
+        if (this.status !== 'playing') return;
       }
     }
+    this.updateDefenses(dt);
+    if (this.status !== 'playing') return;
+    this.updateGravityWells(dt);
+    if (this.status !== 'playing') return;
 
     this.updatePlayerAircraft(dt);
     if (this.status !== 'playing') return;
@@ -2684,7 +3673,7 @@ export class Simulation {
       if (s.kind !== 'turret') continue;
       report.total++;
       if (!e || !e.alive) continue;
-      const stats = computeTurretStats(s.config, s.upgrades);
+      const stats = this.getTurretStats(s);
       const elig = this.eligibility(s, e, componentId, stats);
       if (elig.eligible) {
         if (s.targetId === enemyId) report.engaging++;
@@ -2698,7 +3687,7 @@ export class Simulation {
   }
 
   turretStatus(t: TurretStructure): TurretStatusInfo {
-    const stats = computeTurretStats(t.config, t.upgrades);
+    const stats = this.getTurretStats(t);
     const target = t.targetId !== null ? this.enemies.get(t.targetId) : undefined;
     if (target && target.alive) {
       const comp = this.focus && this.focus.enemyId === target.id ? this.focus.componentId : null;
@@ -2843,6 +3832,10 @@ export class Simulation {
       lastWaveCombat: cloneCombat(this.lastWaveCombat),
       stats: { ...this.stats, damageBySource: { ...this.stats.damageBySource }, killsByType: { ...this.stats.killsByType } },
       waveHistory: this.waveHistory.map((w) => ({ ...w })),
+      terrain: Array.from(this.terrainBlocks.entries()).map(([key, type]) => {
+        const [x, y] = key.split(',').map(Number);
+        return { x, y, type };
+      }),
     };
   }
 
@@ -2870,15 +3863,33 @@ export class Simulation {
         if (typeof st.snaps !== 'number') st.snaps = 0;
         if (typeof st.level !== 'number') st.level = 0;
       }
-      if (st.kind === 'turret') {
-        st.targetId = null;
-        st.thinkTimer = 0;
-        if (!st.metrics) st.metrics = emptyMetrics();
-        if (!st.lastMetrics) st.lastMetrics = emptyMetrics();
-        if (st.shotsHit === undefined) st.shotsHit = 0;
-        if (st.kills === undefined) st.kills = 0;
-        if (st.waveDamage === undefined) st.waveDamage = 0;
-        if (st.lastWaveDamage === undefined) st.lastWaveDamage = 0;
+      const normalizeTurret = (t: TurretStructure): void => {
+        t.targetId = null;
+        t.thinkTimer = 0;
+        t.reloadTimer = t.reloadTimer ?? 0;
+        t.upgrades = { ...emptyUpgrades(), ...t.upgrades };
+        if (!t.ammoUnlocked || !Array.isArray(t.ammoUnlocked)) t.ammoUnlocked = ['standard'];
+        if (!t.ammoUnlocked.includes('standard')) t.ammoUnlocked.unshift('standard');
+        if (!t.metrics) t.metrics = emptyMetrics();
+        if (!t.lastMetrics) t.lastMetrics = emptyMetrics();
+        if (t.shotsHit === undefined) t.shotsHit = 0;
+        if (t.kills === undefined) t.kills = 0;
+        if (t.waveDamage === undefined) t.waveDamage = 0;
+        if (t.lastWaveDamage === undefined) t.lastWaveDamage = 0;
+      };
+      if (st.kind === 'turret') normalizeTurret(st);
+      if (st.kind === 'wall') {
+        st.level = typeof st.level === 'number' ? st.level : 0;
+        st.armor = typeof st.armor === 'number' ? st.armor : 0;
+        st.totalCost = typeof st.totalCost === 'number' ? st.totalCost : WALL_COST;
+        if (st.mount) normalizeTurret(st.mount);
+      }
+      if (st.kind === 'defense') {
+        st.upgrades = st.upgrades ?? {};
+        st.hitTimers = st.hitTimers ?? {};
+        st.spin = st.spin ?? 0;
+        st.cooldown = st.cooldown ?? 0;
+        st.totalCost = st.totalCost ?? DEFENSE_DEFS[st.defenseType as DefenseType]?.cost ?? 0;
       }
     }
     sim.deploying = !sim.structures.has(sim.baseId);
@@ -2913,6 +3924,22 @@ export class Simulation {
     sim.lastWaveCombat = { ...emptyCombat(), ...(data.lastWaveCombat ?? {}), bySource: { ...(data.lastWaveCombat?.bySource ?? {}) }, byEnemyType: { ...(data.lastWaveCombat?.byEnemyType ?? {}) } };
     sim.stats = { ...emptyStats(), ...data.stats, damageBySource: { ...(data.stats?.damageBySource ?? {}) }, killsByType: { ...(data.stats?.killsByType ?? {}) } };
     sim.waveHistory = (data.waveHistory ?? []).map((w) => ({ ...w }));
+    sim.terrainBlocks.clear();
+    for (const block of data.terrain ?? []) {
+      if (block && (block.type === 'water' || block.type === 'lava') && Number.isFinite(block.x) && Number.isFinite(block.y)) {
+        sim.terrainBlocks.set(cellKey(Math.floor(block.x), Math.floor(block.y)), block.type);
+      }
+    }
+    // Legacy saves without ammo fields are upgraded transparently.
+    for (const st of sim.structures.values()) {
+      if (st.kind === 'turret') {
+        st.config.ammoId = st.config.ammoId ?? 'standard';
+        st.ammoUnlocked = st.ammoUnlocked && st.ammoUnlocked.length > 0 ? st.ammoUnlocked : ['standard'];
+      } else if (st.kind === 'wall' && st.mount) {
+        st.mount.config.ammoId = st.mount.config.ammoId ?? 'standard';
+        st.mount.ammoUnlocked = st.mount.ammoUnlocked && st.mount.ammoUnlocked.length > 0 ? st.mount.ammoUnlocked : ['standard'];
+      }
+    }
     return sim;
   }
 }

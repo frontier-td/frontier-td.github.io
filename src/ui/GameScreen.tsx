@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { GameRules, SaveGame } from '../sim/types';
 import { AIRBASE_COST, ENEMIES, TRAP_DEFS, WEAPONS, turretCost } from '../sim/content';
+import { DEFENSE_DEFS, TERRAIN_DEFS } from '../sim/arsenal';
 import type { AudioFx } from '../audio/audio';
 import { GameSession, type Snapshot } from '../session';
 import { formatCredits, formatNumber } from '../format';
@@ -65,6 +66,19 @@ function buildHint(snap: Snapshot): { label: string; text: string } | null {
   if (tool.kind === 'trap') {
     const trap = TRAP_DEFS[tool.trap];
     return { label: `${trap?.name ?? tool.trap} · ${formatCredits(trap?.cost ?? 0)}`, text: 'Pick any open cell — narrow paths catch the most enemies.' };
+  }
+  if (tool.kind === 'defense') {
+    const def = DEFENSE_DEFS[tool.defenseType];
+    return {
+      label: `${def?.name ?? tool.defenseType} · ${formatCredits(def?.cost ?? 0)}`,
+      text: tool.defenseType === 'blackhole'
+        ? 'Place away from other towers — the gravity field reduces nearby turret range and fire rate by 15%. Review the interference warning for affected structures.'
+        : def?.description ?? 'Choose a clear cell with good coverage.',
+    };
+  }
+  if (tool.kind === 'terrain') {
+    const def = TERRAIN_DEFS[tool.terrain];
+    return { label: `${def?.name ?? tool.terrain} · ${formatCredits(def?.cost ?? 0)} / cell`, text: 'Click or drag across clear cells to extend a connected channel. Click X or press Esc when finished. Cannot seal the last route to the base.' };
   }
   const weapon = WEAPONS[tool.config.weaponId];
   return { label: `${weapon?.name ?? tool.config.weaponId} turret · ${formatCredits(turretCost(tool.config))}`, text: 'Move the preview over a clear grid cell to place the turret.' };
@@ -570,6 +584,11 @@ export function GameScreen({ rules, save, audio, onExit, onRestart }: GameScreen
                 onClose={() => s.clearSelection()}
                 onSetPolicy={(id, policy) => s.setTurretPolicy(id, policy)}
                 onUpgrade={(id, stat) => s.upgradeTurret(id, stat)}
+                onSetAmmo={(id, ammoId) => s.setTurretAmmo(id, ammoId)}
+                onUpgradeDefense={(id, stat) => s.upgradeDefense(id, stat)}
+                onUpgradeWall={(id) => s.upgradeWall(id)}
+                onMountWall={(id, weaponId) => s.mountWallWeapon(id, weaponId)}
+                onUnmountWall={(id) => s.unmountWallWeapon(id)}
                 onUpgradeTrap={(id) => s.upgradeRoadway(id)}
                 onSell={(id) => s.sellStructure(id)}
                 onRepair={(id) => s.repairStructure(id)}
@@ -589,6 +608,28 @@ export function GameScreen({ rules, save, audio, onExit, onRestart }: GameScreen
           </div>
 
           <footer className="hud-bottom">
+            {snap.blackholePreview && (
+              <div className={`blackhole-warning panel-frame ${snap.blackholePreview.valid ? '' : 'invalid'}`} role="alert">
+                <div className="bh-head">
+                  <IconWarning size={16} />
+                  <b>Black hole tower · gravitational interference warning</b>
+                </div>
+                <p>
+                  Gravitational radius <b>{snap.blackholePreview.radius.toFixed(1)} cells</b>. Any turret inside this field loses <b>15% range and fire rate</b>.
+                </p>
+                {snap.blackholePreview.affected.length > 0 ? (
+                  <ul className="bh-list">
+                    {snap.blackholePreview.affected.slice(0, 6).map((a) => (
+                      <li key={a.id}>{a.name} <em>{a.distance.toFixed(1)} cells away</em></li>
+                    ))}
+                    {snap.blackholePreview.affected.length > 6 && <li>+{snap.blackholePreview.affected.length - 6} more structures</li>}
+                  </ul>
+                ) : (
+                  <p className="bh-clear">No existing structures are inside the influence radius at this position.</p>
+                )}
+                <p className="bh-hint">Move the preview away from valuable towers, or accept the trade-off. The warning disappears after placement.</p>
+              </div>
+            )}
             {placing && (
               <div className={`build-hint ${snap.touchMode ? 'touch-ui' : ''} ${snap.hover && !snap.hover.valid ? 'invalid' : ''}`} role="status">
                 <span className="build-hint-text">
@@ -718,6 +759,14 @@ export function GameScreen({ rules, save, audio, onExit, onRestart }: GameScreen
               onPickTrap={(trap) => {
                 setPanel(null);
                 s.selectBuildTrap(trap);
+              }}
+              onPickDefense={(defenseType) => {
+                setPanel(null);
+                s.selectBuildDefense(defenseType);
+              }}
+              onPickTerrain={(terrain) => {
+                setPanel(null);
+                s.selectBuildTerrain(terrain);
               }}
               onOpenWorkshop={() => {
                 setPanel(null);

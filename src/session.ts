@@ -38,7 +38,7 @@ import {
   computeTurretStats,
   emptyUpgrades,
   turretCost,
-  upgradeCost,
+  turretUpgradeCost,
   waveEnemyCount,
   planWave,
 } from './sim/content';
@@ -70,8 +70,29 @@ import { PROGRESSION_CONFIG } from './Game/Progression/progressionConfig';
 import { awardExperience, getPlayerProfile, getPublicPlayerInfo, getProgressionRevision, subscribeProgression } from './Game/Progression/profileService';
 import { researchManager } from './Game/Progression/ResearchService';
 import { syncProgressionAchievements } from './Game/Progression/achievementsBridge';
+import {
+  AMMUNITION,
+  DEFENSE_DEFS,
+  UPGRADE_DEFS,
+  UPGRADE_ORDER,
+  WALL_MOUNTABLE_WEAPONS,
+  canMountWeaponOnWall,
+  defenseStats,
+  defenseUpgradeCost,
+  safeUpgradeLevel,
+  wallUpgradeQuote,
+  type DefenseType,
+  type DefenseUpgradeStat,
+  type EngineeredTerrain,
+} from './sim/arsenal';
 
-export type BuildTool = { kind: 'wall' } | { kind: 'turret'; config: TurretConfig } | { kind: 'airbase' } | { kind: 'trap'; trap: TrapKind };
+export type BuildTool =
+  | { kind: 'wall' }
+  | { kind: 'turret'; config: TurretConfig }
+  | { kind: 'airbase' }
+  | { kind: 'trap'; trap: TrapKind }
+  | { kind: 'defense'; defenseType: DefenseType }
+  | { kind: 'terrain'; terrain: EngineeredTerrain };
 
 export type Selection =
   | { kind: 'enemy'; id: number; componentId?: string | null }
@@ -149,6 +170,48 @@ export interface TurretPanelInfo {
   shotsFired: number;
   shotsHit: number;
   accuracy: number | null;
+  ammo: { compatible: string[]; unlocked: string[]; equipped: string };
+  mountedOnWall?: boolean;
+}
+
+export interface WallPanelInfo {
+  level: number;
+  armor: number;
+  hpMult: number;
+  nextHpMult: number;
+  nextArmor: number;
+  upgradeCost: number;
+  totalCost: number;
+  mountableWeapons: string[];
+  mount?: TurretPanelInfo;
+}
+
+export interface DefensePanelInfo {
+  id: number;
+  defenseType: DefenseType;
+  name: string;
+  category: string;
+  description: string;
+  tags: string[];
+  levels: Record<string, number>;
+  upgradeCosts: Record<DefenseUpgradeStat, number>;
+  radius: number;
+  damage: number;
+  interval: number;
+  captureRadius: number;
+  bladeCount: number;
+  rotationSpeed: number;
+  armorPen: number;
+  pullStrength: number;
+}
+
+export interface BlackholePreviewInfo {
+  x: number;
+  y: number;
+  radius: number;
+  valid: boolean;
+  affected: Array<{ id: number; name: string; distance: number }>;
+  terrainWarning: boolean;
 }
 
 export interface StructurePanelInfo {
@@ -164,6 +227,8 @@ export interface StructurePanelInfo {
   repairCost: number;
   canRepair: boolean;
   turret?: TurretPanelInfo;
+  wall?: WallPanelInfo;
+  defense?: DefensePanelInfo;
   airbase?: { aircraftCount: number; capacity: number; aircraftCost: number };
   roadway?: {
     trapType: TrapKind;
@@ -348,6 +413,7 @@ export interface Snapshot {
   sellRefundPct: number;
   wallCost: number;
   combat: CombatSnapshot;
+  blackholePreview: BlackholePreviewInfo | null;
 }
 
 export interface SessionCallbacks {
@@ -1520,8 +1586,6 @@ export class GameSession {
     const tool = this.buildTool;
     const base = this.sim.structures.get(this.sim.baseId);
     if (!tool || !base) return null;
-    const config = tool.kind === 'turret' ? tool.config : undefined;
-    const trap = tool.kind === 'trap' ? tool.trap : undefined;
     const bx = Math.floor(base.x + base.w / 2);
     const by = Math.floor(base.y + base.h / 2);
     // Prefer open ground right next to the base that is visible in the zoomed portrait viewport.
@@ -1542,13 +1606,13 @@ export class GameSession {
       [leftX - 1, base.y + 1],
     ];
     for (const [x, y] of preferred) {
-      if (this.sim.canPlace(tool.kind, x, y, config, trap).ok) return { x, y };
+      if (this.checkToolPlacement(tool, x, y).ok) return { x, y };
     }
     for (let r = 3; r <= 10; r++) {
       for (let dy = -r; dy <= r; dy++) {
         for (let dx = -r; dx <= r; dx++) {
           if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
-          if (this.sim.canPlace(tool.kind, bx + dx, by + dy, config, trap).ok) return { x: bx + dx, y: by + dy };
+          if (this.checkToolPlacement(tool, bx + dx, by + dy).ok) return { x: bx + dx, y: by + dy };
         }
       }
     }
@@ -1583,6 +1647,33 @@ export class GameSession {
     this.recomputeGhost();
   }
 
+  private checkToolPlacement(tool: BuildTool, cx: number, cy: number): { ok: boolean; reason?: string; cost: number; footprint: { x: number; y: number; w: number; h: number }; hp: number } {
+    if (tool.kind === 'defense') return this.sim.canPlaceDefense(tool.defenseType, cx, cy);
+    if (tool.kind === 'terrain') {
+      const chk = this.sim.canPlaceTerrain(tool.terrain, cx, cy);
+      return { ok: chk.ok, reason: chk.reason, cost: chk.cost, footprint: { x: cx, y: cy, w: 1, h: 1 }, hp: 0 };
+    }
+    const config = tool.kind === 'turret' ? tool.config : undefined;
+    const trap = tool.kind === 'trap' ? tool.trap : undefined;
+    return this.sim.canPlace(tool.kind, cx, cy, config, trap);
+  }
+
+  private buildBlackholePreview(): BlackholePreviewInfo | null {
+    const tool = this.buildTool;
+    if (!tool || tool.kind !== 'defense' || tool.defenseType !== 'blackhole' || !this.hoverCell || this.sim.deploying) return null;
+    const chk = this.sim.canPlaceDefense('blackhole', this.hoverCell.x, this.hoverCell.y);
+    const st = defenseStats('blackhole', {});
+    const affected = this.sim.blackholeInfluenceAt(this.hoverCell.x, this.hoverCell.y, {});
+    return {
+      x: this.hoverCell.x,
+      y: this.hoverCell.y,
+      radius: st.radius,
+      valid: chk.ok,
+      affected: affected.map((a) => ({ id: a.id, name: a.name, distance: a.distance })),
+      terrainWarning: affected.length > 0,
+    };
+  }
+
   private recomputeGhost(): void {
     if (this.modal !== 'none') {
       this.ghost = null;
@@ -1611,14 +1702,15 @@ export class GameSession {
       return;
     }
     const tool = this.buildTool;
-    const config = tool.kind === 'turret' ? tool.config : undefined;
-    const trap = tool.kind === 'trap' ? tool.trap : undefined;
-    const chk = this.sim.canPlace(tool.kind, this.hoverCell.x, this.hoverCell.y, config, trap);
+    const chk = this.checkToolPlacement(tool, this.hoverCell.x, this.hoverCell.y);
     let range = 0;
     let cx = this.hoverCell.x + 0.5;
     let cy = this.hoverCell.y + 0.5;
     if (tool.kind === 'turret') {
       range = computeTurretStats(tool.config, emptyUpgrades()).range;
+    } else if (tool.kind === 'defense') {
+      const def = DEFENSE_DEFS[tool.defenseType];
+      range = def ? defenseStats(tool.defenseType, {}).radius : 0;
     } else if (tool.kind === 'airbase') {
       cx = chk.footprint.x + chk.footprint.w / 2;
       cy = chk.footprint.y + chk.footprint.h / 2;
@@ -1636,6 +1728,8 @@ export class GameSession {
       frameId: tool.kind === 'turret' ? tool.config.frameId : undefined,
       weaponId: tool.kind === 'turret' ? tool.config.weaponId : undefined,
       trap: tool.kind === 'trap' ? tool.trap : undefined,
+      defenseType: tool.kind === 'defense' ? tool.defenseType : undefined,
+      terrain: tool.kind === 'terrain' ? tool.terrain : undefined,
     };
     this.hoverInfo = { x: this.hoverCell.x, y: this.hoverCell.y, valid: chk.ok, reason: chk.reason, cost: chk.cost };
   }
@@ -1651,12 +1745,17 @@ export class GameSession {
     if (!tool) return false;
     const config = tool.kind === 'turret' ? tool.config : undefined;
     const trap = tool.kind === 'trap' ? tool.trap : undefined;
-    const res = this.sim.placeStructure(tool.kind, cx, cy, config, trap);
+    const res =
+      tool.kind === 'defense'
+        ? this.sim.placeDefense(tool.defenseType, cx, cy)
+        : tool.kind === 'terrain'
+          ? this.sim.placeTerrain(tool.terrain, cx, cy)
+          : this.sim.placeStructure(tool.kind, cx, cy, config, trap);
     if (res.ok) {
       this.audio.play('place');
       haptic(10);
-      // One-tap/drop placement on touch ends the placement mode cleanly; walls keep painting until cancelled.
-      if (tool.kind === 'airbase' || this.ghostConfirmMode) {
+      // One-tap/drop placement on touch ends the placement mode cleanly; walls/terrain keep extending until cancelled.
+      if (tool.kind === 'airbase' || ((tool.kind === 'wall' || tool.kind === 'terrain') ? false : this.ghostConfirmMode)) {
         this.buildTool = null;
         this.ghost = null;
         this.hoverInfo = null;
@@ -1834,6 +1933,46 @@ export class GameSession {
     this.audio.play('ui');
     if (this.ghostConfirmMode) {
       this.hoverCell = this.buildTool ? this.findDefaultGhostCell() : null;
+      this.recomputeGhost();
+    } else {
+      this.refreshHoverAfterCamera();
+    }
+    this.emitNow();
+  }
+
+  /** Toggles placement mode for a static defensive structure (radiation, blades, push, gate, black hole). */
+  selectBuildDefense(defenseType: DefenseType): void {
+    if (this.modal === 'summary' || this.sim.status !== 'playing' || this.sim.deploying) return;
+    if (this.modal !== 'none') this.modal = 'none';
+    if (this.buildTool?.kind === 'defense' && this.buildTool.defenseType === defenseType) {
+      this.buildTool = null;
+    } else {
+      this.buildTool = { kind: 'defense', defenseType };
+      this.selection = null;
+    }
+    this.audio.play('ui');
+    if (this.ghostConfirmMode && this.buildTool) {
+      this.hoverCell = this.findDefaultGhostCell();
+      this.recomputeGhost();
+    } else {
+      this.refreshHoverAfterCamera();
+    }
+    this.emitNow();
+  }
+
+  /** Toggles placement mode for engineered terrain (water / lava channels). */
+  selectBuildTerrain(terrain: EngineeredTerrain): void {
+    if (this.modal === 'summary' || this.sim.status !== 'playing' || this.sim.deploying) return;
+    if (this.modal !== 'none') this.modal = 'none';
+    if (this.buildTool?.kind === 'terrain' && this.buildTool.terrain === terrain) {
+      this.buildTool = null;
+    } else {
+      this.buildTool = { kind: 'terrain', terrain };
+      this.selection = null;
+    }
+    this.audio.play('ui');
+    if (this.ghostConfirmMode && this.buildTool) {
+      this.hoverCell = this.findDefaultGhostCell();
       this.recomputeGhost();
     } else {
       this.refreshHoverAfterCamera();
@@ -2100,6 +2239,58 @@ export class GameSession {
     } else if (res.reason) this.deny(res.reason);
   }
 
+  setTurretAmmo(id: number, ammoId: string): void {
+    if (this.sim.status !== 'playing' || this.sim.deploying) return;
+    const res = this.sim.setTurretAmmo(id, ammoId);
+    if (res.ok) {
+      this.audio.play('upgrade');
+      const ammo = AMMUNITION[ammoId];
+      this.pushToast(res.unlockedNow ? `${ammo?.name ?? ammoId} unlocked for this weapon · -£${res.cost ?? 0}` : `Ammunition set: ${ammo?.name ?? ammoId}`, 'good');
+      this.emitNow();
+    } else if (res.reason) this.deny(res.reason);
+  }
+
+  upgradeDefense(id: number, stat: DefenseUpgradeStat): void {
+    if (this.sim.status !== 'playing' || this.sim.deploying) return;
+    const res = this.sim.upgradeDefense(id, stat);
+    if (res.ok) {
+      this.audio.play('upgrade');
+      this.pushToast(`Defence upgraded · -£${res.cost ?? 0}`, 'good');
+      this.emitNow();
+    } else if (res.reason) this.deny(res.reason);
+  }
+
+  upgradeWall(id: number): void {
+    if (this.sim.status !== 'playing' || this.sim.deploying) return;
+    const res = this.sim.upgradeWall(id);
+    if (res.ok) {
+      this.audio.play('upgrade');
+      this.pushToast(`Wall fortified · -£${res.cost ?? 0}`, 'good');
+      this.emitNow();
+    } else if (res.reason) this.deny(res.reason);
+  }
+
+  mountWallWeapon(id: number, weaponId: WeaponId): void {
+    if (this.sim.status !== 'playing' || this.sim.deploying) return;
+    const config: TurretConfig = { frameId: 'sentry', weaponId, modifierId: 'none', policy: 'closest', ammoId: 'standard' };
+    const res = this.sim.mountWallWeapon(id, config);
+    if (res.ok) {
+      this.audio.play('place');
+      this.pushToast(`Mounted ${WEAPONS[weaponId]?.name ?? weaponId} on wall · -£${res.cost ?? 0}`, 'good');
+      this.emitNow();
+    } else if (res.reason) this.deny(res.reason);
+  }
+
+  unmountWallWeapon(id: number): void {
+    if (this.sim.status !== 'playing' || this.sim.deploying) return;
+    const res = this.sim.unmountWallWeapon(id);
+    if (res.ok) {
+      this.audio.play('ui');
+      this.pushToast(`Wall weapon removed · +£${res.refund ?? 0}`, 'info');
+      this.emitNow();
+    } else if (res.reason) this.deny(res.reason);
+  }
+
   repairStructure(id: number): void {
     const res = this.sim.repairStructure(id);
     if (res.ok) {
@@ -2250,6 +2441,52 @@ export class GameSession {
     };
   }
 
+  private buildTurretPanelInfo(t: TurretStructure, mountedOnWall = false): TurretPanelInfo {
+    const stats = this.sim.getTurretStats(t);
+    const weapon = WEAPONS[t.config.weaponId];
+    const modifier = MODIFIERS[t.config.modifierId] ?? MODIFIERS.none;
+    const upgrades = { ...emptyUpgrades(), ...t.upgrades };
+    const upgradeCosts = {} as Record<UpgradeStat, number | null>;
+    for (const stat of UPGRADE_ORDER) {
+      if (!UPGRADE_DEFS[stat].applies(t.config.weaponId)) {
+        upgradeCosts[stat] = null;
+        continue;
+      }
+      const level = safeUpgradeLevel((upgrades as unknown as Record<string, number | undefined>)[stat] ?? 0);
+      upgradeCosts[stat] = turretUpgradeCost(t.config, stat, level);
+    }
+    const ammoInfo = this.sim.getTurretAmmoInfo(t.id) ?? { compatible: ['standard'], unlocked: ['standard'], equipped: t.config.ammoId ?? 'standard' };
+    const repairCost = mountedOnWall ? 0 : this.sim.repairCostFor(t);
+    return {
+      id: t.id,
+      config: { ...t.config },
+      stats,
+      frameName: FRAMES[t.config.frameId]?.name ?? t.config.frameId,
+      weaponName: weapon.name,
+      modifierName: modifier.name,
+      techBand: weapon.techBand,
+      weaponDescription: weapon.description,
+      modifierDescription: modifier.description,
+      upgrades,
+      upgradeCosts,
+      policy: t.config.policy,
+      status: this.sim.turretStatus(t),
+      totalCost: t.totalCost,
+      sellValue: Math.floor(t.totalCost * SELL_REFUND),
+      repairCost,
+      warning: this.sim.getTurretWarning(t),
+      damageDealt: Math.round(t.damageDealt),
+      waveDamage: Math.round(t.waveDamage),
+      lastWaveDamage: Math.round(t.lastWaveDamage),
+      kills: t.kills,
+      shotsFired: t.shotsFired,
+      shotsHit: t.shotsHit,
+      accuracy: accuracyLabel(t.shotsFired, t.shotsHit),
+      ammo: { compatible: ammoInfo.compatible, unlocked: ammoInfo.unlocked, equipped: ammoInfo.equipped },
+      mountedOnWall,
+    };
+  }
+
   private buildSelectionPanels(): {
     enemy: EnemyPanelInfo | null;
     structure: StructurePanelInfo | null;
@@ -2341,40 +2578,49 @@ export class GameSession {
       canRepair: repairCost > 0 && this.sim.credits >= repairCost,
     };
     if (s.kind === 'turret') {
-      const stats = computeTurretStats(s.config, s.upgrades);
-      const weapon = WEAPONS[s.config.weaponId];
-      const modifier = MODIFIERS[s.config.modifierId];
-      const upgradeCosts: Record<UpgradeStat, number | null> = {
-        damage: s.upgrades.damage >= 3 ? null : upgradeCost(s.totalCost, s.upgrades.damage),
-        rate: s.upgrades.rate >= 3 ? null : upgradeCost(s.totalCost, s.upgrades.rate),
-        range: s.upgrades.range >= 3 ? null : upgradeCost(s.totalCost, s.upgrades.range),
+      panel.turret = this.buildTurretPanelInfo(s);
+    } else if (s.kind === 'wall') {
+      const level = safeUpgradeLevel(s.level ?? 0);
+      const quote = wallUpgradeQuote(level, WALL_COST);
+      panel.wall = {
+        level,
+        armor: s.armor ?? 0,
+        hpMult: quote.hpMult,
+        nextHpMult: quote.nextHpMult,
+        nextArmor: quote.nextArmor,
+        upgradeCost: quote.cost,
+        totalCost: s.totalCost ?? WALL_COST,
+        mountableWeapons: WALL_MOUNTABLE_WEAPONS.filter((w) => canMountWeaponOnWall(w)),
+        mount: s.mount ? this.buildTurretPanelInfo(s.mount, true) : undefined,
       };
-      panel.turret = {
-        id: s.id,
-        config: { ...s.config },
-        stats,
-        frameName: FRAMES[s.config.frameId].name,
-        weaponName: weapon.name,
-        modifierName: modifier.name,
-        techBand: weapon.techBand,
-        weaponDescription: weapon.description,
-        modifierDescription: modifier.description,
-        upgrades: { ...s.upgrades },
-        upgradeCosts,
-        policy: s.config.policy,
-        status: this.sim.turretStatus(s),
-        totalCost: s.totalCost,
-        sellValue: Math.floor(s.totalCost * SELL_REFUND),
-        repairCost,
-        warning: this.sim.getTurretWarning(s),
-        damageDealt: Math.round(s.damageDealt),
-        waveDamage: Math.round(s.waveDamage),
-        lastWaveDamage: Math.round(s.lastWaveDamage),
-        kills: s.kills,
-        shotsFired: s.shotsFired,
-        shotsHit: s.shotsHit,
-        accuracy: accuracyLabel(s.shotsFired, s.shotsHit),
-      };
+    } else if (s.kind === 'defense') {
+      const type = s.defenseType as DefenseType;
+      const def = DEFENSE_DEFS[type];
+      if (def) {
+        const st = defenseStats(type, s.upgrades ?? {});
+        const upgradeCosts = {} as Record<DefenseUpgradeStat, number>;
+        for (const stat of ['damage', 'range', 'frequency', 'efficiency'] as DefenseUpgradeStat[]) {
+          upgradeCosts[stat] = defenseUpgradeCost(def, stat, safeUpgradeLevel(s.upgrades?.[stat] ?? 0));
+        }
+        panel.defense = {
+          id: s.id,
+          defenseType: type,
+          name: def.name,
+          category: def.category,
+          description: def.description,
+          tags: def.tags,
+          levels: { ...(s.upgrades ?? {}) },
+          upgradeCosts,
+          radius: st.radius,
+          damage: st.damage,
+          interval: st.interval,
+          captureRadius: st.captureRadius,
+          bladeCount: st.bladeCount,
+          rotationSpeed: st.rotationSpeed,
+          armorPen: st.armorPen,
+          pullStrength: st.pullStrength,
+        };
+      }
     } else if (s.kind === 'airbase') {
       panel.airbase = { aircraftCount: this.sim.aircraftCount(), capacity: AIRCRAFT_CAPACITY, aircraftCost: AIRCRAFT_COST };
     } else if (s.kind === 'roadway') {
@@ -2539,7 +2785,11 @@ export class GameSession {
           ? { kind: 'turret', config: { ...this.buildTool.config } }
           : this.buildTool.kind === 'trap'
             ? { kind: 'trap', trap: this.buildTool.trap }
-            : { kind: this.buildTool.kind }
+            : this.buildTool.kind === 'defense'
+              ? { kind: 'defense', defenseType: this.buildTool.defenseType }
+              : this.buildTool.kind === 'terrain'
+                ? { kind: 'terrain', terrain: this.buildTool.terrain }
+                : { kind: this.buildTool.kind }
         : null,
       towerDraft: { ...this.towerDraft },
       towerDraftStats: draftStats,
@@ -2576,6 +2826,7 @@ export class GameSession {
       sellRefundPct: SELL_REFUND,
       wallCost: WALL_COST,
       combat: this.buildCombatSnapshot(turrets),
+      blackholePreview: this.buildBlackholePreview(),
     };
   }
 }

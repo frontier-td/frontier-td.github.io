@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import type { TrapKind, TurretConfig, WeaponFamily, WeaponId } from '../sim/types';
 import { AIRBASE_COST, MODIFIERS, TRAP_DEFS, TRAP_ORDER, WEAPONS, turretCost, waveBonus } from '../sim/content';
+import { DEFENSE_DEFS, DEFENSE_ORDER, TERRAIN_DEFS, type DefenseType, type EngineeredTerrain } from '../sim/arsenal';
 import type { Snapshot } from '../session';
 import { formatCredits, formatNumber } from '../format';
 import { InfoButton } from './InfoButton';
@@ -208,11 +209,13 @@ interface BuildPanelProps {
   onPickTurret: (config: TurretConfig) => void;
   onPickAirbase: () => void;
   onPickTrap: (trap: TrapKind) => void;
+  onPickDefense: (defenseType: DefenseType) => void;
+  onPickTerrain: (terrain: EngineeredTerrain) => void;
   onOpenWorkshop: () => void;
   onExplore: () => void;
 }
 
-export function BuildPanel({ snap, onClose, onPickTurret, onPickAirbase, onPickTrap, onOpenWorkshop, onExplore }: BuildPanelProps) {
+export function BuildPanel({ snap, onClose, onPickTurret, onPickAirbase, onPickTrap, onPickDefense, onPickTerrain, onOpenWorkshop, onExplore }: BuildPanelProps) {
   const credits = snap.credits;
   const airbaseAffordable = credits >= AIRBASE_COST;
   // Air-capable turrets are only offered when the optional aircraft system is enabled.
@@ -399,6 +402,68 @@ export function BuildPanel({ snap, onClose, onPickTurret, onPickAirbase, onPickT
             </span>
           </div>
         )}
+      </div>
+
+      <div className="panel-section">
+        <SectionLabel>Engineering structures</SectionLabel>
+        <p className="field-help">Non-projectile defences that shape the battlefield. Select one for interactive placement and range preview.</p>
+        <div className="build-list engineering-list">
+          {DEFENSE_ORDER.map((type) => {
+            const def = DEFENSE_DEFS[type];
+            const affordable = credits >= def.cost;
+            return (
+              <button
+                key={type}
+                type="button"
+                className={`build-item engineering-item def-${type} ${affordable ? '' : 'unaffordable'}`}
+                onClick={() => onPickDefense(type)}
+                title={affordable ? `Place ${def.name} (${formatCredits(def.cost)})` : `Need ${formatCredits(def.cost - credits)} more`}
+              >
+                <span className={`build-item-icon eng-${type}`} aria-hidden="true">{type === 'radiation' ? '☢' : type === 'blades' ? '✹' : type === 'push' ? '➤' : type === 'gate' ? 'ϟ' : '◉'}</span>
+                <span className="build-item-text">
+                  <span className="build-item-title">
+                    <b>{def.name}</b>
+                    <em>{formatCredits(def.cost)}</em>
+                  </span>
+                  <span className="build-item-desc">{def.description}</span>
+                  <span className="build-item-tags">
+                    {def.tags.map((t) => <span className="mini-tag" key={t}>{t}</span>)}
+                    {type === 'blackhole' && <span className="mini-tag warn-tag">Interference warning</span>}
+                  </span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="panel-section">
+        <SectionLabel>Terrain engineering</SectionLabel>
+        <p className="field-help">Place connected water or lava channels. Channels are impassable to normal routing and cannot seal the last route to the base. Push enemies into them to destroy them.</p>
+        <div className="build-list terrain-list">
+          {(Object.keys(TERRAIN_DEFS) as EngineeredTerrain[]).map((terrain) => {
+            const def = TERRAIN_DEFS[terrain];
+            const affordable = credits >= def.cost;
+            return (
+              <button
+                key={terrain}
+                type="button"
+                className={`build-item terrain-item terrain-${terrain} ${affordable ? '' : 'unaffordable'}`}
+                onClick={() => onPickTerrain(terrain)}
+                title={affordable ? `Place ${def.name} (${formatCredits(def.cost)} per cell)` : `Need ${formatCredits(def.cost - credits)} more`}
+              >
+                <span className={`build-item-icon terrain-swatch terrain-${terrain}`} aria-hidden="true" />
+                <span className="build-item-text">
+                  <span className="build-item-title">
+                    <b>{def.name}</b>
+                    <em>{formatCredits(def.cost)} / cell</em>
+                  </span>
+                  <span className="build-item-desc">{def.description}</span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       <div className="panel-section">

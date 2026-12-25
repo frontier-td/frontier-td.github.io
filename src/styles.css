@@ -9121,3 +9121,124 @@ html[data-motion='reduce'] .mp-layer * {
     align-items: stretch;
   }
 }
+
+/* ==========================================================================
+   Advanced Arsenal: ammunition UI, engineering structures, terrain & warnings
+   ========================================================================== */
+
+.engineering-list { gap: 8px; }
+.build-item.engineering-item { align-items: flex-start; }
+.build-item-icon.eng-radiation { color: #b9ff5c; border-color: rgba(185, 255, 92, 0.45); font-size: 18px; }
+.build-item-icon.eng-blades { color: #dbe8f2; border-color: rgba(219, 232, 242, 0.45); font-size: 18px; }
+.build-item-icon.eng-push { color: #6fe7ff; border-color: rgba(111, 231, 255, 0.45); font-size: 18px; }
+.build-item-icon.eng-gate { color: #8fdcff; border-color: rgba(143, 220, 255, 0.45); font-size: 18px; }
+.build-item-icon.eng-blackhole { color: #b68cff; border-color: rgba(160, 107, 255, 0.55); font-size: 18px; background: rgba(20, 8, 36, 0.9); }
+.build-item-icon.terrain-swatch { border-radius: 8px; }
+.build-item-icon.terrain-water { background: radial-gradient(circle at 35% 30%, #6fd6ff, #0d5b9a 70%); border-color: rgba(111, 214, 255, 0.6); }
+.build-item-icon.terrain-lava { background: radial-gradient(circle at 35% 30%, #ffd166, #ff5a1f 55%, #7a1d05 100%); border-color: rgba(255, 140, 60, 0.65); box-shadow: 0 0 12px rgba(255, 95, 30, 0.4); }
+.build-item .mini-tag.warn-tag { border-color: rgba(255, 183, 92, 0.5); color: #ffd29b; }
+
+/* Ammunition section */
+.ammo-equipped {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 6px 0 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(160, 170, 150, 0.2);
+  background: rgba(13, 18, 12, 0.9);
+}
+.ammo-swatch { width: 22px; height: 22px; border-radius: 6px; flex: 0 0 auto; }
+.ammo-equipped div { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.ammo-equipped b { font-size: 12.5px; color: #eef5e7; }
+.ammo-equipped em { font-style: normal; font-size: 10.5px; color: #9eac94; line-height: 1.35; }
+
+.ammo-list { display: flex; flex-direction: column; gap: 6px; max-height: 310px; overflow-y: auto; padding-right: 2px; margin-bottom: 8px; }
+.ammo-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(160, 170, 150, 0.16);
+  background: rgba(20, 26, 19, 0.82);
+}
+.ammo-row.equipped { border-color: rgba(164, 189, 112, 0.55); background: rgba(36, 48, 27, 0.78); }
+.ammo-row.cat-fantasy { border-left: 2px solid rgba(176, 107, 255, 0.7); }
+.ammo-row.cat-experimental { border-left: 2px solid rgba(111, 231, 255, 0.65); }
+.ammo-row.cat-conventional { border-left: 2px solid rgba(255, 209, 102, 0.55); }
+.ammo-visual { flex: 0 0 auto; width: 26px; display: grid; place-items: center; }
+.ammo-visual span { display: block; width: 22px; height: 8px; border-radius: 5px; }
+.ammo-copy { flex: 1 1 auto; min-width: 0; }
+.ammo-copy b { display: block; font-size: 12px; color: #eef4e8; }
+.ammo-copy b em { font-style: normal; font-weight: 500; font-size: 9.5px; text-transform: uppercase; letter-spacing: 0.08em; color: #96a68c; margin-left: 4px; }
+.ammo-copy p { margin: 2px 0 0; font-size: 11px; line-height: 1.4; color: #b2bfa8; }
+.ammo-copy small { display: block; margin-top: 2px; font-size: 10px; line-height: 1.38; color: #ffd29b; font-family: var(--font-mono); }
+.ammo-btn { flex: 0 0 auto; white-space: nowrap; }
+
+/* Upgrades */
+.upgrade-name b { display: inline-flex; align-items: baseline; gap: 6px; }
+.upgrade-level { font-style: normal; font-size: 10px; font-family: var(--font-mono); color: #b9d18a; background: rgba(164, 189, 112, 0.12); padding: 1px 5px; border-radius: 4px; }
+.upgrade-desc { display: block; margin-top: 2px; font-size: 10.5px; line-height: 1.4; color: #9eac94; }
+.ammo-section .helper, .upgrade-section .helper { white-space: normal; text-align: right; max-width: 56%; line-height: 1.3; }
+
+/* Wall mount & defense panels */
+.wall-mount-section { margin-top: 10px; padding-top: 10px; border-top: 1px solid rgba(160, 170, 150, 0.14); }
+.wall-mount-options { display: flex; flex-wrap: wrap; gap: 6px; margin: 7px 0; }
+.wall-mount-options .btn { flex: 1 1 140px; text-align: center; }
+.ammo-tags { display: flex; flex-wrap: wrap; gap: 5px; margin: 6px 0 8px; }
+
+/* Black hole placement warning */
+.blackhole-warning {
+  position: relative;
+  z-index: 16;
+  pointer-events: none;
+  align-self: flex-start;
+  margin: 0 auto 8px;
+  width: min(560px, calc(100vw - 24px));
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(180, 120, 255, 0.62);
+  background: rgba(20, 11, 34, 0.96);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.55), 0 0 22px rgba(150, 90, 255, 0.22);
+  color: #eadfff;
+  font-size: 12px;
+  line-height: 1.45;
+  animation: fadeIn 140ms ease-out;
+}
+.blackhole-warning.invalid { border-color: rgba(255, 110, 130, 0.65); }
+.bh-head { display: flex; align-items: center; gap: 7px; margin-bottom: 4px; color: #ffd7f2; }
+.bh-head b { font-size: 12.5px; letter-spacing: 0.02em; }
+.blackhole-warning p { margin: 3px 0; color: #d9ccef; }
+.blackhole-warning p b { color: #fff; }
+.bh-list { list-style: none; margin: 5px 0; padding: 5px 8px; border-radius: 6px; background: rgba(60, 34, 100, 0.6); display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.bh-list li { font-size: 11.5px; color: #ffe0b8; }
+.bh-list li em { font-style: normal; font-family: var(--font-mono); font-size: 10.5px; color: #d3bde9; }
+.bh-clear { color: #b9e08b !important; }
+.bh-hint { font-size: 11px; color: #b7a6d4 !important; }
+
+@media (max-width: 600px) {
+  .ammo-row { align-items: flex-start; flex-wrap: wrap; }
+  .ammo-btn { margin-left: 34px; }
+  .ammo-list { max-height: 260px; }
+  .blackhole-warning { width: calc(100vw - 16px); font-size: 11.5px; }
+}
+
+/* Additional damage number styling for new damage types */
+.damage-number.kind-shock { color: #9fe6ff; }
+.damage-number.kind-radiation { color: #c8ff6a; }
+.damage-number.kind-void { color: #c9a4ff; }
+.damage-number.kind-blade { color: #eef6ff; }
+.damage-number.kind-acid { color: #a8ff5c; }
+
+/* Long upgrade descriptions wrap below their titles inside context panels */
+.upgrade-name:has(.upgrade-desc) {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  flex: 1 1 auto;
+}
+.upgrade-name:has(.upgrade-desc) > b { white-space: normal; }
+.upgrade-btn { white-space: nowrap; }
+.upgrade-row .upgrade-desc { white-space: normal; max-width: 100%; }

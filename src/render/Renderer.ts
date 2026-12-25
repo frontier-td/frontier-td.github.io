@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { Enemy, FocusOrder, FrameId, SimEvent, SimStatus, Structure, TrapKind, WeaponId } from '../sim/types';
 import { ENEMIES, WEAPONS } from '../sim/content';
+import { AMMUNITION, defenseStats } from '../sim/arsenal';
 import { bossComponentWorldPos, type Simulation } from '../sim/simulation';
 import { CHUNK_SIZE, DEPLOY_REVEAL_RADIUS, RESOURCE_INFO, WORLD_PAN_LIMIT } from '../sim/world';
 import { createTextures, type SpriteTextures } from './textures';
@@ -10,7 +11,7 @@ import { renderProfile, type GameSettings, type RenderProfile } from '../setting
 export type EntityTextureKind = 'turretHead' | 'turretBase' | 'enemy' | 'trap';
 
 export interface GhostInfo {
-  tool: 'wall' | 'turret' | 'airbase' | 'base' | 'roadway' | 'trap';
+  tool: 'wall' | 'turret' | 'airbase' | 'base' | 'roadway' | 'trap' | 'defense' | 'terrain';
   x: number;
   y: number;
   w: number;
@@ -23,6 +24,8 @@ export interface GhostInfo {
   frameId?: FrameId;
   weaponId?: WeaponId;
   trap?: TrapKind;
+  defenseType?: string;
+  terrain?: 'water' | 'lava';
 }
 
 export interface RenderSelection {
@@ -53,6 +56,14 @@ interface StructureView {
   frameId?: string;
   weaponId?: string;
   trapType?: string;
+  /** Static defence visual extras. */
+  bladeGroup?: THREE.Group;
+  blades?: THREE.Mesh[];
+  fieldRing?: THREE.Mesh;
+  fieldMat?: THREE.MeshBasicMaterial;
+  coreMesh?: THREE.Mesh;
+  coreMat?: THREE.MeshBasicMaterial;
+  extraMats?: THREE.MeshBasicMaterial[];
 }
 
 const UPGRADE_ROW_COLORS = [0xffb547, 0x5fe3ff, 0x74e39a] as const;
@@ -249,6 +260,10 @@ const GROUND_FRAG = /* glsl */ `
   }
 `;
 
+function cellKeyFor(x: number, y: number): string {
+  return `${x},${y}`;
+}
+
 function hashCell(x: number, y: number): number {
   const s = Math.sin(x * 12.9898 + y * 78.233) * 43758.5453;
   return s - Math.floor(s);
@@ -294,6 +309,15 @@ export class Renderer {
 
   // Scene object caches
   private structureViews = new Map<number, StructureView>();
+  private terrainViews = new Map<string, { type: 'water' | 'lava'; group: THREE.Group; edges: THREE.Mesh[] }>();
+  private terrainMats!: {
+    water: THREE.MeshBasicMaterial;
+    lava: THREE.MeshBasicMaterial;
+    waterBank: THREE.MeshBasicMaterial;
+    lavaBank: THREE.MeshBasicMaterial;
+    waterTex: THREE.CanvasTexture;
+    lavaTex: THREE.CanvasTexture;
+  };
   private enemyViews = new Map<number, EnemyView>();
   private aircraftViews = new Map<number, THREE.Mesh>();
   private projectileViews = new Map<number, { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial }>();
@@ -350,6 +374,7 @@ export class Renderer {
     this.settings = settings;
     this.profile = renderProfile(settings);
     this.tex = createTextures();
+    this.terrainMats = this.createTerrainMaterials();
     // Phones get a lighter renderer profile: MSAA is expensive on mobile GPUs and 1.5× DPR is already crisp.
     const coarse = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
     this.lite = coarse || Math.min(window.innerWidth, window.innerHeight) < 700;
@@ -1037,8 +1062,183 @@ export class Renderer {
       group.position.set(s.x + 0.5, s.y + 0.5, 0.3);
       return { group, kind: s.kind, head, baseMat, headMat, pipGroup, pips, pipBackingMat, frameId: s.config.frameId, weaponId: s.config.weaponId };
     }
+    if (s.kind === 'defense') {
+      const type = s.defenseType;
+      const palette: Record<string, number> = {
+        radiation: 0xb9ff5c, blades: 0xdbe8f2, push: 0x6fe7ff, gate: 0x8fdcff, blackhole: 0xa06bff,
+      };
+      const color = palette[type] ?? 0xa4bd70;
+      const extraMats: THREE.MeshBasicMaterial[] = [];
+      const coreMat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.92, depthTest: false, depthWrite: false });
+      const coreMesh = new THREE.Mesh(new THREE.CircleGeometry(type === 'blackhole' ? 0.36 : 0.42, 24), coreMat);
+      coreMesh.position.z = 0.36;
+      coreMesh.renderOrder = 5;
+      group.add(coreMesh);
+      extraMats.push(coreMat);
+      if (type === 'blackhole') {
+        const coreDarkMat = new THREE.MeshBasicMaterial({ color: 0x08040f, transparent: true, opacity: 0.96, depthTest: false, depthWrite: false });
+        const coreDark = new THREE.Mesh(new THREE.CircleGeometry(0.25, 24), coreDarkMat);
+        coreDark.position.z = 0.37;
+        coreDark.renderOrder = 6;
+        group.add(coreDark);
+        extraMats.push(coreDarkMat);
+      }
+      const fieldMat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.24, blending: THREE.AdditiveBlending, depthTest: false, depthWrite: false, side: THREE.DoubleSide });
+      const fieldRing = new THREE.Mesh(new THREE.RingGeometry(0.94, 1.0, 56), fieldMat);
+      fieldRing.position.z = 0.33;
+      fieldRing.renderOrder = 2;
+      fieldRing.scale.set(1, 1, 1);
+      group.add(fieldRing);
+      extraMats.push(fieldMat);
+      let bladeGroup: THREE.Group | undefined;
+      const blades: THREE.Mesh[] = [];
+      if (type === 'blades') {
+        bladeGroup = new THREE.Group();
+        bladeGroup.position.z = 0.4;
+        const bladeMat = new THREE.MeshBasicMaterial({ color: 0xf2f8ff, transparent: true, opacity: 0.9, depthTest: false, depthWrite: false, side: THREE.DoubleSide });
+        extraMats.push(bladeMat);
+        const bladeGeo = new THREE.PlaneGeometry(1, 0.085);
+        bladeGeo.translate(0.5, 0, 0);
+        for (let i = 0; i < 8; i++) {
+          const blade = new THREE.Mesh(bladeGeo, bladeMat);
+          blade.renderOrder = 6;
+          bladeGroup.add(blade);
+          blades.push(blade);
+        }
+        group.add(bladeGroup);
+      }
+      group.position.set(s.x + 0.5, s.y + 0.5, 0.3);
+      return { group, kind: s.kind, coreMesh, coreMat, fieldRing, fieldMat, bladeGroup, blades, extraMats };
+    }
     // Every Structure kind is handled above; this satisfies the return type.
     return { group, kind: 'wall' };
+  }
+
+  /** Builds seamless, tileable procedural textures and shared materials for engineered water and lava channels. */
+  private createTerrainMaterials(): Renderer['terrainMats'] {
+    const TAU = Math.PI * 2;
+    const makeTex = (kind: 'water' | 'lava'): THREE.CanvasTexture => {
+      const size = 64;
+      const canvas = document.createElement('canvas');
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        const img = ctx.createImageData(size, size);
+        for (let py = 0; py < size; py++) {
+          for (let px = 0; px < size; px++) {
+            const u = px / size;
+            const v = py / size;
+            let r: number; let g: number; let b: number;
+            if (kind === 'water') {
+              // Seamless periodic wave field: adjacent cells line up into a continuous river.
+              const w1 = Math.sin(TAU * (u * 2 + 0.14 * Math.sin(TAU * v) + 0.08 * Math.sin(TAU * (v + u))));
+              const w2 = Math.sin(TAU * (v * 3 - 0.12 * Math.sin(TAU * (u * 2))));
+              const w3 = Math.sin(TAU * (u * 1 + v * 1 + 0.2 * Math.sin(TAU * v)));
+              const ripple = Math.max(0, w1 * 0.5 + w2 * 0.3 + w3 * 0.2);
+              const foam = Math.max(0, w1 * 0.6 + w3 * 0.55 - 0.72);
+              r = 6 + ripple * 26 + foam * 175;
+              g = 58 + ripple * 96 + foam * 165;
+              b = 104 + ripple * 110 + foam * 140;
+            } else {
+              // Seamless glowing magma veins flowing between dark basalt crust plates.
+              const v1 = Math.sin(TAU * (u * 2 + 0.2 * Math.sin(TAU * (v * 2))));
+              const v2 = Math.sin(TAU * (v * 2 - 0.22 * Math.sin(TAU * (u * 2)) + 0.15));
+              const field = v1 * 0.55 + v2 * 0.45;
+              const crack = Math.max(0, 1 - Math.abs(field) * 3.6);
+              const crust = 0.5 + 0.5 * Math.sin(TAU * (u * 3 - v * 2 + 0.14 * Math.sin(TAU * v)));
+              r = 48 + crust * 46 + crack * 190;
+              g = 14 + crust * 30 + crack * 168;
+              b = 5 + crust * 12 + crack * 60;
+            }
+            const i = (py * size + px) * 4;
+            img.data[i] = Math.max(0, Math.min(255, r));
+            img.data[i + 1] = Math.max(0, Math.min(255, g));
+            img.data[i + 2] = Math.max(0, Math.min(255, b));
+            img.data[i + 3] = 255;
+          }
+        }
+        ctx.putImageData(img, 0, 0);
+      }
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.magFilter = THREE.LinearFilter;
+      tex.minFilter = THREE.LinearMipmapLinearFilter;
+      tex.needsUpdate = true;
+      return tex;
+    };
+    const waterTex = makeTex('water');
+    const lavaTex = makeTex('lava');
+    return {
+      waterTex,
+      lavaTex,
+      water: new THREE.MeshBasicMaterial({ map: waterTex, transparent: true, opacity: 0.96, depthTest: false, depthWrite: false }),
+      lava: new THREE.MeshBasicMaterial({ map: lavaTex, transparent: true, opacity: 0.97, depthTest: false, depthWrite: false }),
+      waterBank: new THREE.MeshBasicMaterial({ color: 0x03131f, transparent: true, opacity: 0.92, depthTest: false, depthWrite: false }),
+      lavaBank: new THREE.MeshBasicMaterial({ color: 0x260804, transparent: true, opacity: 0.95, depthTest: false, depthWrite: false }),
+    };
+  }
+
+  /**
+   * Renders engineered water/lava cells as full grid-square tiles with seamless animated flow.
+   * Adjacent cells of the same type hide their shared edge, so connected placements read as a river,
+   * while a dark bank line is drawn only where the channel meets another terrain type or open ground.
+   */
+  private syncTerrain(sim: Simulation, time: number): void {
+    const mats = this.terrainMats;
+    // Flow the seamless textures; all cells share one map per terrain type so motion is continuous across cells.
+    mats.waterTex.offset.set((time * 0.045) % 1, (time * 0.022) % 1);
+    mats.lavaTex.offset.set((-time * 0.026) % 1, (time * 0.018) % 1);
+    const seen = new Set<string>();
+    for (const [key, type] of sim.terrainBlocks) {
+      seen.add(key);
+      const [x, y] = key.split(',').map(Number);
+      let v = this.terrainViews.get(key);
+      if (v && v.type !== type) {
+        this.scene.remove(v.group);
+        this.terrainViews.delete(key);
+        v = undefined;
+      }
+      if (!v) {
+        const group = new THREE.Group();
+        const tile = new THREE.Mesh(this.plane, type === 'lava' ? mats.lava : mats.water);
+        tile.position.z = 0.17;
+        tile.scale.set(1, 1, 1);
+        tile.renderOrder = 2;
+        group.add(tile);
+        const edges: THREE.Mesh[] = [];
+        const bankMat = type === 'lava' ? mats.lavaBank : mats.waterBank;
+        // top / right / bottom / left bank strips sitting just inside the cell boundary
+        for (let i = 0; i < 4; i++) {
+          const edge = new THREE.Mesh(this.plane, bankMat);
+          edge.renderOrder = 3;
+          edge.position.z = 0.18;
+          if (i === 0) { edge.position.y = 0.5 - 0.035; edge.scale.set(1, 0.07, 1); }
+          else if (i === 1) { edge.position.x = 0.5 - 0.035; edge.scale.set(0.07, 1, 1); }
+          else if (i === 2) { edge.position.y = -0.5 + 0.035; edge.scale.set(1, 0.07, 1); }
+          else { edge.position.x = -0.5 + 0.035; edge.scale.set(0.07, 1, 1); }
+          edges.push(edge);
+          group.add(edge);
+        }
+        this.scene.add(group);
+        v = { type, group, edges };
+        this.terrainViews.set(key, v);
+      }
+      v.group.position.set(x + 0.5, y + 0.5, 0);
+      // Draw banks only along edges that border a different terrain type or open ground.
+      const same = (nx: number, ny: number): boolean => sim.terrainBlocks.get(cellKeyFor(nx, ny)) === type;
+      v.edges[0].visible = !same(x, y + 1);
+      v.edges[1].visible = !same(x + 1, y);
+      v.edges[2].visible = !same(x, y - 1);
+      v.edges[3].visible = !same(x - 1, y);
+    }
+    for (const [key, v] of this.terrainViews) {
+      if (seen.has(key)) continue;
+      this.scene.remove(v.group);
+      this.terrainViews.delete(key);
+    }
   }
 
   private syncStructures(sim: Simulation, time: number): void {
@@ -1058,6 +1258,40 @@ export class Renderer {
         // Show structural wear: undamaged walls stay steel-blue, damaged walls shift toward hot orange.
         const ratio = s.maxHp > 0 ? Math.max(0, Math.min(1, s.hp / s.maxHp)) : 0;
         view.baseMat.color.setRGB(1, 0.48 + 0.52 * ratio, 0.42 + 0.58 * ratio);
+        // Fortified walls gain a brighter, thicker-looking rim as they are upgraded.
+        const lvl = s.level ?? 0;
+        view.baseMat.opacity = Math.min(1, 0.82 + lvl * 0.04);
+        if (s.mount) {
+          if (!view.head) {
+            const fallbackHead = this.tex.turretHeads[s.mount.config.weaponId] ?? this.tex.turretHeads.autocannon;
+            view.headMat = new THREE.MeshBasicMaterial({ map: this.textureFor('turretHead', s.mount.config.weaponId, fallbackHead), transparent: true, depthTest: false, depthWrite: false });
+            view.head = new THREE.Mesh(this.plane, view.headMat);
+            view.head.scale.set(0.94, 0.94, 1);
+            view.head.position.z = 0.02;
+            view.head.renderOrder = 5;
+            view.group.add(view.head);
+          }
+          view.head.rotation.z = s.mount.angle;
+        }
+      }
+      if (s.kind === 'defense' && view.fieldRing && view.fieldMat) {
+        const type = s.defenseType;
+        const st = defenseStats(type as 'radiation' | 'blades' | 'push' | 'gate' | 'blackhole', s.upgrades ?? {});
+        const wear = s.maxHp > 0 ? Math.max(0.2, Math.min(1, s.hp / s.maxHp)) : 1;
+        view.fieldRing.scale.set(st.radius, st.radius, 1);
+        view.fieldMat.opacity = (type === 'blackhole' ? 0.3 : 0.16) + 0.08 * Math.sin(time * 3 + s.id) * wear;
+        if (view.bladeGroup && view.blades) {
+          view.bladeGroup.rotation.z = s.spin ?? 0;
+          for (let i = 0; i < view.blades.length; i++) {
+            const blade = view.blades[i];
+            blade.visible = i < st.bladeCount;
+            const angle = (i * Math.PI * 2) / st.bladeCount;
+            blade.rotation.z = angle;
+            blade.scale.set(st.radius, 1, 1);
+          }
+          if (view.fieldRing) view.fieldRing.visible = false;
+        }
+        if (view.coreMat) view.coreMat.opacity = 0.72 + 0.2 * Math.sin(time * 2.4 + s.id);
       }
       if (s.kind === 'turret') {
         if (view.head) view.head.rotation.z = s.angle;
@@ -1106,6 +1340,10 @@ export class Renderer {
         view.headMat?.dispose();
         if (view.pips) for (const pip of view.pips) pip.mat.dispose();
         view.pipBackingMat?.dispose();
+        if (view.extraMats) for (const m of view.extraMats) m.dispose();
+        if (view.coreMesh) view.coreMesh.geometry.dispose();
+        if (view.fieldRing) view.fieldRing.geometry.dispose();
+        if (view.blades && view.blades.length > 0) view.blades[0].geometry.dispose();
         if (view.warning) {
           this.scene.remove(view.warning);
           view.warningMat?.dispose();
@@ -1265,11 +1503,17 @@ export class Renderer {
     for (const p of sim.projectiles) {
       seen.add(p.id);
       let v = this.projectileViews.get(p.id);
+      const ammo = p.ammoId ? AMMUNITION[p.ammoId] : undefined;
       if (!v) {
         const isSaw = p.family === 'saw';
+        const ammoColor = ammo
+          ? ammo.effect === 'tracer' && p.tracerAlt && ammo.altColor
+            ? ammo.altColor
+            : ammo.color
+          : undefined;
         const mat = new THREE.MeshBasicMaterial({
           map: isSaw ? this.tex.sawBlade : this.tex.glow,
-          color: new THREE.Color(isSaw ? 0xffffff : (WEAPONS[p.weaponId]?.color ?? '#ffffff')),
+          color: new THREE.Color(isSaw ? 0xffffff : (ammoColor ?? WEAPONS[p.weaponId]?.color ?? '#ffffff')),
           transparent: true,
           blending: isSaw ? THREE.NormalBlending : THREE.AdditiveBlending,
           depthTest: false,
@@ -1289,10 +1533,15 @@ export class Renderer {
         v.mesh.scale.set(0.78, 0.78, 1);
       } else {
         v.mesh.rotation.z = ang;
-        if (p.family === 'flame') v.mesh.scale.set(0.46, 0.46, 1);
-        else if (p.splash > 0) v.mesh.scale.set(0.42, 0.42, 1);
-        else if (p.family === 'kinetic') v.mesh.scale.set(0.56, 0.14, 1);
-        else v.mesh.scale.set(0.36, 0.16, 1);
+        const sizeMult = ammo?.sizeMult ?? 1;
+        if (p.family === 'flame') v.mesh.scale.set(0.46 * sizeMult, 0.46 * sizeMult, 1);
+        else if (p.splash > 0) v.mesh.scale.set(0.42 * sizeMult, 0.42 * sizeMult, 1);
+        else if (p.family === 'kinetic') v.mesh.scale.set(0.56 * sizeMult, 0.14 * (ammo?.glow ? 1.8 : 1) * sizeMult, 1);
+        else v.mesh.scale.set(0.36 * sizeMult, 0.16 * (ammo?.glow ? 1.8 : 1) * sizeMult, 1);
+        // Glowing ammunition leaves a lightweight pooled particle trail (visual only; no gameplay authority).
+        if (ammo?.glow && this.profile.effectsEnabled && this.profile.particleDensity > 0 && Math.random() < (this.lite ? 0.22 : 0.42)) {
+          this.spawnParticle(p.x, p.y, new THREE.Color(ammo.trailColor), -Math.cos(ang) * 0.5, -Math.sin(ang) * 0.5, 0.2, 0.25 * sizeMult, 0.03, 2.4);
+        }
       }
     }
     for (const [id, v] of this.projectileViews) {
@@ -1315,7 +1564,8 @@ export class Renderer {
     this.ghostPreviewBase.visible = false;
     this.ghostPreviewHead.visible = false;
     if (ghost) {
-      this.ghostMat.color.setHex(ghost.valid ? 0x57ffc4 : 0xff5566);
+      const ghostTint = ghost.tool === 'terrain' ? (ghost.valid ? (ghost.terrain === 'lava' ? 0xff6a2a : 0x3bb6ff) : 0xff5566) : ghost.valid ? 0x57ffc4 : 0xff5566;
+      this.ghostMat.color.setHex(ghostTint);
       this.ghostMat.opacity = 0.28 + 0.1 * Math.sin(time * 7);
       for (let yy = ghost.y; yy < ghost.y + ghost.h; yy++) {
         for (let xx = ghost.x; xx < ghost.x + ghost.w; xx++) {
@@ -1364,6 +1614,17 @@ export class Renderer {
           this.ghostPreviewBase.visible = true;
           this.ghostPreviewBase.position.set(ghost.cx, ghost.cy, 0.8);
           this.ghostPreviewBase.scale.set(0.96, 0.96, 1);
+        } else if (ghost.tool === 'defense') {
+          setTex(this.ghostPreviewBaseMat, this.tex.wall);
+          this.ghostPreviewBase.visible = true;
+          this.ghostPreviewBase.position.set(ghost.cx, ghost.cy, 0.8);
+          this.ghostPreviewHead.visible = false;
+          this.ghostPreviewBase.scale.set(0.9, 0.9, 1);
+          const defColor = ghost.defenseType === 'radiation' ? 0xb9ff5c : ghost.defenseType === 'blades' ? 0xdbe8f2 : ghost.defenseType === 'push' ? 0x6fe7ff : ghost.defenseType === 'gate' ? 0x8fdcff : 0xa06bff;
+          this.ghostPreviewBaseMat.color.setHex(ghost.valid ? defColor : 0xff7b8a);
+        } else if (ghost.tool === 'terrain') {
+          this.ghostPreviewBase.visible = false;
+          this.ghostPreviewHead.visible = false;
         } else if (ghost.tool === 'trap' || ghost.tool === 'roadway') {
           const trap = ghost.trap ?? 'roadway';
           const fallbackTrap =
@@ -1651,7 +1912,7 @@ export class Renderer {
     this.beams.push({ line, mat, ttl, max: ttl, opacity });
   }
 
-  private spawnExplosion(x: number, y: number, radius: number, kind: 'kill' | 'explosion' | 'plasma' | 'laser' | 'kinetic' | 'flame' | 'cryo' | 'saw' | 'wind' | 'wall' | 'spark'): void {
+  private spawnExplosion(x: number, y: number, radius: number, kind: 'kill' | 'explosion' | 'plasma' | 'laser' | 'kinetic' | 'flame' | 'cryo' | 'saw' | 'wind' | 'wall' | 'spark' | 'shock' | 'radiation' | 'void' | 'blade' | 'acid'): void {
     const configs: Record<string, { color: number; count: number; speed: number; size: number; ttl: number; ring: number }> = {
       kill: { color: 0xff8a4d, count: 9, speed: 2.6, size: 0.32, ttl: 0.45, ring: 0.75 },
       explosion: { color: 0xff7a3c, count: 16, speed: 3.4, size: 0.44, ttl: 0.6, ring: 0.95 },
@@ -1664,6 +1925,11 @@ export class Renderer {
       kinetic: { color: 0xffd166, count: 4, speed: 2.6, size: 0.2, ttl: 0.25, ring: 0 },
       wall: { color: 0xffb648, count: 10, speed: 2.4, size: 0.3, ttl: 0.45, ring: 0.6 },
       spark: { color: 0xffb648, count: 3, speed: 2.0, size: 0.18, ttl: 0.22, ring: 0 },
+      shock: { color: 0x8fdcff, count: 6, speed: 2.8, size: 0.22, ttl: 0.26, ring: 0.45 },
+      radiation: { color: 0xc8ff6a, count: 7, speed: 2.0, size: 0.26, ttl: 0.4, ring: 0.55 },
+      void: { color: 0xb388ff, count: 8, speed: 1.6, size: 0.3, ttl: 0.45, ring: 0.7 },
+      blade: { color: 0xe8f4ff, count: 6, speed: 2.4, size: 0.22, ttl: 0.24, ring: 0.3 },
+      acid: { color: 0xa8ff5c, count: 5, speed: 1.8, size: 0.24, ttl: 0.34, ring: 0.35 },
     };
     const cfg = configs[kind] ?? configs.kill;
     const scale = Math.max(0.6, Math.min(2.2, radius));
@@ -1776,6 +2042,38 @@ export class Renderer {
         }
         break;
       }
+      case 'arc':
+        this.addBeam(ev.fromX, ev.fromY, ev.toX, ev.toY, ev.color, 0.14, 0.95);
+        this.spawnParticle(ev.toX, ev.toY, new THREE.Color(ev.color), 0, 0, 0.16, 0.26, 0.06, 2);
+        break;
+      case 'pulse': {
+        const colorMap: Record<string, number> = {
+          radiation: 0xc8ff6a, push: 0x7fe7ff, blackhole: 0x9b6bff, void: 0xb388ff, frost: 0xa9ecff,
+          fracture: 0xd07bff, singularity: 0xc39bff, blades: 0xe8f4ff, gate: 0x8fdcff, annihilation: 0xffe08a,
+        };
+        const color = colorMap[ev.kind] ?? 0xffffff;
+        this.spawnRing(ev.x, ev.y, color, Math.min(0.4, ev.radius * 0.25), ev.radius, ev.kind === 'annihilation' ? 0.5 : 0.42, 0.72);
+        if (ev.kind === 'annihilation') {
+          this.spawnExplosion(ev.x, ev.y, Math.max(1.4, ev.radius), 'explosion');
+          this.shake = Math.max(this.shake, 0.3);
+        } else if (ev.kind === 'blackhole' || ev.kind === 'singularity' || ev.kind === 'void') {
+          if (this.profile.effectsEnabled && this.profile.particleDensity > 0) {
+            for (let i = 0; i < 4; i++) {
+              const a = Math.random() * Math.PI * 2;
+              this.spawnParticle(ev.x + Math.cos(a) * ev.radius * 0.6, ev.y + Math.sin(a) * ev.radius * 0.6, new THREE.Color(color), -Math.cos(a) * 1.6, -Math.sin(a) * 1.6, 0.35, 0.24, 0.05, 1.8);
+            }
+          }
+        }
+        break;
+      }
+      case 'terrain':
+        if (ev.terrain !== 'clear') {
+          this.spawnRing(ev.x + 0.5, ev.y + 0.5, ev.terrain === 'lava' ? 0xff5a1f : 0x1b8fd6, 0.2, 0.7, 0.3, 0.8);
+        }
+        break;
+      case 'status':
+        this.spawnExplosion(ev.x, ev.y, ev.radius ?? 0.4, ev.status === 'frozen' ? 'cryo' : ev.status === 'emp' ? 'shock' : ev.status === 'corroded' ? 'acid' : 'void');
+        break;
       case 'obstacleHit':
         this.spawnExplosion(ev.x, ev.y, 0.45, 'wall');
         this.shake = Math.max(this.shake, 0.06);
@@ -1911,6 +2209,7 @@ export class Renderer {
     const worldTime = env >= 1 ? time : env > 0 ? time * 0.35 : 0;
     this.syncChunks(sim, worldTime, lineWidth);
     this.syncStructures(sim, time);
+    this.syncTerrain(sim, time);
     // Low enemy detail updates visual transforms every other frame; the simulation stays at full rate.
     const enemyMod = this.profile.enemySyncModulo;
     this.enemySyncCounter = (this.enemySyncCounter + 1) % Math.max(1, enemyMod);
@@ -1958,6 +2257,16 @@ export class Renderer {
       }
     }
     this.structureViews.clear();
+    for (const v of this.terrainViews.values()) this.scene.remove(v.group);
+    this.terrainViews.clear();
+    if (this.terrainMats) {
+      this.terrainMats.waterTex.dispose();
+      this.terrainMats.lavaTex.dispose();
+      this.terrainMats.water.dispose();
+      this.terrainMats.lava.dispose();
+      this.terrainMats.waterBank.dispose();
+      this.terrainMats.lavaBank.dispose();
+    }
     for (const m of this.aircraftViews.values()) {
       this.scene.remove(m);
       (m.material as THREE.MeshBasicMaterial).dispose();

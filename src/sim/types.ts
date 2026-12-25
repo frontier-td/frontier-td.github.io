@@ -89,19 +89,29 @@ export type FrameId = string;
 export type WeaponId = string;
 export type ModifierId = string;
 export type WeaponFamily = 'kinetic' | 'laser' | 'plasma' | 'flame' | 'cryo' | 'saw' | 'wind' | (string & {});
-export type UpgradeStat = 'damage' | 'rate' | 'range';
+export type UpgradeStat = 'damage' | 'rate' | 'range' | 'velocity' | 'accuracy' | 'reload' | 'magazine' | 'crit' | 'ammoPotency';
+export type AmmoId = string;
 
 export interface TurretConfig {
   frameId: FrameId;
   weaponId: WeaponId;
   modifierId: ModifierId;
   policy: Policy;
+  /** Equipped ammunition type; defaults to standard when omitted (legacy saves). */
+  ammoId?: AmmoId;
 }
 
 export interface TurretUpgrades {
   damage: number;
   rate: number;
   range: number;
+  /** Additional unlimited upgrade tracks (optional for legacy saves/tests). */
+  velocity?: number;
+  accuracy?: number;
+  reload?: number;
+  magazine?: number;
+  crit?: number;
+  ammoPotency?: number;
 }
 
 export interface FrameDef {
@@ -180,6 +190,13 @@ export interface TurretStats {
   turnRate: number;
   /** Nominal single-target damage per second, before armour and crits. */
   dps: number;
+  /** Effective accuracy: bonus critical chance from the Accuracy upgrade. */
+  accuracyCritBonus?: number;
+  /** Magazine size (0 = not applicable) and reload duration in seconds. */
+  magazineSize?: number;
+  reloadTime?: number;
+  /** Effective turret turn rate after accuracy upgrades. */
+  turnRateAccuracy?: number;
 }
 
 export interface TurretMetrics {
@@ -207,7 +224,7 @@ export interface TowerWarning {
 // Structures
 // ---------------------------------------------------------------------------
 
-export type StructureKind = 'base' | 'wall' | 'turret' | 'airbase' | 'roadway';
+export type StructureKind = 'base' | 'wall' | 'turret' | 'airbase' | 'roadway' | 'defense';
 
 /** Drivable trap variants laid with Build → Traps (core ids and registered mod traps). */
 export type TrapKind = string;
@@ -228,6 +245,13 @@ export interface BaseStructure extends StructureCommon {
 
 export interface WallStructure extends StructureCommon {
   kind: 'wall';
+  totalCost?: number;
+  /** Progressive fortification level (unlimited). */
+  level?: number;
+  /** Damage-resistance fraction granted by fortification levels. */
+  armor?: number;
+  /** Optional wall-mounted weapon using the normal turret simulation. */
+  mount?: TurretStructure;
 }
 
 export interface TurretStructure extends StructureCommon {
@@ -235,6 +259,11 @@ export interface TurretStructure extends StructureCommon {
   config: TurretConfig;
   upgrades: TurretUpgrades;
   totalCost: number;
+  /** One-time unlocked ammunition types for this weapon (standard always included). */
+  ammoUnlocked?: AmmoId[];
+  /** Runtime magazine state. */
+  magazineLeft?: number;
+  reloadTimer?: number;
   cooldown: number;
   angle: number;
   targetId: number | null;
@@ -272,7 +301,20 @@ export interface RoadwayStructure extends StructureCommon {
   level: number;
 }
 
-export type Structure = BaseStructure | WallStructure | TurretStructure | AirbaseStructure | RoadwayStructure;
+export interface DefenseStructure extends StructureCommon {
+  kind: 'defense';
+  defenseType: string;
+  totalCost: number;
+  upgrades: Record<string, number>;
+  cooldown: number;
+  angle: number;
+  /** Rotation for blades, accumulator for pulses and contact timers. */
+  spin?: number;
+  hitTimers?: Record<number, number>;
+  lastTargetId?: number | null;
+}
+
+export type Structure = BaseStructure | WallStructure | TurretStructure | AirbaseStructure | RoadwayStructure | DefenseStructure;
 
 // ---------------------------------------------------------------------------
 // Enemies
@@ -383,6 +425,15 @@ export interface Enemy {
   reachedBase: boolean;
   alive: boolean;
   boss?: BossState;
+  /** Ammunition status effects (all optional so legacy saves load unchanged). */
+  corrodeUntil?: number;
+  corrodeDps?: number;
+  corrodeStacks?: number;
+  corrodeTick?: number;
+  empUntil?: number;
+  frozenUntil?: number;
+  /** Pending capture by a singularity / black hole (prevents duplicate kill credit). */
+  capturedAt?: number;
 }
 
 export interface PlayerAircraft {
@@ -421,6 +472,12 @@ export interface Projectile {
   life: number;
   /** Enemies already cut by a spinning saw blade (so each blade hits each target once). */
   hitIds?: number[];
+  /** Ammunition type in flight. */
+  ammoId?: AmmoId;
+  /** Alternating colour flag for tracer rounds. */
+  tracerAlt?: boolean;
+  /** Ammunition potency at the moment of firing. */
+  ammoPotency?: number;
 }
 
 export interface FocusOrder {
@@ -437,7 +494,7 @@ export interface Eligibility {
   distance: number;
 }
 
-export type DamageKind = 'kinetic' | 'laser' | 'plasma' | 'flame' | 'cryo' | 'saw' | 'wind';
+export type DamageKind = 'kinetic' | 'laser' | 'plasma' | 'flame' | 'cryo' | 'saw' | 'wind' | 'shock' | 'radiation' | 'void' | 'blade' | 'acid';
 export type ImpactKind = DamageKind | 'explosion';
 
 export type SimEvent =
@@ -455,6 +512,10 @@ export type SimEvent =
   | { type: 'trapTrigger'; x: number; y: number; trapType: TrapKind; enemyType: EnemyType | null }
   | { type: 'obstacleHit'; x: number; y: number; by: 'siege' | 'colossus' }
   | { type: 'obstacleDestroyed'; id: string; x: number; y: number; name: string }
+  | { type: 'pulse'; x: number; y: number; radius: number; kind: 'radiation' | 'push' | 'blackhole' | 'void' | 'frost' | 'fracture' | 'singularity' | 'blades' | 'gate' | 'annihilation'; color?: string }
+  | { type: 'arc'; fromX: number; fromY: number; toX: number; toY: number; color: string }
+  | { type: 'terrain'; x: number; y: number; terrain: 'water' | 'lava' | 'clear' }
+  | { type: 'status'; x: number; y: number; status: 'emp' | 'frozen' | 'corroded' | 'pull'; radius?: number }
   | { type: 'componentDestroyed'; enemyId: number; componentId: string; name: string; x: number; y: number }
   | { type: 'componentHit'; enemyId: number; componentId: string }
   | { type: 'place'; kind: StructureKind; x: number; y: number; entityId?: string }
@@ -554,6 +615,8 @@ export interface SerializedSim {
   lastWaveCombat: WaveCombatStats;
   stats: SimStats;
   waveHistory: WaveRecord[];
+  /** Engineered terrain blocks (optional for legacy saves). */
+  terrain?: Array<{ x: number; y: number; type: 'water' | 'lava' }>;
 }
 
 export interface SaveGame {

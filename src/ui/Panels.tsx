@@ -1,5 +1,6 @@
 import type { UpgradeStat } from '../sim/types';
-import { POLICY_OPTIONS, TRAP_DEFS, upgradeDisplayEffect, upgradeDisplayName } from '../sim/content';
+import { POLICY_OPTIONS, TRAP_DEFS, WEAPONS, turretCost } from '../sim/content';
+import { AMMUNITION, DEFENSE_DEFS, UPGRADE_DEFS, UPGRADE_ORDER, WALL_MOUNTABLE_WEAPONS, safeUpgradeLevel } from '../sim/arsenal';
 import type { FocusReport } from '../sim/simulation';
 import type { DepositPanelInfo, EnemyPanelInfo, ObstaclePanelInfo, Snapshot, StructurePanelInfo, TurretPanelInfo } from '../session';
 import { formatCredits, formatNumber, formatPercent } from '../format';
@@ -219,6 +220,11 @@ interface StructurePanelProps {
   onClose: () => void;
   onSetPolicy: (id: number, policy: TurretPanelInfo['policy']) => void;
   onUpgrade: (id: number, stat: UpgradeStat) => void;
+  onSetAmmo: (id: number, ammoId: string) => void;
+  onUpgradeDefense: (id: number, stat: 'damage' | 'range' | 'frequency' | 'efficiency') => void;
+  onUpgradeWall: (id: number) => void;
+  onMountWall: (id: number, weaponId: string) => void;
+  onUnmountWall: (id: number) => void;
   onUpgradeTrap: (id: number) => void;
   onSell: (id: number) => void;
   onRepair: (id: number) => void;
@@ -227,7 +233,26 @@ interface StructurePanelProps {
   onOpenMenu: () => void;
 }
 
-const UPGRADE_KEYS: UpgradeStat[] = ['damage', 'rate', 'range'];
+function ammoEffectsSummary(id: string): string {
+  const a = AMMUNITION[id];
+  if (!a) return '';
+  const parts: string[] = [];
+  if (a.damageMult !== 1) parts.push(`${Math.round(a.damageMult * 100)}% damage`);
+  if (a.armorPenBonus) parts.push(`${a.armorPenBonus > 0 ? '+' : ''}${Math.round(a.armorPenBonus * 100)}% armour pen`);
+  if (a.splashMult !== 1 || a.splashAdd > 0) parts.push(`blast ×${(a.splashMult + a.splashAdd).toFixed(2)}`);
+  if (a.burnDps) parts.push(`burn ${a.burnDps}/s · ${a.burnDuration}s`);
+  if (a.slowFactor !== undefined) parts.push(`slow to ${Math.round(a.slowFactor * 100)}%`);
+  if (a.corrodeDps) parts.push(`corrosion ${a.corrodeDps}/s ×${a.corrodeMaxStacks ?? 3}`);
+  if (a.empDuration) parts.push(`EMP ${a.empDuration}s`);
+  if (a.chainCount) parts.push(`chain ×${a.chainCount} · ${a.chainRange} cells`);
+  if (a.fragmentCount) parts.push(`${a.fragmentCount} fragments`);
+  if (a.penetrateChance) parts.push(`pierce ${a.penetrateCount} targets at ${Math.round(a.penetrateChance * 100)}%`);
+  if (a.pullStrength) parts.push(`gravity pull ${a.pullStrength} · r${a.pullRadius}`);
+  if (a.captureRadius) parts.push(`capture r${a.captureRadius}`);
+  if (a.critChanceBonus) parts.push(`+${Math.round(a.critChanceBonus * 100)}% crit`);
+  if (a.freezeChance) parts.push(`freeze ${Math.round(a.freezeChance * 100)}%`);
+  return parts.join(' · ');
+}
 
 function TurretDetails({
   t,
@@ -235,22 +260,28 @@ function TurretDetails({
   waveActive,
   onSetPolicy,
   onUpgrade,
+  onSetAmmo,
   onSell,
   onRepair,
   onOpenWorkshop,
+  mounted = false,
 }: {
   t: TurretPanelInfo;
   credits: number;
   waveActive: boolean;
   onSetPolicy: StructurePanelProps['onSetPolicy'];
   onUpgrade: StructurePanelProps['onUpgrade'];
+  onSetAmmo: StructurePanelProps['onSetAmmo'];
   onSell: StructurePanelProps['onSell'];
   onRepair: StructurePanelProps['onRepair'];
   onOpenWorkshop: () => void;
+  mounted?: boolean;
 }) {
   const st = t.stats;
   const selectedPolicy = POLICY_OPTIONS.find((p) => p.id === t.policy) ?? POLICY_OPTIONS[0];
   const statusTone = t.status.code === 'engaging' ? 'good' : t.status.code === 'preparing' ? 'cyan' : t.status.code === 'waiting' ? 'amber' : 'muted';
+  const equippedAmmo = AMMUNITION[t.ammo.equipped] ?? AMMUNITION.standard;
+  const applicableUpgrades = UPGRADE_ORDER.filter((key) => UPGRADE_DEFS[key].applies(t.config.weaponId));
   return (
     <>
       <div className={`status-line tone-${statusTone}`}>
@@ -270,11 +301,26 @@ function TurretDetails({
         </div>
       )}
 
+      {/* ---- Weapon overview: actual projected performance ---- */}
       <div className="stat-row four">
-        <div><span>Damage</span><b>{st.damage.toFixed(1)} <em>/ shot</em></b></div>
-        <div><span>Range</span><b>{st.range.toFixed(1)} <em>cells</em></b></div>
-        <div><span>Fire rate</span><b>{st.fireRate.toFixed(2)} <em>/s</em></b></div>
+        <div><span>Damage / shot</span><b>{st.damage.toFixed(1)}</b></div>
         <div><span>DPS</span><b className="accent">{st.dps.toFixed(1)}</b></div>
+        <div><span>Fire rate</span><b>{st.fireRate.toFixed(2)} <em>/s</em></b></div>
+        <div><span>Range</span><b>{st.range.toFixed(1)} <em>cells</em></b></div>
+        <div><span>Projectile speed</span><b>{st.projectileSpeed.toFixed(1)}</b></div>
+        <div><span>Critical</span><b>{formatPercent(st.critChance)} <em>×{st.critMult.toFixed(1)}</em></b></div>
+        <div><span>Armour pen</span><b>{formatPercent(st.armorPen)}</b></div>
+        <div><span>Accuracy</span><b>{formatPercent((st.accuracyCritBonus ?? 0) + st.critChance)} <em>effective</em></b></div>
+        <div><span>{st.magazineSize ? 'Magazine' : 'Reload'}</span><b>{st.magazineSize ? `${st.magazineSize} rds` : 'Continuous'}{st.reloadTime ? ` · ${st.reloadTime.toFixed(2)}s` : ''}</b></div>
+        <div><span>Total investment</span><b>{formatCredits(t.totalCost)}</b></div>
+      </div>
+
+      <div className="ammo-equipped">
+        <span className="ammo-swatch" style={{ background: equippedAmmo.color, boxShadow: `0 0 8px ${equippedAmmo.trailColor}` }} aria-hidden="true" />
+        <div>
+          <b>Equipped: {equippedAmmo.name}</b>
+          <em>{equippedAmmo.category} · one-time unlock, no cost per shot</em>
+        </div>
       </div>
 
       <div className="combat-strip" aria-label="Turret combat statistics">
@@ -294,74 +340,178 @@ function TurretDetails({
         <p className="field-help">{selectedPolicy.description}</p>
       </div>
 
-      <section className="upgrade-section" aria-label="Upgrades">
+      {/* ---- Ammunition configuration ---- */}
+      <section className="upgrade-section ammo-section" aria-label="Ammunition">
         <div className="section-line">
-          <h3>Upgrades <InfoButton topic="upgrades" label="About upgrades" /></h3>
-          <span className="helper">Level 3 max</span>
+          <h3>Ammunition</h3>
+          <span className="helper">{t.ammo.unlocked.length} / {t.ammo.compatible.length} unlocked</span>
         </div>
-        <div className="upgrade-list">
-          {UPGRADE_KEYS.map((key) => {
-            const level = t.upgrades[key];
-            const cost = t.upgradeCosts[key];
-            const maxed = cost === null;
-            const cannotAfford = !maxed && credits < cost;
-            const upgradeTitle = upgradeDisplayName(t.config.weaponId, key, level);
-            const upgradeEffect = upgradeDisplayEffect(t.config.weaponId, key, level);
+        <div className="ammo-list">
+          {t.ammo.compatible.map((id) => {
+            const a = AMMUNITION[id];
+            if (!a) return null;
+            const unlocked = t.ammo.unlocked.includes(id);
+            const equipped = t.ammo.equipped === id;
+            const cost = a.unlockCost;
+            const cannotAfford = !unlocked && credits < cost;
+            const effects = ammoEffectsSummary(id);
             return (
-              <div className="upgrade-row" key={key}>
-                <div className="upgrade-name">
-                  <b>{upgradeTitle}</b>
-                  <span className="pips" aria-label={`Level ${level} of 3`}>
-                    {[0, 1, 2].map((i) => (
-                      <i key={i} className={i < level ? 'on' : ''} />
-                    ))}
-                  </span>
+              <div className={`ammo-row cat-${a.category} ${equipped ? 'equipped' : ''}`} key={id}>
+                <div className="ammo-visual" aria-hidden="true">
+                  <span style={{ background: `linear-gradient(90deg, ${a.color}, ${a.altColor ?? a.trailColor})`, boxShadow: a.glow ? `0 0 10px ${a.trailColor}` : 'none' }} />
+                </div>
+                <div className="ammo-copy">
+                  <b>{a.name} <em>{a.category}</em></b>
+                  <p>{a.description}</p>
+                  {effects && <small>{effects}</small>}
                 </div>
                 <button
                   type="button"
-                  className="btn secondary small upgrade-btn"
-                  disabled={maxed || cannotAfford}
-                  title={maxed ? `${upgradeTitle} — maximum level reached` : cannotAfford ? `Need ${formatCredits(cost - credits)} more` : `${upgradeEffect}. Click to upgrade.`}
-                  onClick={() => onUpgrade(t.id, key)}
+                  className={`btn ${equipped ? 'ghost' : 'secondary'} small ammo-btn`}
+                  disabled={equipped || cannotAfford}
+                  title={equipped ? 'Equipped' : cannotAfford ? `Need ${formatCredits(cost - credits)} more to unlock` : unlocked ? 'Equip this ammunition' : `One-time unlock: ${formatCredits(cost)}`}
+                  onClick={() => onSetAmmo(t.id, id)}
                 >
-                  {maxed ? 'Max' : `Upgrade · ${formatCredits(cost)}`}
+                  {equipped ? 'Equipped' : unlocked ? 'Equip' : cost > 0 ? `Unlock · ${formatCredits(cost)}` : 'Equip'}
                 </button>
               </div>
             );
           })}
         </div>
-        <p className="field-help upgrade-marker-help">On the battlefield, pips under each upgraded tower show its levels: Damage (amber), Fire Rate (cyan) and Range (green).</p>
+        <p className="field-help">Unlocking an ammunition type is a one-time cost for this weapon. There is no per-shot charge — switching between unlocked types is free.</p>
+      </section>
+
+      {/* ---- Unlimited progressive upgrades ---- */}
+      <section className="upgrade-section" aria-label="Upgrades">
+        <div className="section-line">
+          <h3>Upgrades</h3>
+          <span className="helper">Unlimited levels · rising costs</span>
+        </div>
+        <div className="upgrade-list">
+          {applicableUpgrades.map((key) => {
+            const level = safeUpgradeLevel((t.upgrades as unknown as Record<string, number | undefined>)[key] ?? 0);
+            const cost = t.upgradeCosts[key];
+            const cannotAfford = cost !== null && credits < cost;
+            const def = UPGRADE_DEFS[key];
+            return (
+              <div className="upgrade-row" key={key}>
+                <div className="upgrade-name">
+                  <b>{def.name} <em className="upgrade-level">Lv {level}</em></b>
+                  <span className="upgrade-desc">{def.effectLabel(level)} · Now: {def.id === 'damage' ? `${st.damage.toFixed(1)} dmg` : def.id === 'rate' ? `${st.fireRate.toFixed(2)}/s` : def.id === 'range' ? `${st.range.toFixed(1)} cells` : def.id === 'velocity' ? `${st.projectileSpeed.toFixed(1)} speed` : def.id === 'crit' || def.id === 'accuracy' ? `${formatPercent(st.critChance)} crit` : def.id === 'reload' ? `${st.reloadTime?.toFixed(2) ?? '—'}s reload` : def.id === 'magazine' ? `${st.magazineSize ?? 0} rds` : 'boosts special ammo effects'}</span>
+                </div>
+                <button
+                  type="button"
+                  className="btn secondary small upgrade-btn"
+                  disabled={cost === null || cannotAfford}
+                  title={cost === null ? `${def.name} does not apply to this weapon` : cannotAfford ? `Need ${formatCredits(cost - credits)} more` : `${def.description} Next: ${def.effectLabel(level + 1)}`}
+                  onClick={() => onUpgrade(t.id, key)}
+                >
+                  {cost === null ? 'N/A' : `Upgrade · ${formatCredits(cost)}`}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+        <p className="field-help">Cost of each next upgrade = base cost × growth rate ^ current level. There is no maximum level.</p>
       </section>
 
       <div className="panel-actions">
-        {t.repairCost > 0 && (
+        {!mounted && t.repairCost > 0 && (
           <button type="button" className="btn secondary small" onClick={() => onRepair(t.id)} disabled={credits < t.repairCost}>
             Repair · {formatCredits(t.repairCost)}
           </button>
         )}
-        <button type="button" className="btn danger small" onClick={() => onSell(t.id)}>
-          Sell turret · +{formatCredits(t.sellValue)}
-        </button>
+        {!mounted && (
+          <button type="button" className="btn danger small" onClick={() => onSell(t.id)}>
+            Sell turret · +{formatCredits(t.sellValue)}
+          </button>
+        )}
       </div>
 
       <details className="more-details">
-        <summary>Turret details</summary>
+        <summary>Weapon details</summary>
         <p><b>{t.weaponName}</b> — {t.weaponDescription}</p>
         <p><b>{t.modifierName}</b> — {t.modifierDescription}</p>
         <dl>
           <div><dt>Chassis</dt><dd>{t.frameName}</dd></div>
           <div><dt>Technology</dt><dd>{t.techBand}</dd></div>
-          <div><dt>Armour penetration</dt><dd>{formatPercent(st.armorPen)}</dd></div>
-          <div><dt>Critical hit</dt><dd>{formatPercent(st.critChance)} chance, ×{st.critMult.toFixed(1)} damage</dd></div>
           {st.splash > 0 && <div><dt>Blast radius</dt><dd>{st.splash.toFixed(1)} cells</dd></div>}
           <div><dt>Anti-air</dt><dd>{st.canHitAir ? 'Can engage aircraft' : 'Ground targets only'}</dd></div>
           <div><dt>Shots fired / hit</dt><dd>{t.shotsFired} / {t.shotsHit}</dd></div>
         </dl>
-        <button type="button" className="btn ghost small full" onClick={onOpenWorkshop}>
-          Open Turret Workshop
-        </button>
-        <p className="field-help">Design a different turret loadout. Existing turrets keep their current configuration.</p>
+        {!mounted && (
+          <>
+            <button type="button" className="btn ghost small full" onClick={onOpenWorkshop}>
+              Open Turret Workshop
+            </button>
+            <p className="field-help">Design a different turret loadout. Existing turrets keep their current configuration.</p>
+          </>
+        )}
       </details>
+    </>
+  );
+}
+
+function DefenseDetails({
+  info,
+  credits,
+  onUpgradeDefense,
+}: {
+  info: StructurePanelInfo;
+  credits: number;
+  onUpgradeDefense: StructurePanelProps['onUpgradeDefense'];
+}) {
+  const d = info.defense;
+  if (!d) return null;
+  const def = DEFENSE_DEFS[d.defenseType];
+  const statKeys: Array<{ key: keyof typeof def.upgrades; level: number; cost: number }> = (['damage', 'range', 'frequency', 'efficiency'] as const).map((key) => ({
+    key, level: d.levels[key] ?? 0, cost: d.upgradeCosts[key],
+  }));
+  return (
+    <>
+      <p className="field-help">{d.description}</p>
+      <div className="stat-row four">
+        <div><span>Radius</span><b>{d.radius.toFixed(2)} <em>cells</em></b></div>
+        <div><span>{d.defenseType === 'blackhole' ? 'Pull strength' : 'Effect strength'}</span><b>{d.pullStrength.toFixed(2)}</b></div>
+        <div><span>Pulse / collision</span><b>{d.interval.toFixed(2)}s</b></div>
+        <div><span>{d.defenseType === 'blackhole' ? 'Capture radius' : 'Armour pen'}</span><b>{d.defenseType === 'blackhole' ? `${d.captureRadius.toFixed(2)} cells` : formatPercent(d.armorPen)}</b></div>
+      </div>
+      <div className="combat-strip">
+        <div><span>Damage / pulse</span><b>{d.damage.toFixed(1)}</b></div>
+        <div><span>Radius</span><b>{d.radius.toFixed(1)}</b></div>
+        {d.defenseType === 'blades' && <div><span>Blades</span><b>{d.bladeCount}</b></div>}
+        {d.defenseType === 'blades' && <div><span>Rotation</span><b>{d.rotationSpeed.toFixed(1)} rad/s</b></div>}
+        {d.defenseType === 'blackhole' && <div><span>Interference</span><b>−15% nearby</b></div>}
+      </div>
+      {d.tags.length > 0 && <div className="ammo-tags">{d.tags.map((t) => <span className="mini-tag" key={t}>{t}</span>)}</div>}
+      <section className="upgrade-section" aria-label="Structure upgrades">
+        <div className="section-line">
+          <h3>Upgrades</h3>
+          <span className="helper">Unlimited levels · rising costs</span>
+        </div>
+        <div className="upgrade-list">
+          {statKeys.map(({ key, level, cost }) => {
+            const up = def.upgrades[key];
+            return (
+              <div className="upgrade-row" key={key}>
+                <div className="upgrade-name">
+                  <b>{up.name} <em className="upgrade-level">Lv {level}</em></b>
+                  <span className="upgrade-desc">{up.description}</span>
+                </div>
+                <button
+                  type="button"
+                  className="btn secondary small upgrade-btn"
+                  disabled={credits < cost}
+                  title={credits < cost ? `Need ${formatCredits(cost - credits)} more` : `${up.description}. Click to upgrade.`}
+                  onClick={() => onUpgradeDefense(info.id, key)}
+                >
+                  Upgrade · {formatCredits(cost)}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      </section>
     </>
   );
 }
@@ -373,6 +523,11 @@ export function StructurePanel({
   onClose,
   onSetPolicy,
   onUpgrade,
+  onSetAmmo,
+  onUpgradeDefense,
+  onUpgradeWall,
+  onMountWall,
+  onUnmountWall,
   onUpgradeTrap,
   onSell,
   onRepair,
@@ -406,6 +561,9 @@ export function StructurePanel({
     kicker = `${info.turret.frameName} · ${info.turret.techBand}`;
     title = info.turret.weaponName;
     infoTopic = 'tower-performance';
+  } else if (info.kind === 'defense' && info.defense) {
+    kicker = `${info.defense.category} · ${info.defense.tags.join(' · ')}`;
+    title = info.defense.name;
   }
 
   return (
@@ -499,6 +657,7 @@ export function StructurePanel({
           waveActive={waveActive}
           onSetPolicy={onSetPolicy}
           onUpgrade={onUpgrade}
+          onSetAmmo={onSetAmmo}
           onSell={onSell}
           onRepair={onRepair}
           onOpenWorkshop={onOpenWorkshop}
@@ -521,12 +680,89 @@ export function StructurePanel({
         </>
       )}
 
-      {info.kind === 'wall' && (
+      {info.kind === 'wall' && info.wall && (
         <>
           <p className="field-help">
-            A reinforced barricade that shapes how ground enemies move. Conventional forces cannot damage walls — only Null Saboteurs and, when aircraft are enabled, enemy bombers can breach them.
+            Upgradable fortification that shapes ground routes. Saboteurs and aircraft can damage walls; fortification adds health and damage resistance. Mount a compatible weapon once the wall reaches level 1.
           </p>
-          <p className="field-help">A wall cannot be placed if it would block every route from the frontier to the base.</p>
+          <div className="stat-row four">
+            <div><span>Fortification</span><b>Lv {info.wall.level}</b></div>
+            <div><span>Damage resistance</span><b>{formatPercent(info.wall.armor)}</b></div>
+            <div><span>Health multiplier</span><b>×{info.wall.hpMult.toFixed(2)}</b></div>
+            <div><span>Total investment</span><b>{formatCredits(info.wall.totalCost)}</b></div>
+          </div>
+          <section className="upgrade-section" aria-label="Wall upgrades">
+            <div className="section-line">
+              <h3>Fortify wall</h3>
+              <span className="helper">Unlimited levels</span>
+            </div>
+            <div className="upgrade-row">
+              <div className="upgrade-name">
+                <b>Structural Reinforcement <em className="upgrade-level">→ Lv {info.wall.level + 1}</em></b>
+                <span className="upgrade-desc">Next: ×{info.wall.nextHpMult.toFixed(2)} base health · {formatPercent(info.wall.nextArmor)} resistance</span>
+              </div>
+              <button
+                type="button"
+                className="btn secondary small upgrade-btn"
+                disabled={credits < info.wall.upgradeCost}
+                title={credits < info.wall.upgradeCost ? `Need ${formatCredits(info.wall.upgradeCost - credits)} more` : 'Reinforce health and damage resistance'}
+                onClick={() => onUpgradeWall(info.id)}
+              >
+                Fortify · {formatCredits(info.wall.upgradeCost)}
+              </button>
+            </div>
+          </section>
+
+          {info.wall.mount ? (
+            <section className="wall-mount-section">
+              <div className="section-line">
+                <h3>Wall-mounted weapon</h3>
+                <button type="button" className="btn ghost small" onClick={() => onUnmountWall(info.id)}>Remove weapon</button>
+              </div>
+              <TurretDetails
+                t={info.wall.mount}
+                credits={credits}
+                waveActive={waveActive}
+                onSetPolicy={onSetPolicy}
+                onUpgrade={onUpgrade}
+                onSetAmmo={onSetAmmo}
+                onSell={onSell}
+                onRepair={onRepair}
+                onOpenWorkshop={onOpenWorkshop}
+                mounted
+              />
+            </section>
+          ) : (
+            <section className="wall-mount-section" aria-label="Mount wall weapon">
+              <div className="section-line">
+                <h3>Mount a weapon</h3>
+                <span className="helper">{info.wall.level < 1 ? 'Requires wall level 1' : 'Compatible weapons'}</span>
+              </div>
+              {info.wall.level < 1 && <p className="field-help">Fortify this wall once to install a mounted weapon.</p>}
+              <div className="wall-mount-options">
+                {WALL_MOUNTABLE_WEAPONS.map((wid) => {
+                  const cfg = { frameId: 'sentry', weaponId: wid, modifierId: 'none', policy: 'closest' as const, ammoId: 'standard' };
+                  const cost = turretCost(cfg);
+                  const weapon = WEAPONS[wid];
+                  const locked = info.wall!.level < 1;
+                  return (
+                    <button
+                      key={wid}
+                      type="button"
+                      className="btn secondary small"
+                      disabled={locked || credits < cost}
+                      title={locked ? 'Fortify the wall to level 1 first' : credits < cost ? `Need ${formatCredits(cost - credits)} more` : `Install ${weapon?.name} on this wall`}
+                      onClick={() => onMountWall(info.id, wid)}
+                    >
+                      {weapon?.name ?? wid} · {formatCredits(cost)}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="field-help">Mounted weapons use the full weapon system: ammunition, upgrades, targeting and reload.</p>
+            </section>
+          )}
+
           <div className="panel-actions">
             {info.repairCost > 0 && (
               <button type="button" className="btn secondary small" onClick={() => onRepair(info.id)} disabled={credits < info.repairCost}>
@@ -535,6 +771,22 @@ export function StructurePanel({
             )}
             <button type="button" className="btn danger small" onClick={() => onSell(info.id)}>
               Remove wall · +{formatCredits(info.sellValue)}
+            </button>
+          </div>
+        </>
+      )}
+
+      {info.kind === 'defense' && info.defense && (
+        <>
+          <DefenseDetails info={info} credits={credits} onUpgradeDefense={onUpgradeDefense} />
+          <div className="panel-actions">
+            {info.repairCost > 0 && (
+              <button type="button" className="btn secondary small" onClick={() => onRepair(info.id)} disabled={credits < info.repairCost}>
+                Repair · {formatCredits(info.repairCost)}
+              </button>
+            )}
+            <button type="button" className="btn danger small" onClick={() => onSell(info.id)}>
+              Sell structure · +{formatCredits(info.sellValue)}
             </button>
           </div>
         </>

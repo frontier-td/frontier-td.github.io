@@ -1414,7 +1414,11 @@ describe('exploration, modular towers, rules and persistence', () => {
     expect(sim.credits).toBe(before - (first.cost as number));
     expect(sim.upgradeTurret(id, 'damage').ok).toBe(true);
     expect(sim.upgradeTurret(id, 'damage').ok).toBe(true);
-    expect(sim.upgradeTurret(id, 'damage').ok).toBe(false);
+    // Upgrades are no longer capped at three levels; the fourth purchase must succeed and cost more.
+    const fourth = sim.upgradeTurret(id, 'damage');
+    expect(fourth.ok).toBe(true);
+    expect((fourth.cost as number)).toBeGreaterThan(first.cost as number);
+    expect(sim.upgradeTurret(id, 'accuracy').ok).toBe(true);
     const t = sim.structures.get(id) as TurretStructure;
     const total = t.totalCost;
     const beforeSell = sim.credits;

@@ -8,6 +8,7 @@
 // Legacy bare core ids (e.g. `autocannon`) remain accepted as lookup aliases;
 // canonical definitions always carry namespaced ids (`core:autocannon`).
 
+import { UPGRADE_DEFS, linearUpgradeMult, upgradeCostFor, weaponMagazineProfile } from './arsenal';
 import type {
   BiomeId,
   EnemyDef,
@@ -25,6 +26,7 @@ import type {
   TurretMetrics,
   TurretStats,
   TurretUpgrades,
+  UpgradeStat,
   WavePreview,
   WeaponDef,
   WeaponId,
@@ -252,28 +254,30 @@ function sawBladeTiers(weaponId: string): string[] {
 /** Public read-only snapshot of the saw-blade damage tiers (for tests and UI legend). */
 export const SAW_BLADE_TIERS: string[] = sawBladeTiers('saw_blades');
 
-export function upgradeDisplayName(weaponId: WeaponId, key: 'damage' | 'rate' | 'range', currentLevel: number): string {
+export function upgradeDisplayName(weaponId: WeaponId, key: UpgradeStat, currentLevel: number): string {
   if (localId(weaponId) === 'saw_blades' && key === 'damage') {
     const tiers = sawBladeTiers(weaponId);
     if (currentLevel <= 0) return `Damage · ${tiers[0]}`;
     return tiers[Math.min(tiers.length - 1, currentLevel - 1)];
   }
-  return UPGRADE_INFO[key].name;
+  return UPGRADE_DEFS[key].name;
 }
 
-export function upgradeDisplayEffect(weaponId: WeaponId, key: 'damage' | 'rate' | 'range', currentLevel: number): string {
-  if (localId(weaponId) === 'saw_blades' && key === 'damage') {
-    const tiers = sawBladeTiers(weaponId);
-    const next = tiers[Math.min(tiers.length - 1, currentLevel)];
-    return currentLevel <= 0
-      ? `+18% damage: fit ${next.toLowerCase()} (+10% armour penetration)`
-      : `+18% damage: upgrade to ${next} (+10% armour penetration)`;
+export function upgradeDisplayEffect(weaponId: WeaponId, key: UpgradeStat, currentLevel: number): string {
+  if (localId(weaponId) === 'saw_blades' && key === 'damage' && currentLevel === 0) {
+    return `+18% damage: fit ${sawBladeTiers(weaponId)[0].toLowerCase()} (+10% armour penetration)`;
   }
-  return `${UPGRADE_INFO[key].effect}: +${Math.round(UPGRADE_INFO[key].perLevel * 100)}%`;
+  const def = UPGRADE_DEFS[key];
+  return `Next level: ${def.effectLabel(currentLevel + 1)} · ${def.description}`;
 }
 
 export function emptyUpgrades(): TurretUpgrades {
-  return { damage: 0, rate: 0, range: 0 };
+  return { damage: 0, rate: 0, range: 0, velocity: 0, accuracy: 0, reload: 0, magazine: 0, crit: 0, ammoPotency: 0 };
+}
+
+/** Cost of the next progressive upgrade for a turret, scaled from its base construction cost. */
+export function turretUpgradeCost(config: TurretConfig, stat: UpgradeStat, currentLevel: number): number {
+  return upgradeCostFor(stat, turretCost(config), currentLevel);
 }
 
 export function emptyMetrics(): TurretMetrics {
@@ -385,8 +389,11 @@ export function turretUpkeep(totalCost: number): number {
   return Math.max(1, Math.round(totalCost * 0.03));
 }
 
+/** Legacy helper retained for compatibility; progressive costs use turretUpgradeCost(). */
 export function upgradeCost(totalCost: number, currentLevel: number): number {
-  return Math.round(totalCost * 0.3 * (currentLevel + 1));
+  const cost = turretUpgradeCost({ frameId: 'sentry', weaponId: 'autocannon', modifierId: 'none', policy: 'closest' }, 'damage', currentLevel);
+  void totalCost;
+  return cost;
 }
 
 export function computeTurretStats(config: TurretConfig, upgrades: TurretUpgrades): TurretStats {
@@ -395,33 +402,44 @@ export function computeTurretStats(config: TurretConfig, upgrades: TurretUpgrade
   if (!weapon) {
     throw new Error(`Unknown tower weapon "${config.weaponId}"`);
   }
+  const lv = (key: UpgradeStat): number => {
+    const value = (upgrades as unknown as Record<string, number | undefined>)[key] ?? 0;
+    return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+  };
   // Specialised weapons carry their own elemental payload (flamethrower burns, cryo emitter chills).
   const chosenModifier = MODIFIERS[weapon.innateModifier ?? config.modifierId] ?? MODIFIERS.none;
   const modifier = chosenModifier ?? { damageMult: 1, burnDps: 0, burnDuration: 0, slowFactor: 1, slowDuration: 0 };
-  const dmgMult = frame.damageMult * modifier.damageMult * (1 + UPGRADE_INFO.damage.perLevel * upgrades.damage);
-  const rateMult = frame.rateMult * (1 + UPGRADE_INFO.rate.perLevel * upgrades.rate);
-  const rangeMult = frame.rangeMult * (1 + UPGRADE_INFO.range.perLevel * upgrades.range);
+  const dmgMult = frame.damageMult * modifier.damageMult * linearUpgradeMult(lv('damage'), UPGRADE_DEFS.damage.perLevel);
+  const rateMult = frame.rateMult * linearUpgradeMult(lv('rate'), UPGRADE_DEFS.rate.perLevel);
+  const rangeMult = frame.rangeMult * linearUpgradeMult(lv('range'), UPGRADE_DEFS.range.perLevel);
   const research = getTowerResearchModifiers(weapon.id, config.frameId);
-  const damage = weapon.damage * dmgMult * research.damageMult;
-  const fireRate = weapon.fireRate * rateMult * research.fireRateMult;
+  const damage = Math.min(1e12, weapon.damage * dmgMult * research.damageMult);
+  const fireRate = Math.min(1e6, weapon.fireRate * rateMult * research.fireRateMult);
+  const accuracyCrit = lv('accuracy') * UPGRADE_DEFS.accuracy.perLevel + lv('crit') * UPGRADE_DEFS.crit.perLevel;
+  const mag = weaponMagazineProfile(weapon.id);
+  const magazineSize = mag ? Math.max(1, Math.floor(mag.magazine * linearUpgradeMult(lv('magazine'), UPGRADE_DEFS.magazine.perLevel))) : 0;
+  const reloadTime = mag ? Math.max(0.1, mag.reload * Math.pow(1 - UPGRADE_DEFS.reload.perLevel, lv('reload'))) : 0;
   return {
     damage,
     fireRate,
-    range: weapon.range * rangeMult * research.rangeMult,
-    projectileSpeed: weapon.projectileSpeed,
-    splash: weapon.splash,
-    armorPen: Math.min(1, weapon.armorPen + (localId(weapon.id) === 'saw_blades' ? upgrades.damage * 0.1 : 0) + research.armorPenFlat),
-    critChance: weapon.critChance,
+    range: Math.min(200, weapon.range * rangeMult * research.rangeMult),
+    projectileSpeed: Math.min(1000, weapon.projectileSpeed * linearUpgradeMult(lv('velocity'), UPGRADE_DEFS.velocity.perLevel)),
+    splash: weapon.splash * (1 + 0.04 * lv('ammoPotency')),
+    armorPen: Math.min(1, weapon.armorPen + (localId(weapon.id) === 'saw_blades' ? lv('damage') * 0.1 : 0) + research.armorPenFlat),
+    critChance: Math.min(1, weapon.critChance + accuracyCrit),
     critMult: weapon.critMult,
     canHitAir: weapon.canHitAir,
     requiresLos: weapon.requiresLos,
     homing: weapon.homing,
-    burnDps: modifier.burnDps,
+    burnDps: modifier.burnDps * linearUpgradeMult(lv('ammoPotency'), UPGRADE_DEFS.ammoPotency.perLevel),
     burnDuration: modifier.burnDuration,
     slowFactor: modifier.slowFactor,
     slowDuration: modifier.slowDuration,
-    turnRate: frame.turnRate,
+    turnRate: frame.turnRate * (1 + lv('accuracy') * UPGRADE_DEFS.accuracy.perLevel),
     dps: damage * fireRate,
+    accuracyCritBonus: accuracyCrit,
+    magazineSize,
+    reloadTime,
   };
 }
 
