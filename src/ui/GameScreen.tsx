@@ -14,6 +14,7 @@ import { useSheetDismiss } from './useSheetDismiss';
 import {
   IconBuild,
   IconChart,
+  IconCheck,
   IconClose,
   IconInfo,
   IconPause,
@@ -53,17 +54,17 @@ function buildHint(snap: Snapshot): { label: string; text: string } | null {
   const tool = snap.buildTool;
   if (!tool) return null;
   if (tool.kind === 'wall') {
-    return { label: `Wall · ${formatCredits(snap.wallCost)}`, text: 'Click or drag across the grid to place walls.' };
+    return { label: `Wall · ${formatCredits(snap.wallCost)}`, text: 'Choose a clear grid cell to place the wall.' };
   }
   if (tool.kind === 'airbase') {
-    return { label: `Airbase · ${formatCredits(AIRBASE_COST)}`, text: 'Click a clear 4×3 area to place the Airbase.' };
+    return { label: `Airbase · ${formatCredits(AIRBASE_COST)}`, text: 'Choose a clear 4×3 area to place the Airbase.' };
   }
   if (tool.kind === 'trap') {
     const trap = TRAP_DEFS[tool.trap];
-    return { label: `${trap.name} · ${formatCredits(trap.cost)}`, text: 'Click any open cell to lay it. Narrow paths catch the most enemies.' };
+    return { label: `${trap.name} · ${formatCredits(trap.cost)}`, text: 'Pick any open cell — narrow paths catch the most enemies.' };
   }
   const weapon = WEAPONS[tool.config.weaponId];
-  return { label: `${weapon.name} turret · ${formatCredits(turretCost(tool.config))}`, text: 'Click a clear grid cell to place the turret.' };
+  return { label: `${weapon.name} turret · ${formatCredits(turretCost(tool.config))}`, text: 'Move the preview over a clear grid cell to place the turret.' };
 }
 
 export function GameScreen({ rules, save, audio, onExit, onRestart }: GameScreenProps) {
@@ -586,15 +587,26 @@ export function GameScreen({ rules, save, audio, onExit, onRestart }: GameScreen
             {placing && (
               <div className={`build-hint ${snap.hover && !snap.hover.valid ? 'invalid' : ''}`} role="status">
                 <span className="build-hint-text">
-                  <b>Placing {placing.label}</b> — {placing.text} <span className="hint-desktop">Right-click or Esc to cancel.</span>
-                  {(snap.buildTool?.kind === 'turret' || snap.buildTool?.kind === 'airbase') && (
-                    <span className="hint-mobile"> Drag the ghost tower to move it; drag empty ground to pan.</span>
-                  )}
+                  <b>Placing {placing.label}</b>
+                  <span className="hint-desktop"> — {placing.text} Right-click or Esc to cancel.</span>
+                  <span className="hint-mobile"> — Drag the preview or tap a cell to move it, then tap ✓ to place.</span>
                 </span>
                 {snap.hover && !snap.hover.valid && snap.hover.reason && <span className="build-hint-reason">{snap.hover.reason}</span>}
-                <button type="button" className="build-hint-cancel" onClick={() => s.cancelBuild()}>
-                  Done
-                </button>
+                <div className="build-hint-controls">
+                  <button type="button" className="hint-circle hint-x" aria-label="Cancel placement" title="Cancel placement" onClick={() => s.cancelBuild()}>
+                    <IconClose size={18} />
+                  </button>
+                  <button
+                    type="button"
+                    className="hint-circle hint-tick"
+                    aria-label={`Place ${placing.label.split(' · ')[0]} here`}
+                    title="Place here"
+                    disabled={snap.hover ? !snap.hover.valid : false}
+                    onClick={() => s.confirmGhostPlacement()}
+                  >
+                    <IconCheck size={20} />
+                  </button>
+                </div>
               </div>
             )}
             <div className="bottom-row">

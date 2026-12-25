@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ghostCellFromWorld, pointHitsFootprint, shouldDismissSheet } from './mobileInput';
+import { draggedGhostCell, ghostCellFromWorld, pointHitsFootprint, shouldDismissSheet } from './mobileInput';
 
 describe('mobile drag gesture helpers', () => {
   it('detects touches on the ghost tower footprint plus a fingertip padding', () => {
@@ -26,6 +26,19 @@ describe('mobile drag gesture helpers', () => {
     expect(ghostCellFromWorld(4.99, 1.01)).toEqual({ x: 4, y: 1 });
     expect(ghostCellFromWorld(-0.01, -3.2)).toEqual({ x: -1, y: -4 });
     expect(ghostCellFromWorld(0, 0)).toEqual({ x: 0, y: 0 });
+  });
+
+  it('keeps the grabbed offset while dragging a tower ghost or a centered 4×3 Airbase ghost', () => {
+    // 1×1 tower: grabbed 0.4 right / 0.6 down from its top-left corner, dragged to pointer (5.2, 3.3).
+    expect(draggedGhostCell(5.2, 3.3, 0.4, 0.6, 1, 1, false)).toEqual({ x: 4, y: 2 });
+    // 4×3 Airbase: grabbed at (1.5, 2.5) from top-left, pointer at (13.2, 10.4) → footprint top-left (11.7, 7.9),
+    // centered anchor cell becomes floor(11.7 + 2), floor(7.9 + 1.5).
+    expect(draggedGhostCell(13.2, 10.4, 1.5, 2.5, 4, 3, true)).toEqual({ x: 13, y: 9 });
+    // Zero offset falls back to the plain cell under the pointer.
+    expect(draggedGhostCell(-0.2, 4.9, 0, 0, 1, 1, false)).toEqual({ x: -1, y: 4 });
+    // Centre-grabbed ghost dragged to exact cell centres never slips into the neighbouring cell on float noise.
+    expect(draggedGhostCell(3.5, 0.5, 0.5, 0.5, 1, 1, false)).toEqual({ x: 3, y: 0 });
+    expect(draggedGhostCell(1.4999999, 3.5000001, 0.5, 0.5, 1, 1, false)).toEqual({ x: 1, y: 3 });
   });
 
   it('dismisses a sheet on a long drag or a quick flick, but springs back on small slow drags', () => {

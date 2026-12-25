@@ -55,7 +55,7 @@ import {
   cellKey,
 } from './sim/world';
 import { Renderer, type GhostInfo, type RenderSelection, type RenderState } from './render/Renderer';
-import { ghostCellFromWorld, pointHitsFootprint } from './mobileInput';
+import { draggedGhostCell, ghostCellFromWorld, pointHitsFootprint } from './mobileInput';
 import { AudioFx, type SoundName } from './audio/audio';
 import { deleteSaveFromDb, saveGameToDb } from './save/db';
 import { recordLifetime, type LifetimeBatch } from './achievements';
@@ -424,6 +424,7 @@ export class GameSession {
   /** Touch/pen gesture flags: dragging the deployment preview or a ghost tower. */
   private deployDragging = false;
   private draggingGhost = false;
+  private ghostDragOffset = { x: 0, y: 0 };
   private paintingWalls = false;
   private lastPaintCell = '';
   private suppressTap = false;
@@ -891,16 +892,17 @@ export class GameSession {
       }
       return;
     }
-    // Touch-drag on the ghost tower moves the ghost (and its range ring); dragging anywhere else pans the camera.
-    if (this.buildTool && this.buildTool.kind !== 'wall' && rec.type !== 'mouse' && this.ghost && this.pointerHitsGhost(e.clientX, e.clientY)) {
+    // Touch-drag on the ghost structure moves the preview (and its range ring); dragging anywhere else pans the camera.
+    if (this.buildTool && rec.type !== 'mouse' && this.ghost && this.pointerHitsGhost(e.clientX, e.clientY)) {
       this.draggingGhost = true;
       this.suppressTap = true;
+      const w = this.renderer.screenToWorld(e.clientX, e.clientY);
+      this.ghostDragOffset = { x: w.x - this.ghost.x, y: w.y - this.ghost.y };
       this.audio.play('select');
-      this.updateGhostCellFromClient(e.clientX, e.clientY);
       return;
     }
-    if (this.buildTool && this.buildTool.kind === 'wall' && e.button === 0) {
-      // Drag-painting works with mouse, pen and touch (two-finger gestures still pan/zoom).
+    if (this.buildTool && this.buildTool.kind === 'wall' && e.button === 0 && rec.type === 'mouse') {
+      // Desktop walls paint by dragging; touch uses the movable ghost wall + tick/cross confirmation instead.
       this.paintingWalls = true;
       this.suppressTap = true;
       this.tryPlaceAtClient(e.clientX, e.clientY, true);
@@ -939,7 +941,7 @@ export class GameSession {
         return;
       }
       if (this.draggingGhost) {
-        this.updateGhostCellFromClient(e.clientX, e.clientY);
+        this.updateGhostDragFromClient(e.clientX, e.clientY);
         return;
       }
       if (this.paintingWalls && this.buildTool?.kind === 'wall') {
@@ -992,7 +994,10 @@ export class GameSession {
       if (kind === 'pointerup' && rec && wasDeployDrag) {
         this.dropDeployment();
       } else if (kind === 'pointerup' && rec && wasGhostDrag) {
-        this.dropGhost();
+        // Releasing a dragged ghost leaves it in place for the player to confirm with tick or cancel with X.
+        this.draggingGhost = false;
+        this.recomputeGhost();
+        this.emitNow();
       } else if (kind === 'pointerup' && rec && !suppress && rec.button === 0 && this.modal === 'none') {
         this.handleTap(e.clientX, e.clientY);
       }
@@ -1051,7 +1056,14 @@ export class GameSession {
       return;
     }
     if (this.buildTool) {
-      this.tryPlaceAtClient(clientX, clientY, false);
+      if (isCoarsePointer()) {
+        // Touch: tapping the grid repositions the ghost preview; tick confirms, X cancels.
+        this.updateGhostCellFromClient(clientX, clientY);
+        this.audio.play('select');
+        this.emitNow();
+      } else {
+        this.tryPlaceAtClient(clientX, clientY, false);
+      }
       return;
     }
     const world = this.renderer.screenToWorld(clientX, clientY);
@@ -1114,6 +1126,34 @@ export class GameSession {
     this.recomputeGhost();
   }
 
+  /** Keeps the grabbed point under the finger while dragging a ghost (works for 4×3 Airbase ghosts too). */
+  private updateGhostDragFromClient(clientX: number, clientY: number): void {
+    const g = this.ghost;
+    if (!g) return;
+    const w = this.renderer.screenToWorld(clientX, clientY);
+    this.hoverCell = draggedGhostCell(
+      w.x,
+      w.y,
+      this.ghostDragOffset.x,
+      this.ghostDragOffset.y,
+      g.w,
+      g.h,
+      this.buildTool?.kind === 'airbase',
+    );
+    this.recomputeGhost();
+  }
+
+  /** Mobile tick button: commits the ghost preview at its current cell. */
+  confirmGhostPlacement(): void {
+    if (this.modal !== 'none' || this.sim.status !== 'playing' || this.sim.deploying) return;
+    const tool = this.buildTool;
+    const cell = this.hoverCell;
+    if (!tool || !cell || !isCoarsePointer()) return;
+    if (this.modal !== 'none') return;
+    this.draggingGhost = false;
+    this.placeAtCell(cell.x, cell.y, false);
+  }
+
   private findDefaultGhostCell(): { x: number; y: number } | null {
     const tool = this.buildTool;
     const base = this.sim.structures.get(this.sim.baseId);
@@ -1153,13 +1193,7 @@ export class GameSession {
     return null;
   }
 
-  private dropGhost(): void {
-    const cell = this.hoverCell;
-    const tool = this.buildTool;
-    if (!cell || !tool || tool.kind === 'wall' || tool.kind === 'trap') return;
-    // Reuse the normal placement path so validation, costs, audio, haptics and toasts stay identical.
-    this.placeAtCell(cell.x, cell.y, false);
-  }
+
 
   private updateHoverAt(clientX: number, clientY: number): void {
     if (this.modal !== 'none') {
@@ -1227,7 +1261,20 @@ export class GameSession {
       cx = chk.footprint.x + chk.footprint.w / 2;
       cy = chk.footprint.y + chk.footprint.h / 2;
     }
-    this.ghost = { tool: tool.kind, x: chk.footprint.x, y: chk.footprint.y, w: chk.footprint.w, h: chk.footprint.h, valid: chk.ok, range, cx, cy };
+    this.ghost = {
+      tool: tool.kind,
+      x: chk.footprint.x,
+      y: chk.footprint.y,
+      w: chk.footprint.w,
+      h: chk.footprint.h,
+      valid: chk.ok,
+      range,
+      cx,
+      cy,
+      frameId: tool.kind === 'turret' ? tool.config.frameId : undefined,
+      weaponId: tool.kind === 'turret' ? tool.config.weaponId : undefined,
+      trap: tool.kind === 'trap' ? tool.trap : undefined,
+    };
     this.hoverInfo = { x: this.hoverCell.x, y: this.hoverCell.y, valid: chk.ok, reason: chk.reason, cost: chk.cost };
   }
 
@@ -1247,7 +1294,7 @@ export class GameSession {
       this.audio.play('place');
       haptic(10);
       // One-tap/drop placement on touch ends the placement mode cleanly; walls keep painting until cancelled.
-      if (tool.kind === 'airbase' || (isCoarsePointer() && tool.kind !== 'wall')) {
+      if (tool.kind === 'airbase' || isCoarsePointer()) {
         this.buildTool = null;
         this.ghost = null;
         this.hoverInfo = null;
@@ -1426,7 +1473,7 @@ export class GameSession {
     }
     this.audio.play('ui');
     if (isCoarsePointer()) {
-      this.hoverCell = null;
+      this.hoverCell = this.buildTool ? this.findDefaultGhostCell() : null;
       this.recomputeGhost();
     } else {
       this.refreshHoverAfterCamera();
@@ -1445,7 +1492,7 @@ export class GameSession {
     }
     this.audio.play('ui');
     if (isCoarsePointer()) {
-      this.hoverCell = null;
+      this.hoverCell = this.buildTool ? this.findDefaultGhostCell() : null;
       this.recomputeGhost();
     } else {
       this.refreshHoverAfterCamera();

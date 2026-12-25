@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { Enemy, FocusOrder, SimEvent, SimStatus, Structure } from '../sim/types';
+import type { Enemy, FocusOrder, FrameId, SimEvent, SimStatus, Structure, TrapKind, WeaponId } from '../sim/types';
 import { ENEMIES, WEAPONS } from '../sim/content';
 import { bossComponentWorldPos, type Simulation } from '../sim/simulation';
 import { CHUNK_SIZE, DEPLOY_REVEAL_RADIUS, RESOURCE_INFO, WORLD_PAN_LIMIT } from '../sim/world';
@@ -15,6 +15,10 @@ export interface GhostInfo {
   range: number;
   cx: number;
   cy: number;
+  /** Preview artwork hints for the translucent ghost structure. */
+  frameId?: FrameId;
+  weaponId?: WeaponId;
+  trap?: TrapKind;
 }
 
 export interface RenderSelection {
@@ -293,6 +297,10 @@ export class Renderer {
   private ghostRangeMat: THREE.LineBasicMaterial;
   private ghostBase: THREE.Mesh;
   private ghostBaseMat: THREE.MeshBasicMaterial;
+  private ghostPreviewBase: THREE.Mesh;
+  private ghostPreviewBaseMat: THREE.MeshBasicMaterial;
+  private ghostPreviewHead: THREE.Mesh;
+  private ghostPreviewHeadMat: THREE.MeshBasicMaterial;
   private selectionRing: THREE.Mesh;
   private selectionMat: THREE.MeshBasicMaterial;
   private focusRing: THREE.Mesh;
@@ -400,6 +408,18 @@ export class Renderer {
     this.ghostBase.visible = false;
     this.ghostBase.renderOrder = 9;
     this.scene.add(this.ghostBase);
+
+    // Translucent preview of the actual tower / wall / trap being placed (moves with the ghost).
+    this.ghostPreviewBaseMat = new THREE.MeshBasicMaterial({ map: this.tex.wall, transparent: true, opacity: 0.72, depthTest: false, depthWrite: false });
+    this.ghostPreviewBase = new THREE.Mesh(this.plane, this.ghostPreviewBaseMat);
+    this.ghostPreviewBase.visible = false;
+    this.ghostPreviewBase.renderOrder = 8;
+    this.scene.add(this.ghostPreviewBase);
+    this.ghostPreviewHeadMat = new THREE.MeshBasicMaterial({ map: this.tex.turretHeads.autocannon, transparent: true, opacity: 0.72, depthTest: false, depthWrite: false });
+    this.ghostPreviewHead = new THREE.Mesh(this.plane, this.ghostPreviewHeadMat);
+    this.ghostPreviewHead.visible = false;
+    this.ghostPreviewHead.renderOrder = 8;
+    this.scene.add(this.ghostPreviewHead);
 
     // Selection, focus and component rings
     this.selectionMat = new THREE.MeshBasicMaterial({ color: 0x6fe7ff, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthTest: false, depthWrite: false });
@@ -1144,6 +1164,8 @@ export class Renderer {
     const ghost = state.ghost;
     let gi = 0;
     this.ghostBase.visible = false;
+    this.ghostPreviewBase.visible = false;
+    this.ghostPreviewHead.visible = false;
     if (ghost) {
       this.ghostMat.color.setHex(ghost.valid ? 0x57ffc4 : 0xff5566);
       this.ghostMat.opacity = 0.28 + 0.1 * Math.sin(time * 7);
@@ -1161,6 +1183,54 @@ export class Renderer {
         this.ghostBase.scale.set(ghost.w, ghost.h, 1);
         this.ghostBaseMat.color.setHex(ghost.valid ? 0x9fffe0 : 0xff6a7a);
         this.ghostBaseMat.opacity = 0.55 + 0.12 * Math.sin(time * 4);
+      }
+      if (ghost.tool !== 'base') {
+        const tint = ghost.valid ? 0x9fffe0 : 0xff7b8a;
+        const pulse = 0.66 + 0.12 * Math.sin(time * 5);
+        const setTex = (mat: THREE.MeshBasicMaterial, tex: THREE.Texture) => {
+          if (mat.map !== tex) {
+            mat.map = tex;
+            mat.needsUpdate = true;
+          }
+        };
+        this.ghostPreviewBaseMat.color.setHex(tint);
+        this.ghostPreviewBaseMat.opacity = pulse;
+        this.ghostPreviewHeadMat.color.setHex(tint);
+        this.ghostPreviewHeadMat.opacity = pulse;
+        if (ghost.tool === 'turret' && ghost.frameId && ghost.weaponId) {
+          setTex(this.ghostPreviewBaseMat, this.tex.turretBases[ghost.frameId]);
+          setTex(this.ghostPreviewHeadMat, this.tex.turretHeads[ghost.weaponId]);
+          this.ghostPreviewBase.visible = true;
+          this.ghostPreviewBase.position.set(ghost.cx, ghost.cy, 0.8);
+          this.ghostPreviewBase.scale.set(0.98, 0.98, 1);
+          this.ghostPreviewHead.visible = true;
+          this.ghostPreviewHead.position.set(ghost.cx, ghost.cy, 0.81);
+          this.ghostPreviewHead.scale.set(1.14, 1.14, 1);
+        } else if (ghost.tool === 'airbase') {
+          setTex(this.ghostPreviewBaseMat, this.tex.airbase);
+          this.ghostPreviewBase.visible = true;
+          this.ghostPreviewBase.position.set(ghost.cx, ghost.cy, 0.8);
+          this.ghostPreviewBase.scale.set(ghost.w, ghost.h, 1);
+        } else if (ghost.tool === 'wall') {
+          setTex(this.ghostPreviewBaseMat, this.tex.wall);
+          this.ghostPreviewBase.visible = true;
+          this.ghostPreviewBase.position.set(ghost.cx, ghost.cy, 0.8);
+          this.ghostPreviewBase.scale.set(0.96, 0.96, 1);
+        } else if (ghost.tool === 'trap' || ghost.tool === 'roadway') {
+          const trap = ghost.trap ?? 'roadway';
+          const tex =
+            trap === 'tar_pit'
+              ? this.tex.tarpit
+              : trap === 'caltrops'
+                ? this.tex.caltrops
+                : trap === 'magnet_mine'
+                  ? this.tex.magnetMine
+                  : this.tex.roadway;
+          setTex(this.ghostPreviewBaseMat, tex);
+          this.ghostPreviewBase.visible = true;
+          this.ghostPreviewBase.position.set(ghost.cx, ghost.cy, 0.8);
+          this.ghostPreviewBase.scale.set(0.96, 0.96, 1);
+        }
       }
       if (ghost.range > 0) {
         this.ghostRange.visible = true;
@@ -1693,6 +1763,8 @@ export class Renderer {
       mesh.dispose();
     }
     this.ghostBaseMat.dispose();
+    this.ghostPreviewBaseMat.dispose();
+    this.ghostPreviewHeadMat.dispose();
     for (const t of this.tex.all) t.dispose();
     this.plane.dispose();
     this.barGeo.dispose();

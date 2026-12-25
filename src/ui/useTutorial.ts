@@ -45,13 +45,13 @@ const STEP_ORDER: TutorialStepId[] = [
 const STEP_COPY: Record<TutorialStepId, { title: string; body: string; actionLabel: string | null; action: TutorialActionKind | null }> = {
   build_turret: {
     title: 'Build your first turret',
-    body: 'Open Build, choose a turret and tap a clear cell near the base. Tap Done any time to cancel placement.',
+    body: 'Open Build, choose a turret and move its ghost onto a clear cell near the base. Confirm to place it, or cancel any time.',
     actionLabel: 'Open Build',
     action: 'open_build',
   },
   place_wall: {
     title: 'Shape the route with a wall',
-    body: 'Select Walls, then click or drag across the grid. Walls channel enemy movement — but permanent builds must always leave a route to the base.',
+    body: 'Select Walls, then place the ghost wall along the grid to channel enemy movement — permanent builds must always leave a route to the base.',
     actionLabel: 'Select Walls',
     action: 'select_walls',
   },

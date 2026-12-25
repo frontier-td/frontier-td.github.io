@@ -2271,20 +2271,52 @@ input[type="checkbox"] {
   display: none;
 }
 
-.build-hint-cancel {
+/* The mobile hint gets its touch wording via .hint-mobile; keep the hint readable on every tool. */
+.build-hint {
+  max-width: 100%;
+}
+
+.build-hint-controls {
   display: none;
   flex: 0 0 auto;
   align-items: center;
-  justify-content: center;
-  min-height: 34px;
-  padding: 0 12px;
+  gap: 8px;
   margin-left: auto;
-  border-radius: 10px;
-  border: 1px solid rgba(66, 221, 245, 0.32);
-  background: rgba(66, 221, 245, 0.12);
-  color: var(--cyan);
-  font-size: 12px;
-  font-weight: 600;
+}
+
+.hint-circle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 42px;
+  height: 42px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  background: rgba(8, 20, 30, 0.92);
+  color: var(--text);
+  transition: transform var(--transition), background var(--transition), border-color var(--transition), opacity var(--transition);
+}
+
+.hint-x {
+  border-color: rgba(255, 101, 119, 0.42);
+  background: rgba(42, 14, 20, 0.78);
+  color: #ffb6bf;
+}
+
+.hint-tick {
+  border-color: rgba(95, 214, 160, 0.62);
+  background: rgba(95, 214, 160, 0.2);
+  color: #a6ffd2;
+}
+
+.hint-tick:disabled {
+  opacity: 0.32;
+  cursor: not-allowed;
+}
+
+.hint-circle:not(:disabled):active {
+  transform: scale(0.93);
 }
 
 .build-hint-reason {
@@ -5890,8 +5922,12 @@ button {
   .build-hint .hint-mobile {
     display: inline;
   }
-  .build-hint-cancel {
-    display: inline-flex;
+  .build-hint-controls {
+    display: flex;
+  }
+  .hint-circle {
+    width: 44px;
+    height: 44px;
   }
   .toasts {
     position: fixed;
@@ -5906,7 +5942,7 @@ button {
     align-items: center;
   }
   .hud:has(.build-hint) .toasts {
-    bottom: calc(214px + var(--safe-bottom));
+    bottom: calc(238px + var(--safe-bottom));
   }
   .toast {
     max-width: 100%;

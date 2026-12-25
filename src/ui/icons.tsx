@@ -210,4 +210,10 @@ export const IconChart = (p: IconProps) => (
   </Svg>
 );
 
+export const IconCheck = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M5 12.5l4.4 4.4L19 6.8" />
+  </Svg>
+);
+
 export const IconInfoBadge = IconInfo;

@@ -67,7 +67,7 @@ export const GUIDE_TOPICS: GuideTopic[] = [
     what: 'Build (B) opens the construction panel: Defence turrets, Support (Airbase when aircraft are enabled) and Infrastructure (Explore). The Turret Workshop is an optional advanced designer.',
     why: 'The basic turrets cover standard roles. Specialised loadouts let you handle a specific enemy mix later.',
     how: [
-      'Pick a turret, then click or tap a clear explored cell. A ghost preview shows green when valid, red with the reason when not.',
+      'Pick a turret, then click or tap a clear explored cell. A ghost preview shows green when valid, red with the reason when not. On touch, drag the ghost or tap a cell to move it, then use ✓ to place or ✕ to cancel.',
       'Turrets and walls can be built on any solid or rough ground cell (dirt, sand, ice, scree, mud, ash). Only hazards (lava, deep pools), natural formations and resource deposits block construction.',
       'Rough terrain stays underneath your structures and continues to slow enemy movement, so building on it can help shape enemy routes.',
       'Right-click or press Esc to cancel placement.',

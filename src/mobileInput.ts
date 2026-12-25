@@ -23,6 +23,29 @@ export function ghostCellFromWorld(worldX: number, worldY: number): CellLike {
 }
 
 /**
+ * Computes the placement cell while dragging a ghost, preserving the grabbed offset so the structure
+ * stays under the finger. `centered` footprints (Airbase 4×3) are anchored around the cell instead of top-left.
+ */
+export function draggedGhostCell(
+  pointerX: number,
+  pointerY: number,
+  grabOffsetX: number,
+  grabOffsetY: number,
+  footprintW: number,
+  footprintH: number,
+  centered: boolean,
+): CellLike {
+  // Small epsilon avoids float noise (e.g. 2.9999999) dropping a ghost into the neighbouring cell.
+  const eps = 1e-4;
+  const left = pointerX - grabOffsetX;
+  const top = pointerY - grabOffsetY;
+  if (centered) {
+    return { x: Math.floor(left + footprintW / 2 + eps), y: Math.floor(top + footprintH / 2 + eps) };
+  }
+  return { x: Math.floor(left + eps), y: Math.floor(top + eps) };
+}
+
+/**
  * Decides whether releasing a dragged sheet should dismiss it.
  * `dy` is downward travel in CSS pixels, `elapsedMs` the gesture duration.
  */
