@@ -122,6 +122,8 @@ const WALL_BREACH_COST = 1.5;
 const SABOTAGE_WEAPONS: readonly WeaponId[] = ['railcannon', 'plasma_mortar', 'rocket_battery'];
 const SABOTAGE_COST = 0.8;
 const MAX_TURRET_METRICS_TIME = 600;
+/** Uniform base-contact distance for every ground chassis (small scouts through Colossi). */
+const BASE_ASSAULT_CONTACT = 1.2;
 
 export type BuildableKind = 'wall' | 'turret' | 'airbase' | 'trap' | 'roadway';
 
@@ -2974,15 +2976,12 @@ export class Simulation {
       return;
     }
 
+    // Ground units must traverse their route to the base like every other vehicle. Bigger chassis
+    // (tanks, siege engines, Colossi) no longer stop at weapon range to bombard the base through
+    // walls or across hazards: only an enemy that has actually reached the base perimeter attacks.
     if (!next) {
-      if (this.distanceToBase(e.x, e.y) <= Math.max(e.attackRange, 1.6)) this.enemyAttacksBase(e, dt);
+      if (this.distanceToBase(e.x, e.y) <= BASE_ASSAULT_CONTACT) this.enemyAttacksBase(e, dt);
       else e.thinkTimer = 0;
-      return;
-    }
-
-    const baseDist = this.distanceToBase(e.x, e.y);
-    if (baseDist <= e.attackRange) {
-      this.enemyAttacksBase(e, dt);
       return;
     }
 

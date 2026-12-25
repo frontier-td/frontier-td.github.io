@@ -1663,3 +1663,45 @@ describe('damage indicators (authoritative damage events)', () => {
     expect(modEvents[0].amount).toBeLessThan(25); // reduced by target armour, authoritative
   });
 });
+
+describe('uniform ground movement for larger enemies', () => {
+  it('makes siege vehicles and colossi traverse a wall gap instead of bombarding the base from outside', () => {
+    for (const type of ['siege', 'colossus'] as const) {
+      const sim = createSim({ baseHealth: 50000 });
+      // Ring the base with walls, leaving a single one-cell gap on the bottom edge.
+      const base = sim.getBase();
+      for (let x = base.x - 1; x <= base.x + base.w; x++) {
+        for (let y = base.y - 1; y <= base.y + base.h; y++) {
+          const inside = x >= base.x && x < base.x + base.w && y >= base.y && y < base.y + base.h;
+          if (inside) continue;
+          const adjacent = Math.abs(x - Math.max(base.x, Math.min(x, base.x + base.w - 1))) <= 1 && Math.abs(y - Math.max(base.y, Math.min(y, base.y + base.h - 1))) <= 1;
+          if (!adjacent) continue;
+          if (x === base.x + 1 && y === base.y - 1) continue; // single gap
+          expect(sim.placeStructure('wall', x, y).ok).toBe(true);
+        }
+      }
+      startEmptyWave(sim);
+      // Just outside the right wall, already within siege/colossus weapon range of the base rectangle.
+      const big = sim.spawnEnemyAt(type, base.x + base.w + 2, base.y + 2)!;
+      expect(big).not.toBeNull();
+      const startDist = Math.hypot(big.x - base.x, big.y - base.y);
+      sim.drainEvents();
+      // Old behaviour: instantly attacked from outside the ring because baseDist <= attackRange.
+      step(sim, 1.2);
+      expect(sim.stats.enemiesReachedBase).toBe(0);
+      expect(sim.baseHp()).toBe(50000);
+      expect(Math.hypot(big.x - base.x, big.y - base.y)).toBeLessThan(startDist);
+      // Continue until it has walked around the wall and through the one-cell gap; then it attacks normally.
+      let reached = false;
+      for (let i = 0; i < 80; i++) {
+        step(sim, 0.5);
+        if (sim.stats.enemiesReachedBase > 0 || !big.alive) {
+          reached = true;
+          break;
+        }
+      }
+      expect(reached).toBe(true);
+      expect(sim.baseHp()).toBeLessThan(50000);
+    }
+  });
+});
