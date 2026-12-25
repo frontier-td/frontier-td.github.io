@@ -10,6 +10,7 @@ import { BuildPanel, ResearchPanel, BasePanel, CreditsPanel, WavePanel, Settings
 import { CombatPanel, GuidePanel } from './InfoPanels';
 import { InfoContext } from './InfoButton';
 import { useTutorial, type TutorialActionKind } from './useTutorial';
+import { useSheetDismiss } from './useSheetDismiss';
 import {
   IconBuild,
   IconChart,
@@ -112,6 +113,14 @@ export function GameScreen({ rules, save, audio, onExit, onRestart }: GameScreen
     if (snap?.modal && snap.modal !== 'none') setPanel((p) => (p ? null : p));
     if (snap?.deploy.active) setPanel((p) => (p ? null : p));
   }, [snap?.modal, snap?.deploy.active]);
+
+  // Grabber bars are real: drag a bottom sheet (popover or selected-structure drawer) down to dismiss it.
+  useSheetDismiss(
+    () => setPanel(null),
+    () => {
+      sessionRef.current?.clearSelection();
+    },
+  );
 
   // Panel and action shortcuts. Gameplay shortcuts live in GameSession.
   useEffect(() => {
@@ -302,7 +311,8 @@ export function GameScreen({ rules, save, audio, onExit, onRestart }: GameScreen
                 </button>
               </div>
               <p className="deploy-hint">
-                Click a cell to place the base · drag to pan · wheel or pinch to zoom · you can pick anywhere in the revealed starting area except the 2-cell edge inset.
+                <span className="hint-desktop">Click a cell to place the base · drag to pan · wheel or pinch to zoom · you can pick anywhere in the revealed starting area except the 2-cell edge inset.</span>
+                <span className="hint-mobile">Drag the base preview across the grid and release to found it · use two fingers to pan or pinch-zoom · any revealed site outside the 2-cell edge inset works.</span>
               </p>
             </div>
 
@@ -577,6 +587,9 @@ export function GameScreen({ rules, save, audio, onExit, onRestart }: GameScreen
               <div className={`build-hint ${snap.hover && !snap.hover.valid ? 'invalid' : ''}`} role="status">
                 <span className="build-hint-text">
                   <b>Placing {placing.label}</b> — {placing.text} <span className="hint-desktop">Right-click or Esc to cancel.</span>
+                  {(snap.buildTool?.kind === 'turret' || snap.buildTool?.kind === 'airbase') && (
+                    <span className="hint-mobile"> Drag the ghost tower to move it; drag empty ground to pan.</span>
+                  )}
                 </span>
                 {snap.hover && !snap.hover.valid && snap.hover.reason && <span className="build-hint-reason">{snap.hover.reason}</span>}
                 <button type="button" className="build-hint-cancel" onClick={() => s.cancelBuild()}>

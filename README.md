@@ -112,7 +112,11 @@ FRONTIER is installable as a standalone app on Android/iOS and tuned for phones:
 - Native-style mobile shell: compact floating status bar (credits, pause, speed, combat, settings), safe-area-aware top and bottom insets, bottom tab bar for Build/Walls/Research/Base, a floating wave launcher, grabber-style bottom sheets for panels and selection details, and a full-height Field Guide/Combat sheet.
 - Mobile performance profile: canvas pixel ratio capped at 1.5 (instead of 2), MSAA disabled on coarse-pointer devices, reduced explosion particle counts, camera reframed to 19.5 world units tall and zoomed to 1.12× on portrait phones, touch hover/ghost recomputation skipped while dragging, and React HUD snapshots throttled to 160 ms. On a 390×844 DPR-2 emulated phone with 255 structures, 29+ enemies at 3× speed, frame time held 16.7 ms (60 fps) with the simulation averaging ~0.55 ms/update.
 - Touch ergonomics: 44–56 px touch targets, drag-to-paint walls with a finger (two-finger pinch pans/zooms), a mobile "Done" button to cancel placement, light haptic feedback where supported, and no pinch/double-tap page zoom.
-- Keyboard shortcuts are hidden on phones: Settings and Pause field manuals show only touch gestures, build hints drop keyboard instructions, and the tutorial copy is device-neutral.
+- **Draggable deployment**: on touch, press and drag the base preview itself to reposition it (its green/red footprint updates live); release on a valid cell to found the base. Two-finger gestures still pan and pinch-zoom the camera during deployment.
+- **Draggable ghost tower**: picking a turret/airbase on a touch device immediately shows a ghost tower and its range circle next to the base. Touch the ghost and drag to move the ghost + range ring; release on a valid cell to place it there. Drag empty ground instead and the camera pans without moving the ghost or placing anything. Tapping a clear cell still places immediately. One-tap/ghost-drop placement ends placement mode on touch.
+- **Real grabber handles**: every bottom sheet (Build, Research, Base, Credits, Wave, Settings, Field Guide, Combat and selected-tower/trap/deposit panels) has an explicit grabber handle; drag it down 84 px or flick it (≥ 24 px quickly) to dismiss, with a spring-back animation on small drags.
+- Keyboard shortcuts are hidden on phones: Settings and Pause field manuals show only touch gestures, build hints and the deployment hint use touch wording, and tutorial copy is device-neutral.
+- **Lifelong service record**: kills by enemy type, bosses destroyed, highest wave reached, waves cleared, campaigns won/lost, credits earned, damage dealt and play time persist in `localStorage` (`frontier-lifetime-v1`). Kills/waves/bosses/wins are folded in as they happen; damage, credits and play time sync every 4 seconds, on wave clear, on game over and when leaving a game. The main menu shows a live **Service record** with totals, per-type kill counts and 16 progress-tracked achievements (First Blood, Pest Control, Exterminator, Hold the Line, Double Digits, Colossus Slayer, Know Your Enemy, Campaigner, Marathon and more).
 
 ## Tests
 
@@ -135,6 +139,7 @@ FRONTIER is installable as a standalone app on Android/iOS and tuned for phones:
 - free unlimited exploration in every direction
 - modular turret stats, upgrades/caps, sell refunds, payloads, rule preset sanitisation
 - save round-trip (version 2) and schema validation
+- mobile gesture helpers (ghost footprint hit-testing, touch cell conversion, sheet-drag dismiss thresholds) and lifelong profile/achievement logic (batch folding, per-type kills, normalisation, unlock progress)
 
 Optional browser checks live in `scripts/` and use Playwright locally:
 

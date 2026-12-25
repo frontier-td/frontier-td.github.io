@@ -59,6 +59,7 @@ function PanelShell({
 }) {
   return (
     <section className={`popover-panel panel-frame panel-${kind}`} role="dialog" aria-modal="false" aria-labelledby={labelId}>
+      <div className="sheet-grabber" aria-hidden="true" />
       <PanelHeader id={labelId} title={title} subtitle={subtitle} infoTopic={infoTopic} onClose={onClose} />
       <div className="pop-body">{children}</div>
     </section>

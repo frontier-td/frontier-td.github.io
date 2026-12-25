@@ -55,8 +55,10 @@ import {
   cellKey,
 } from './sim/world';
 import { Renderer, type GhostInfo, type RenderSelection, type RenderState } from './render/Renderer';
+import { ghostCellFromWorld, pointHitsFootprint } from './mobileInput';
 import { AudioFx, type SoundName } from './audio/audio';
 import { deleteSaveFromDb, saveGameToDb } from './save/db';
+import { recordLifetime, type LifetimeBatch } from './achievements';
 
 export type BuildTool = { kind: 'wall' } | { kind: 'turret'; config: TurretConfig } | { kind: 'airbase' } | { kind: 'trap'; trap: TrapKind };
 
@@ -372,6 +374,15 @@ function haptic(pattern: number | number[]): void {
 
 const mobileLayout = (): boolean => window.innerWidth < 900;
 
+/** True on phones/tablets with a touch-first pointer (Playwright mobile and real devices). */
+const isCoarsePointer = (): boolean => {
+  try {
+    return typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+  } catch {
+    return false;
+  }
+};
+
 function accuracyLabel(shotsFired: number, shotsHit: number): number | null {
   if (shotsFired <= 0) return null;
   return Math.max(0, Math.min(1, shotsHit / shotsFired));
@@ -410,11 +421,18 @@ export class GameSession {
   private pointers = new Map<number, PointerRec>();
   private pinch: { dist: number; midX: number; midY: number } | null = null;
   private panning = false;
+  /** Touch/pen gesture flags: dragging the deployment preview or a ghost tower. */
+  private deployDragging = false;
+  private draggingGhost = false;
   private paintingWalls = false;
   private lastPaintCell = '';
   private suppressTap = false;
   private keysDown = new Set<string>();
   private lastDeny = { text: '', at: 0 };
+
+  /** Lifelong profile sync: cumulative sim counters are folded into localStorage every few seconds. */
+  private lifetimeBaseline = { damageDealt: 0, creditsEarned: 0, timePlayed: 0 };
+  private lastLifetimeSync = typeof performance !== 'undefined' ? performance.now() : 0;
 
   private raf = 0;
   private lastFrame = 0;
@@ -440,6 +458,7 @@ export class GameSession {
   constructor(container: HTMLElement, rules: GameRules, audio: AudioFx, callbacks: SessionCallbacks, save?: SaveGame | null) {
     const effectiveRules = save ? save.rules : rules;
     this.sim = save ? Simulation.fromSerialized(save.sim) : new Simulation(effectiveRules);
+    this.lifetimeBaseline = { damageDealt: this.sim.stats.damageDealt, creditsEarned: this.sim.stats.creditsEarned, timePlayed: this.sim.stats.timePlayed };
     this.audio = audio;
     this.callbacks = callbacks;
     this.renderer = new Renderer(container);
@@ -540,6 +559,11 @@ export class GameSession {
 
     const events = this.sim.drainEvents();
     if (events.length > 0) this.processEvents(events);
+    if (now - this.lastLifetimeSync >= 4000) {
+      this.lastLifetimeSync = now;
+      this.syncLifetimeTotals();
+    }
+    if (events.some((ev) => ev.type === 'waveClear' || ev.type === 'gameOver')) this.syncLifetimeTotals(true);
 
     if (this.sim.status !== 'playing' && !this.finalized) this.finalizeGameOver();
 
@@ -562,6 +586,7 @@ export class GameSession {
 
   destroy(): void {
     if (this.disposed) return;
+    this.syncLifetimeTotals(true);
     this.disposed = true;
     cancelAnimationFrame(this.raf);
     const c = this.renderer.canvas;
@@ -607,7 +632,60 @@ export class GameSession {
   // Events, toasts, game over
   // -------------------------------------------------------------------------
 
+  /** Folds discrete simulation events into the lifelong profile (kills by type, bosses, waves, wins/losses). */
+  private recordLifetimeEvents(events: SimEvent[]): void {
+    const batch: LifetimeBatch = {};
+    const kills: Partial<Record<EnemyType, number>> = {};
+    let maxWave = 0;
+    let wavesCleared = 0;
+    let bossKills = 0;
+    let victories = 0;
+    let defeats = 0;
+    for (const ev of events) {
+      if (ev.type === 'kill') {
+        kills[ev.enemyType] = (kills[ev.enemyType] ?? 0) + 1;
+        if (ev.boss) bossKills++;
+      } else if (ev.type === 'waveStart') {
+        maxWave = Math.max(maxWave, ev.wave);
+      } else if (ev.type === 'waveClear') {
+        wavesCleared++;
+        maxWave = Math.max(maxWave, ev.wave);
+      } else if (ev.type === 'gameOver') {
+        if (ev.victory) victories++;
+        else defeats++;
+      }
+    }
+    if (Object.keys(kills).length > 0) batch.kills = kills;
+    if (bossKills > 0) batch.bossKills = bossKills;
+    if (maxWave > 0) batch.maxWave = maxWave;
+    if (wavesCleared > 0) batch.wavesCleared = wavesCleared;
+    if (victories > 0) batch.victories = victories;
+    if (defeats > 0) batch.defeats = defeats;
+    if (Object.keys(batch).length > 0) recordLifetime(batch);
+  }
+
+  /** Every few seconds, fold cumulative run totals (damage, earnings, play time) into the profile. */
+  private syncLifetimeTotals(force = false): void {
+    const s = this.sim.stats;
+    const dmg = s.damageDealt - this.lifetimeBaseline.damageDealt;
+    const credits = s.creditsEarned - this.lifetimeBaseline.creditsEarned;
+    const seconds = s.timePlayed - this.lifetimeBaseline.timePlayed;
+    if (dmg < 0 || credits < 0 || seconds < 0) {
+      this.lifetimeBaseline = { damageDealt: s.damageDealt, creditsEarned: s.creditsEarned, timePlayed: s.timePlayed };
+      return;
+    }
+    if (!force && dmg < 0.5 && credits < 1 && seconds < 0.5) return;
+    if (dmg < 0.01 && credits < 1 && seconds < 0.01) return;
+    this.lifetimeBaseline = { damageDealt: s.damageDealt, creditsEarned: s.creditsEarned, timePlayed: s.timePlayed };
+    recordLifetime({
+      damageDealt: Math.max(0, dmg),
+      creditsEarned: Math.max(0, Math.round(credits)),
+      playTimeSec: Math.max(0, seconds),
+    });
+  }
+
   private processEvents(events: SimEvent[]): void {
+    this.recordLifetimeEvents(events);
     for (const ev of events) {
       this.renderer.handleEvent(ev);
       switch (ev.type) {
@@ -791,6 +869,8 @@ export class GameSession {
       this.suppressTap = true;
       this.paintingWalls = false;
       this.panning = false;
+      this.deployDragging = false;
+      this.draggingGhost = false;
       const pts = Array.from(this.pointers.values());
       const a = pts[0];
       const b = pts[1];
@@ -802,7 +882,23 @@ export class GameSession {
       this.handleRightClick();
       return;
     }
-    if (this.sim.deploying) return;
+    if (this.sim.deploying) {
+      // On touch, dragging the base preview moves the base itself (two fingers still pan/zoom the camera).
+      if (rec.type !== 'mouse') {
+        this.deployDragging = true;
+        this.suppressTap = true;
+        this.setDeployAnchorFromClient(e.clientX, e.clientY, true);
+      }
+      return;
+    }
+    // Touch-drag on the ghost tower moves the ghost (and its range ring); dragging anywhere else pans the camera.
+    if (this.buildTool && this.buildTool.kind !== 'wall' && rec.type !== 'mouse' && this.ghost && this.pointerHitsGhost(e.clientX, e.clientY)) {
+      this.draggingGhost = true;
+      this.suppressTap = true;
+      this.audio.play('select');
+      this.updateGhostCellFromClient(e.clientX, e.clientY);
+      return;
+    }
     if (this.buildTool && this.buildTool.kind === 'wall' && e.button === 0) {
       // Drag-painting works with mouse, pen and touch (two-finger gestures still pan/zoom).
       this.paintingWalls = true;
@@ -838,6 +934,14 @@ export class GameSession {
       return;
     }
     if (rec && this.pointers.size === 1) {
+      if (this.sim.deploying && this.deployDragging) {
+        this.setDeployAnchorFromClient(e.clientX, e.clientY, true);
+        return;
+      }
+      if (this.draggingGhost) {
+        this.updateGhostCellFromClient(e.clientX, e.clientY);
+        return;
+      }
       if (this.paintingWalls && this.buildTool?.kind === 'wall') {
         const key = this.cellKeyAtClient(e.clientX, e.clientY);
         if (key !== this.lastPaintCell) {
@@ -879,9 +983,19 @@ export class GameSession {
     if (this.pointers.size === 0) {
       this.paintingWalls = false;
       this.panning = false;
+      const wasDeployDrag = this.deployDragging;
+      const wasGhostDrag = this.draggingGhost;
+      this.deployDragging = false;
+      this.draggingGhost = false;
       const suppress = this.suppressTap;
       this.suppressTap = false;
-      if (kind === 'pointerup' && rec && !suppress && rec.button === 0 && this.modal === 'none') this.handleTap(e.clientX, e.clientY);
+      if (kind === 'pointerup' && rec && wasDeployDrag) {
+        this.dropDeployment();
+      } else if (kind === 'pointerup' && rec && wasGhostDrag) {
+        this.dropGhost();
+      } else if (kind === 'pointerup' && rec && !suppress && rec.button === 0 && this.modal === 'none') {
+        this.handleTap(e.clientX, e.clientY);
+      }
       if (e.pointerType === 'mouse') this.updateHoverAt(e.clientX, e.clientY);
     }
   }
@@ -966,12 +1080,85 @@ export class GameSession {
     };
   }
 
-  private setDeployAnchorFromClient(clientX: number, clientY: number): void {
+  private setDeployAnchorFromClient(clientX: number, clientY: number, quiet = false): void {
     const w = this.renderer.screenToWorld(clientX, clientY);
     this.deployAnchor = this.clampDeployAnchor(Math.floor(w.x) - 2, Math.floor(w.y) - 2);
     this.recomputeGhost();
-    this.audio.play('select');
-    this.emitNow();
+    if (!quiet) {
+      this.audio.play('select');
+      this.emitNow();
+    }
+  }
+
+  private dropDeployment(): void {
+    if (!this.sim.deploying) return;
+    const chk = this.sim.canFoundBase(this.deployAnchor.x, this.deployAnchor.y);
+    if (chk.ok) {
+      this.confirmDeployment();
+    } else {
+      this.audio.play('deny');
+      this.deny(chk.reason ?? 'Cannot establish the base there');
+    }
+  }
+
+  private pointerHitsGhost(clientX: number, clientY: number): boolean {
+    const g = this.ghost;
+    if (!g) return false;
+    const w = this.renderer.screenToWorld(clientX, clientY);
+    return pointHitsFootprint(w.x, w.y, g, 0.6);
+  }
+
+  private updateGhostCellFromClient(clientX: number, clientY: number): void {
+    const w = this.renderer.screenToWorld(clientX, clientY);
+    this.hoverCell = ghostCellFromWorld(w.x, w.y);
+    this.recomputeGhost();
+  }
+
+  private findDefaultGhostCell(): { x: number; y: number } | null {
+    const tool = this.buildTool;
+    const base = this.sim.structures.get(this.sim.baseId);
+    if (!tool || !base) return null;
+    const config = tool.kind === 'turret' ? tool.config : undefined;
+    const trap = tool.kind === 'trap' ? tool.trap : undefined;
+    const bx = Math.floor(base.x + base.w / 2);
+    const by = Math.floor(base.y + base.h / 2);
+    // Prefer open ground right next to the base that is visible in the zoomed portrait viewport.
+    const rightX = base.x + base.w;
+    const leftX = base.x - 1;
+    const topY = base.y + base.h;
+    const bottomY = base.y - 1;
+    const preferred: [number, number][] = [
+      [rightX, base.y + base.h - 1],
+      [rightX, base.y],
+      [leftX, base.y + base.h - 1],
+      [leftX, base.y],
+      [base.x + 1, topY + 1],
+      [base.x + 1, bottomY - 1],
+      [base.x + 2, topY + 1],
+      [base.x + 2, bottomY - 1],
+      [rightX + 1, base.y + 1],
+      [leftX - 1, base.y + 1],
+    ];
+    for (const [x, y] of preferred) {
+      if (this.sim.canPlace(tool.kind, x, y, config, trap).ok) return { x, y };
+    }
+    for (let r = 3; r <= 10; r++) {
+      for (let dy = -r; dy <= r; dy++) {
+        for (let dx = -r; dx <= r; dx++) {
+          if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+          if (this.sim.canPlace(tool.kind, bx + dx, by + dy, config, trap).ok) return { x: bx + dx, y: by + dy };
+        }
+      }
+    }
+    return null;
+  }
+
+  private dropGhost(): void {
+    const cell = this.hoverCell;
+    const tool = this.buildTool;
+    if (!cell || !tool || tool.kind === 'wall' || tool.kind === 'trap') return;
+    // Reuse the normal placement path so validation, costs, audio, haptics and toasts stay identical.
+    this.placeAtCell(cell.x, cell.y, false);
   }
 
   private updateHoverAt(clientX: number, clientY: number): void {
@@ -1059,10 +1246,13 @@ export class GameSession {
     if (res.ok) {
       this.audio.play('place');
       haptic(10);
-      if (tool.kind === 'airbase') {
+      // One-tap/drop placement on touch ends the placement mode cleanly; walls keep painting until cancelled.
+      if (tool.kind === 'airbase' || (isCoarsePointer() && tool.kind !== 'wall')) {
         this.buildTool = null;
         this.ghost = null;
         this.hoverInfo = null;
+        this.hoverCell = null;
+        this.draggingGhost = false;
         this.emitNow();
         return true;
       }
@@ -1235,7 +1425,12 @@ export class GameSession {
       this.selection = null;
     }
     this.audio.play('ui');
-    this.refreshHoverAfterCamera();
+    if (isCoarsePointer()) {
+      this.hoverCell = null;
+      this.recomputeGhost();
+    } else {
+      this.refreshHoverAfterCamera();
+    }
     this.emitNow();
   }
 
@@ -1249,7 +1444,12 @@ export class GameSession {
       this.selection = null;
     }
     this.audio.play('ui');
-    this.refreshHoverAfterCamera();
+    if (isCoarsePointer()) {
+      this.hoverCell = null;
+      this.recomputeGhost();
+    } else {
+      this.refreshHoverAfterCamera();
+    }
     this.emitNow();
   }
 
@@ -1283,7 +1483,12 @@ export class GameSession {
       this.selection = null;
     }
     this.audio.play('ui');
-    this.refreshHoverAfterCamera();
+    if (isCoarsePointer()) {
+      this.hoverCell = this.buildTool ? this.findDefaultGhostCell() : null;
+      this.recomputeGhost();
+    } else {
+      this.refreshHoverAfterCamera();
+    }
     this.emitNow();
   }
 
@@ -1296,7 +1501,13 @@ export class GameSession {
     this.selection = null;
     this.ghost = null;
     this.audio.play('ui');
-    if (this.hasLastPointer) this.updateHoverAt(this.lastPointer.x, this.lastPointer.y);
+    if (isCoarsePointer()) {
+      // On touch, show a draggable ghost tower (with its range ring) near the base straight away.
+      this.hoverCell = this.findDefaultGhostCell();
+      this.recomputeGhost();
+    } else if (this.hasLastPointer) {
+      this.updateHoverAt(this.lastPointer.x, this.lastPointer.y);
+    }
     this.emitNow();
   }
 
@@ -1356,7 +1567,12 @@ export class GameSession {
     this.modal = 'none';
     this.selection = null;
     this.audio.play('ui');
-    this.refreshHoverAfterCamera();
+    if (isCoarsePointer()) {
+      this.hoverCell = this.findDefaultGhostCell();
+      this.recomputeGhost();
+    } else {
+      this.refreshHoverAfterCamera();
+    }
     this.emitNow();
   }
 
@@ -1365,7 +1581,9 @@ export class GameSession {
       this.buildTool = null;
       this.ghost = null;
       this.hoverInfo = null;
+      this.hoverCell = null;
       this.paintingWalls = false;
+      this.draggingGhost = false;
       this.emitNow();
     }
   }

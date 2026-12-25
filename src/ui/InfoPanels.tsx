@@ -60,6 +60,7 @@ export function CombatPanel({ combat, rules, wave, onClose, onSelectTower }: Com
 
   return (
     <section className="popover-panel panel-frame panel-combat" role="dialog" aria-modal="false" aria-labelledby="panel-combat-title">
+      <div className="sheet-grabber" aria-hidden="true" />
       <header className="pop-head">
         <div>
           <h2 id="panel-combat-title">Combat</h2>
@@ -217,6 +218,7 @@ export function GuidePanel({ topic, onClose }: GuidePanelProps) {
 
   return (
     <section className="popover-panel panel-frame panel-guide" role="dialog" aria-modal="false" aria-labelledby="panel-guide-title">
+      <div className="sheet-grabber" aria-hidden="true" />
       <header className="pop-head">
         <div>
           <h2 id="panel-guide-title">Field guide</h2>

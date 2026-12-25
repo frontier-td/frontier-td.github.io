@@ -4,6 +4,7 @@ import { CUSTOM_LIMITS, PRESETS, buildRules, makeSeed, sanitizeDraft, type Rules
 import { WALL_COST } from '../sim/content';
 import { formatCredits, formatNumber } from '../format';
 import { IconPlay, IconTrash } from './icons';
+import { ServiceRecord } from './ServiceRecord';
 
 interface MainMenuProps {
   save: SaveGame | null;
@@ -377,6 +378,8 @@ export function MainMenu({ save, saveLoading, onDeploy, onContinue, onDiscardSav
                 <p className="field-help fixed-note">Walls always cost {formatCredits(WALL_COST)}. Starting waves is always free — credits are only spent on construction, upgrades and repairs.</p>
               </section>
             )}
+
+            <ServiceRecord />
           </aside>
         </main>
 

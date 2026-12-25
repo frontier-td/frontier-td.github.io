@@ -2267,6 +2267,10 @@ input[type="checkbox"] {
   font-weight: 600;
 }
 
+.hint-mobile {
+  display: none;
+}
+
 .build-hint-cancel {
   display: none;
   flex: 0 0 auto;
@@ -5313,6 +5317,261 @@ button.build-item:hover:not(:disabled) {
 }
 
 /* ==========================================================================
+   Lifelong service record (main menu)
+   ========================================================================== */
+
+.service-record {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  margin-top: 12px;
+  padding: 14px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-soft);
+  background: rgba(10, 21, 32, 0.82);
+}
+
+.service-record-head {
+  align-items: flex-start;
+}
+
+.service-record-head .overline {
+  margin-bottom: 2px;
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--cyan);
+  font-weight: 600;
+}
+
+.service-record-head h2 {
+  font-family: var(--font-display);
+  font-size: 23px;
+  font-weight: 700;
+  line-height: 1.05;
+  color: var(--text);
+}
+
+.record-medal {
+  flex: 0 0 auto;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--amber-soft);
+  border: 1px solid var(--amber-line);
+  color: var(--amber);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.record-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.record-stats > div {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  padding: 7px 8px;
+  border-radius: 8px;
+  background: rgba(6, 15, 24, 0.5);
+  border: 1px solid var(--border-soft);
+}
+
+.record-stats span {
+  font-size: 10.5px;
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.record-stats b {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.record-types,
+.record-achievements {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.record-types h3,
+.record-section-head h3 {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-2);
+}
+
+.record-type-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 8px;
+}
+
+.record-type {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 7px;
+  border-radius: 6px;
+  background: rgba(6, 15, 24, 0.4);
+  font-size: 11.5px;
+  color: var(--text-2);
+  min-width: 0;
+}
+
+.record-type span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.record-type b {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.record-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.record-section-head span {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--amber);
+  white-space: nowrap;
+}
+
+.achievement-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 252px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.achievement {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border-soft);
+  background: rgba(6, 15, 24, 0.4);
+  opacity: 0.78;
+}
+
+.achievement.unlocked {
+  opacity: 1;
+  border-color: rgba(255, 181, 71, 0.32);
+  background: rgba(46, 32, 12, 0.32);
+}
+
+.achievement-icon {
+  flex: 0 0 auto;
+  width: 20px;
+  text-align: center;
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.achievement.unlocked .achievement-icon {
+  color: var(--amber);
+}
+
+.achievement-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.achievement-text b {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.achievement-text em {
+  font-style: normal;
+  font-size: 10.5px;
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.achievement-bar {
+  display: block;
+  height: 3px;
+  margin-top: 2px;
+  border-radius: 999px;
+  background: rgba(130, 175, 200, 0.16);
+  overflow: hidden;
+}
+
+.achievement-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--amber);
+}
+
+.achievement-progress {
+  flex: 0 0 auto;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.achievement.unlocked .achievement-progress {
+  color: var(--amber);
+}
+
+@media (max-width: 900px) {
+  .service-record {
+    margin-top: 6px;
+    padding: 12px;
+  }
+  .record-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .achievement-list {
+    max-height: none;
+    overflow: visible;
+    padding-right: 0;
+  }
+}
+
+.sheet-grabber {
+  display: none;
+}
+
+/* ==========================================================================
    Mobile native-app experience
    ========================================================================== */
 
@@ -5628,6 +5887,9 @@ button {
   .build-hint .hint-desktop {
     display: none;
   }
+  .build-hint .hint-mobile {
+    display: inline;
+  }
   .build-hint-cancel {
     display: inline-flex;
   }
@@ -5674,21 +5936,23 @@ button {
     box-shadow: 0 -18px 50px rgba(0, 0, 0, 0.62);
     animation: sheetUp 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
   }
-  .panel-build::before,
-  .panel-research::before,
-  .panel-base::before,
-  .panel-credits::before,
-  .panel-wave::before,
-  .panel-settings::before,
-  .panel-guide::before,
-  .panel-combat::before {
-    content: '';
+  .sheet-grabber {
+    display: flex;
     flex: 0 0 auto;
-    width: 38px;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    height: 18px;
+    margin: 3px 0 1px;
+    flex: 0 0 auto;
+    touch-action: none;
+  }
+  .sheet-grabber::after {
+    content: '';
+    width: 40px;
     height: 4px;
     border-radius: 999px;
-    background: rgba(160, 190, 210, 0.34);
-    margin: 8px auto 0;
+    background: rgba(160, 190, 210, 0.36);
   }
   .pop-head {
     padding: 8px 14px 10px;
@@ -5738,14 +6002,9 @@ button {
     box-shadow: 0 -14px 40px rgba(0, 0, 0, 0.58);
     animation: sheetUp 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
   }
-  .context-panel::before {
-    content: '';
-    display: block;
-    width: 38px;
-    height: 4px;
-    margin: -4px auto 2px;
-    border-radius: 999px;
-    background: rgba(160, 190, 210, 0.32);
+  .context-panel .sheet-grabber {
+    height: 16px;
+    margin: 0 0 2px;
   }
 
   /* Deployment sheet on mobile */
@@ -5790,13 +6049,14 @@ button {
     animation: sheetUp 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
   }
   .deploy-card::before {
-    content: '';
-    flex: 0 0 auto;
-    width: 38px;
-    height: 4px;
-    border-radius: 999px;
-    background: rgba(160, 190, 210, 0.34);
-    margin: -2px auto 0;
+    display: none;
+  }
+  .pop-head,
+  .context-head {
+    touch-action: none;
+  }
+  .sheet-dragging {
+    will-change: transform;
   }
   .deploy-card h2 {
     font-size: 23px;

@@ -75,6 +75,7 @@ export function EnemyPanel({ info, focus, onClose, onFocus, onClearFocus, onSele
 
   return (
     <aside className="context-panel panel-frame" aria-label={`Selected enemy: ${info.name}`}>
+      <div className="sheet-grabber" aria-hidden="true" />
       <header className="context-head">
         <div className="context-title">
           <p className="context-kicker">{info.role}{info.air ? ' · Air' : ''}{info.boss ? ' · Boss' : ''}</p>
@@ -409,6 +410,7 @@ export function StructurePanel({
 
   return (
     <aside className="context-panel panel-frame" aria-label={`Selected ${info.kind}: ${title}`}>
+      <div className="sheet-grabber" aria-hidden="true" />
       <header className="context-head">
         <div className="context-title">
           <p className="context-kicker">{kicker}</p>
@@ -576,6 +578,7 @@ export function StructurePanel({
 export function DepositPanel({ info, onClose }: { info: DepositPanelInfo; onClose: () => void }) {
   return (
     <aside className="context-panel panel-frame" aria-label={`Selected resource deposit: ${info.resourceName}`}>
+      <div className="sheet-grabber" aria-hidden="true" />
       <header className="context-head">
         <div className="context-title">
           <p className="context-kicker">Resource deposit · {info.biomeName}</p>
@@ -618,6 +621,7 @@ export function ObstaclePanel({ info, onClose }: { info: ObstaclePanelInfo; onCl
   const ratio = info.maxHp > 0 ? info.hp / info.maxHp : 0;
   return (
     <aside className="context-panel panel-frame" aria-label={`Selected natural formation: ${info.name}`}>
+      <div className="sheet-grabber" aria-hidden="true" />
       <header className="context-head">
         <div className="context-title">
           <p className="context-kicker">Natural formation · {info.biomeName}</p>
