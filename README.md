@@ -104,6 +104,16 @@ The site is a fully static single-page build served at **https://frontier-td.git
 - `public/.nojekyll` is copied to `dist/` so Pages serves the build verbatim.
 - Saves use browser IndexedDB and all game data is bundled locally — no backend required.
 
+### Mobile & PWA
+
+FRONTIER is installable as a standalone app on Android/iOS and tuned for phones:
+
+- `public/manifest.webmanifest` + `public/sw.js` (service worker): standalone display, themed status bar, app icons (192/512/maskable/apple-touch) and an offline app shell. Navigation is network-first; hashed assets are cache-first, so repeat launches are instant and offline play works after the first visit.
+- Native-style mobile shell: compact floating status bar (credits, pause, speed, combat, settings), safe-area-aware top and bottom insets, bottom tab bar for Build/Walls/Research/Base, a floating wave launcher, grabber-style bottom sheets for panels and selection details, and a full-height Field Guide/Combat sheet.
+- Mobile performance profile: canvas pixel ratio capped at 1.5 (instead of 2), MSAA disabled on coarse-pointer devices, reduced explosion particle counts, camera reframed to 19.5 world units tall and zoomed to 1.12× on portrait phones, touch hover/ghost recomputation skipped while dragging, and React HUD snapshots throttled to 160 ms. On a 390×844 DPR-2 emulated phone with 255 structures, 29+ enemies at 3× speed, frame time held 16.7 ms (60 fps) with the simulation averaging ~0.55 ms/update.
+- Touch ergonomics: 44–56 px touch targets, drag-to-paint walls with a finger (two-finger pinch pans/zooms), a mobile "Done" button to cancel placement, light haptic feedback where supported, and no pinch/double-tap page zoom.
+- Keyboard shortcuts are hidden on phones: Settings and Pause field manuals show only touch gestures, build hints drop keyboard instructions, and the tutorial copy is device-neutral.
+
 ## Tests
 
 `npm test` runs deterministic simulation tests covering:

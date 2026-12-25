@@ -110,7 +110,7 @@ interface DamageNumber {
   active: boolean;
 }
 
-const CAM_MIN_ZOOM = 0.42;
+const CAM_MIN_ZOOM = 0.3;
 const CAM_MAX_ZOOM = 2.6;
 const MAX_CHUNK_VIEWS = 48;
 const ROCK_CAP = 1600;
@@ -249,6 +249,9 @@ export class Renderer {
   readonly canvas: HTMLCanvasElement;
   private container: HTMLElement;
   private tex: SpriteTextures;
+  /** Compact device profile (phones/tablets): lower pixel ratio, no MSAA, lighter effects, closer camera. */
+  private readonly lite: boolean;
+  private readonly pixelRatioCap: number;
 
   // Camera (global world coordinates)
   camX = 0;
@@ -318,9 +321,13 @@ export class Renderer {
   constructor(container: HTMLElement) {
     this.container = container;
     this.tex = createTextures();
-    this.webgl = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' });
+    // Phones get a lighter renderer profile: MSAA is expensive on mobile GPUs and 1.5× DPR is already crisp.
+    const coarse = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+    this.lite = coarse || Math.min(window.innerWidth, window.innerHeight) < 700;
+    this.pixelRatioCap = this.lite ? 1.5 : 2;
+    this.webgl = new THREE.WebGLRenderer({ antialias: !this.lite, alpha: false, powerPreference: 'high-performance' });
     this.webgl.setClearColor(0x040a10, 1);
-    this.webgl.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.webgl.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.pixelRatioCap));
     this.canvas = this.webgl.domElement;
     this.canvas.style.display = 'block';
     this.canvas.style.width = '100%';
@@ -437,10 +444,11 @@ export class Renderer {
     const h = Math.max(1, this.container.clientHeight);
     this.width = w;
     this.height = h;
-    this.webgl.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.webgl.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.pixelRatioCap));
     this.webgl.setSize(w, h, false);
     const aspect = w / h;
-    const viewHeight = aspect < 1 ? 27 : 22;
+    // Portrait phones frame fewer cells so towers and enemies read clearly at arm's length.
+    const viewHeight = this.lite && aspect < 0.85 ? 19.5 : aspect < 1 ? 24 : 22;
     this.halfH = viewHeight / 2;
     this.halfW = this.halfH * aspect;
     this.camera.left = -this.halfW;
@@ -1419,7 +1427,9 @@ export class Renderer {
     };
     const cfg = configs[kind] ?? configs.kill;
     const scale = Math.max(0.6, Math.min(2.2, radius));
-    for (let i = 0; i < cfg.count; i++) {
+    // Fewer particles and smaller additive overdraw on phones keep late-wave explosions smooth.
+    const particleCount = this.lite ? Math.max(2, Math.ceil(cfg.count * 0.55)) : cfg.count;
+    for (let i = 0; i < particleCount; i++) {
       const a = Math.random() * Math.PI * 2;
       const sp = cfg.speed * (0.35 + Math.random() * 0.8) * (0.6 + scale * 0.5);
       const col = new THREE.Color(cfg.color);

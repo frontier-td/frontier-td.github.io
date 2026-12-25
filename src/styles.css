@@ -2242,6 +2242,7 @@ input[type="checkbox"] {
 }
 
 .build-hint {
+  pointer-events: auto;
   align-self: flex-start;
   display: flex;
   align-items: center;
@@ -2263,6 +2264,22 @@ input[type="checkbox"] {
 
 .build-hint b {
   color: var(--cyan);
+  font-weight: 600;
+}
+
+.build-hint-cancel {
+  display: none;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  min-height: 34px;
+  padding: 0 12px;
+  margin-left: auto;
+  border-radius: 10px;
+  border: 1px solid rgba(66, 221, 245, 0.32);
+  background: rgba(66, 221, 245, 0.12);
+  color: var(--cyan);
+  font-size: 12px;
   font-weight: 600;
 }
 
@@ -5295,8 +5312,558 @@ button.build-item:hover:not(:disabled) {
   }
 }
 
+/* ==========================================================================
+   Mobile native-app experience
+   ========================================================================== */
+
+html,
+body {
+  overscroll-behavior: none;
+}
+
+body {
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+input,
+textarea {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+button {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+@supports (height: 100dvh) {
+  html,
+  body,
+  #root {
+    height: 100dvh;
+  }
+}
+
+@keyframes sheetUp {
+  from {
+    transform: translateY(22px);
+    opacity: 0.55;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+@media (max-width: 900px) {
+  :root {
+    --hud-top-gap: 126px;
+    --bottom-bar-space: 146px;
+  }
+
+  .game-root {
+    height: 100dvh;
+  }
+
+  .battlefield {
+    touch-action: none;
+  }
+
+  /* Compact floating status bar */
+  .hud-top {
+    top: calc(6px + var(--safe-top));
+    left: 6px;
+    right: 6px;
+    padding: 7px 8px;
+    gap: 6px 8px;
+    border-radius: 17px;
+    background: rgba(6, 15, 24, 0.94);
+    border-color: rgba(130, 175, 200, 0.18);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.38);
+  }
+  .hud-top .hud-brand {
+    display: none;
+  }
+  .hud-left {
+    gap: 0;
+  }
+  .credits-button {
+    min-height: 38px;
+    padding: 3px 12px 3px 4px;
+    gap: 7px;
+    border-radius: 12px;
+    background: rgba(8, 20, 30, 0.88);
+    border-color: rgba(130, 175, 200, 0.16);
+  }
+  .credit-icon {
+    width: 28px;
+    height: 28px;
+    font-size: 14px;
+  }
+  .credit-amount {
+    font-size: 15px;
+    font-weight: 700;
+  }
+  .hud-right {
+    gap: 4px;
+  }
+  .hud-right .ctl-info {
+    display: none;
+  }
+  .hud-top .icon-btn,
+  .hud-top .combat-btn {
+    width: 37px;
+    height: 37px;
+    border-radius: 12px;
+    background: rgba(8, 20, 30, 0.88);
+    border-color: rgba(130, 175, 200, 0.16);
+  }
+  .speed-group {
+    padding: 2px;
+    border-radius: 12px;
+    background: rgba(8, 20, 30, 0.88);
+    border-color: rgba(130, 175, 200, 0.16);
+  }
+  .speed-btn {
+    min-width: 30px;
+    height: 31px;
+    padding: 0 5px;
+    border-radius: 8px;
+    font-size: 11.5px;
+  }
+  .hud-center {
+    justify-self: stretch;
+    justify-content: stretch;
+    width: 100%;
+    gap: 6px;
+  }
+  .hud-center .hud-metric {
+    flex: 1 1 0;
+    width: auto;
+    max-width: none;
+  }
+  .hud-center .base-metric {
+    flex: 1.05 1 0;
+  }
+  .hud-center .wave-metric {
+    flex: 1 1 0;
+  }
+  .hud-metric {
+    min-height: 43px;
+    padding: 4px 9px;
+    border-radius: 12px;
+    justify-content: center;
+  }
+  .hud-metric-label {
+    font-size: 10.5px;
+  }
+  .base-metric .hud-metric-value {
+    font-size: 12px;
+  }
+  .wave-metric .hud-metric-label {
+    font-size: 12.5px;
+  }
+  .wave-metric .hud-metric-value {
+    font-size: 10.5px;
+  }
+
+  /* Compact contextual tutorial tip */
+  .tutorial-prompt {
+    top: calc(var(--hud-top-gap) + 2px);
+    left: 8px;
+    right: 8px;
+    padding: 8px 10px;
+    gap: 8px;
+    border-radius: 16px;
+    background: rgba(7, 17, 27, 0.95);
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.36);
+  }
+  .tutorial-copy {
+    min-width: 0;
+  }
+  .tutorial-copy b {
+    font-size: 12px;
+  }
+  .tutorial-copy p {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    font-size: 11px;
+    line-height: 1.4;
+  }
+  .tutorial-actions {
+    gap: 4px;
+  }
+  .tutorial-actions .btn {
+    min-height: 38px;
+    padding: 0 11px;
+    border-radius: 11px;
+    font-size: 12px;
+  }
+  .tutorial-prompt .icon-btn {
+    width: 34px;
+    height: 34px;
+    min-width: 34px;
+    min-height: 34px;
+  }
+  .paused-banner {
+    top: calc(var(--hud-top-gap) + 6px);
+  }
+
+  /* Native tab bar pinned to the bottom edge */
+  .hud-bottom {
+    left: 0;
+    right: 0;
+    bottom: 0;
+    gap: 0;
+  }
+  .bottom-row {
+    display: contents;
+  }
+  .action-bar {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 14;
+    gap: 2px;
+    padding: 5px 6px calc(5px + var(--safe-bottom));
+    border-radius: 20px 20px 0 0;
+    border-top: 1px solid rgba(130, 175, 200, 0.17);
+    background: rgba(6, 14, 22, 0.975);
+    box-shadow: 0 -12px 32px rgba(0, 0, 0, 0.45);
+  }
+  .action-btn {
+    flex: 1 1 0;
+    min-height: 56px;
+    flex-direction: column;
+    gap: 3px;
+    justify-content: center;
+    padding: 5px 4px;
+    border-radius: 13px;
+    font-size: 11px;
+    letter-spacing: 0.2px;
+  }
+  .action-btn svg {
+    width: 22px;
+    height: 22px;
+  }
+  .action-btn.active {
+    background: rgba(66, 221, 245, 0.13);
+    border-color: rgba(66, 221, 245, 0.25);
+    color: var(--cyan);
+  }
+
+  /* Floating wave launcher above the tab bar */
+  .wave-dock {
+    position: fixed;
+    right: 12px;
+    bottom: calc(82px + var(--safe-bottom));
+    z-index: 13;
+    width: auto;
+    max-width: calc(100vw - 24px);
+    padding: 5px;
+    gap: 4px;
+    border-radius: 19px;
+    border: 1px solid rgba(130, 175, 200, 0.2);
+    background: rgba(8, 19, 29, 0.97);
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.5);
+  }
+  .wave-dock .wave-meta {
+    flex: 0 0 auto;
+    padding: 4px 10px;
+    border-radius: 13px;
+  }
+  .wave-dock .wave-meta b {
+    font-size: 12px;
+  }
+  .wave-dock .wave-meta em {
+    font-size: 10.5px;
+  }
+  .wave-dock .btn.launch {
+    flex: 0 0 auto;
+    min-height: 46px;
+    padding: 0 16px;
+    border-radius: 14px;
+    font-size: 14px;
+  }
+  .wave-status-btn {
+    min-height: 46px;
+    padding: 5px 13px 5px 7px;
+    border-radius: 15px;
+  }
+  .wave-status-copy b {
+    font-size: 12px;
+  }
+  .wave-status-copy em {
+    font-size: 10.5px;
+  }
+
+  .build-hint {
+    position: fixed;
+    left: 10px;
+    right: 10px;
+    bottom: calc(146px + var(--safe-bottom));
+    z-index: 13;
+    align-self: auto;
+    flex-wrap: nowrap;
+    align-items: center;
+    justify-content: center;
+    max-width: 440px;
+    margin: 0 auto;
+    padding: 8px 10px 8px 11px;
+    border-radius: 14px;
+    background: rgba(7, 17, 27, 0.96);
+    font-size: 11.5px;
+  }
+  .build-hint-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    line-height: 1.35;
+  }
+  .build-hint .hint-desktop {
+    display: none;
+  }
+  .build-hint-cancel {
+    display: inline-flex;
+  }
+  .toasts {
+    position: fixed;
+    left: 10px;
+    right: 10px;
+    bottom: calc(150px + var(--safe-bottom));
+    /* Below sheets/drawers so notifications never cover the panel the player is using. */
+    z-index: 23;
+    width: auto;
+    max-width: none;
+    transform: none;
+    align-items: center;
+  }
+  .hud:has(.build-hint) .toasts {
+    bottom: calc(214px + var(--safe-bottom));
+  }
+  .toast {
+    max-width: 100%;
+    padding: 8px 12px;
+    border-radius: 12px;
+    font-size: 12px;
+  }
+
+  /* Native bottom-sheet popovers */
+  .panel-build,
+  .panel-research,
+  .panel-base,
+  .panel-credits,
+  .panel-wave,
+  .panel-settings {
+    position: fixed;
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: auto;
+    max-height: 72dvh;
+    border-radius: 22px 22px 0 0;
+    border-bottom: 0;
+    padding-bottom: calc(8px + var(--safe-bottom));
+    background: rgba(7, 17, 27, 0.985);
+    box-shadow: 0 -18px 50px rgba(0, 0, 0, 0.62);
+    animation: sheetUp 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  .panel-build::before,
+  .panel-research::before,
+  .panel-base::before,
+  .panel-credits::before,
+  .panel-wave::before,
+  .panel-settings::before,
+  .panel-guide::before,
+  .panel-combat::before {
+    content: '';
+    flex: 0 0 auto;
+    width: 38px;
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(160, 190, 210, 0.34);
+    margin: 8px auto 0;
+  }
+  .pop-head {
+    padding: 8px 14px 10px;
+  }
+  .pop-head h2 {
+    font-size: 20px;
+  }
+  .pop-body {
+    padding: 10px 14px 14px;
+  }
+
+  /* Full-height guide and combat sheets */
+  .panel-guide,
+  .panel-combat {
+    position: fixed;
+    top: calc(12px + var(--safe-top));
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: auto;
+    max-height: none;
+    transform: none;
+    border-radius: 22px 22px 0 0;
+    border-bottom: 0;
+    padding-bottom: calc(6px + var(--safe-bottom));
+    background: rgba(7, 17, 27, 0.99);
+    box-shadow: 0 -18px 50px rgba(0, 0, 0, 0.62);
+    animation: sheetUp 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+
+  /* Selected structure / deposit / obstacle sheet above the tab bar */
+  .context-dock {
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: calc(76px + var(--safe-bottom));
+    z-index: 24;
+    width: auto;
+    max-height: 54dvh;
+    padding: 0 6px;
+  }
+  .context-panel {
+    padding: 11px 14px 14px;
+    border-radius: 20px;
+    background: rgba(7, 17, 27, 0.985);
+    border-color: rgba(130, 175, 200, 0.2);
+    box-shadow: 0 -14px 40px rgba(0, 0, 0, 0.58);
+    animation: sheetUp 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  .context-panel::before {
+    content: '';
+    display: block;
+    width: 38px;
+    height: 4px;
+    margin: -4px auto 2px;
+    border-radius: 999px;
+    background: rgba(160, 190, 210, 0.32);
+  }
+
+  /* Deployment sheet on mobile */
+  .deploy-top {
+    top: calc(6px + var(--safe-top));
+    left: 6px;
+    right: 6px;
+    min-height: 44px;
+    padding: 6px 10px;
+    border-radius: 16px;
+    background: rgba(6, 15, 24, 0.94);
+  }
+  .deploy-top .hud-brand {
+    display: flex;
+    gap: 8px;
+  }
+  .deploy-top .hud-logo {
+    display: inline-flex;
+  }
+  .deploy-top .hud-logo svg {
+    width: 26px;
+    height: 26px;
+  }
+  .deploy-top .hud-brand-name {
+    display: inline;
+    font-size: 15px;
+    letter-spacing: 0.14em;
+  }
+  .deploy-card {
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: auto;
+    transform: none;
+    max-height: 52dvh;
+    padding: 10px 14px calc(12px + var(--safe-bottom));
+    gap: 9px;
+    border-radius: 22px 22px 0 0;
+    border-bottom: 0;
+    background: rgba(7, 17, 27, 0.985);
+    box-shadow: 0 -18px 50px rgba(0, 0, 0, 0.62);
+    animation: sheetUp 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  .deploy-card::before {
+    content: '';
+    flex: 0 0 auto;
+    width: 38px;
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(160, 190, 210, 0.34);
+    margin: -2px auto 0;
+  }
+  .deploy-card h2 {
+    font-size: 23px;
+  }
+  .deploy-instruction {
+    font-size: 12px;
+  }
+  .deploy-actions .btn {
+    min-height: 46px;
+    border-radius: 13px;
+  }
+
+  /* Comfortable touch targets */
+  .btn {
+    min-height: 44px;
+    border-radius: 12px;
+  }
+  .btn.small {
+    min-height: 38px;
+  }
+  .pop-head .icon-btn,
+  .context-head .icon-btn,
+  .modal-head .icon-btn,
+  .panel-guide .icon-btn,
+  .panel-combat .icon-btn {
+    min-width: 40px;
+    min-height: 40px;
+  }
+  .build-item {
+    padding: 11px;
+    gap: 11px;
+    border-radius: 14px;
+  }
+  .build-item-icon {
+    width: 42px;
+    height: 42px;
+    border-radius: 12px;
+  }
+  select {
+    min-height: 44px;
+  }
+  .upgrade-btn {
+    min-height: 40px;
+  }
+  .field-help,
+  .info-box p,
+  .build-item-desc {
+    font-size: 12px;
+  }
+
+  /* On phones/touch layouts, only show touch gestures — never keyboard shortcut rows. */
+  .manual-row.key-row,
+  .controls-grid .key-row {
+    display: none;
+  }
+
+  .btn:active,
+  .action-btn:active,
+  .build-item:active,
+  .speed-btn:active,
+  .icon-btn:active {
+    transform: scale(0.97);
+  }
+}
+
 @media (max-width: 380px) {
-  .hud-brand {
+  .hud-top .hud-brand {
     display: none;
   }
   .deploy-chip {

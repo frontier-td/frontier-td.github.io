@@ -694,6 +694,8 @@ interface SettingsPanelProps {
   onSave: () => void;
 }
 
+const TOUCH_MANUAL_KEYS = new Set(['Click / tap', 'Drag', 'Wheel / pinch']);
+
 const MANUAL_ROWS: [string, string][] = [
   ['Click / tap', 'Select an enemy, structure, deposit or obstacle, or place a structure'],
   ['Drag', 'Pan the battlefield'],
@@ -762,7 +764,7 @@ export function SettingsPanel({ snap, tutorialEnabled, onToggleTutorial, onToggl
         <h3 className="section-label">Field manual</h3>
         <div className="manual-list">
           {MANUAL_ROWS.map(([keys, text]) => (
-            <div className="manual-row" key={keys}>
+            <div className={`manual-row ${TOUCH_MANUAL_KEYS.has(keys) ? 'touch-row' : 'key-row'}`} key={keys}>
               <kbd>{keys}</kbd>
               <span>{text}</span>
             </div>

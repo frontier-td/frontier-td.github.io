@@ -232,20 +232,21 @@ export function PauseMenu({ snap, onResume, onSave, onToggleAudio, onQuit }: Pau
         <div className="pause-controls">
           <h3>Field manual</h3>
           <div className="controls-grid">
-            <span><kbd>Click / tap</kbd> Select or place</span>
-            <span><kbd>B</kbd> Build</span>
-            <span><kbd>Q</kbd> Walls</span>
-            <span><kbd>R</kbd> Research</span>
-            <span><kbd>C</kbd> Base</span>
-            <span><kbd>E</kbd> Turret Workshop</span>
-            <span><kbd>F</kbd> Focus Target</span>
-            <span><kbd>X</kbd> Cancel focus order</span>
-            <span><kbd>Space</kbd> Pause or resume</span>
-            <span><kbd>Enter</kbd> Start next wave</span>
-            <span><kbd>WASD</kbd> Pan camera</span>
-            <span><kbd>Wheel / pinch</kbd> Zoom</span>
-            <span><kbd>Esc</kbd> Cancel or close</span>
-            <span><kbd>Right-click</kbd> Cancel or deselect</span>
+            <span className="touch-row"><kbd>Click / tap</kbd> Select or place</span>
+            <span className="touch-row"><kbd>Drag</kbd> Pan the battlefield</span>
+            <span className="touch-row"><kbd>Wheel / pinch</kbd> Zoom</span>
+            <span className="key-row"><kbd>B</kbd> Build</span>
+            <span className="key-row"><kbd>Q</kbd> Walls</span>
+            <span className="key-row"><kbd>R</kbd> Research</span>
+            <span className="key-row"><kbd>C</kbd> Base</span>
+            <span className="key-row"><kbd>E</kbd> Turret Workshop</span>
+            <span className="key-row"><kbd>F</kbd> Focus Target</span>
+            <span className="key-row"><kbd>X</kbd> Cancel focus order</span>
+            <span className="key-row"><kbd>Space</kbd> Pause or resume</span>
+            <span className="key-row"><kbd>Enter</kbd> Start next wave</span>
+            <span className="key-row"><kbd>WASD</kbd> Pan camera</span>
+            <span className="key-row"><kbd>Esc</kbd> Cancel or close</span>
+            <span className="key-row"><kbd>Right-click</kbd> Cancel or deselect</span>
           </div>
           <p className="panel-note">
             The simulation pauses while this menu is open. Starting or advancing a wave never costs credits, and there are no upkeep charges. Saves are stored locally on this device; the game autosaves after every cleared wave.

@@ -52,14 +52,14 @@ function buildHint(snap: Snapshot): { label: string; text: string } | null {
   const tool = snap.buildTool;
   if (!tool) return null;
   if (tool.kind === 'wall') {
-    return { label: `Wall · ${formatCredits(snap.wallCost)}`, text: 'Click or drag on the grid to place walls.' };
+    return { label: `Wall · ${formatCredits(snap.wallCost)}`, text: 'Click or drag across the grid to place walls.' };
   }
   if (tool.kind === 'airbase') {
     return { label: `Airbase · ${formatCredits(AIRBASE_COST)}`, text: 'Click a clear 4×3 area to place the Airbase.' };
   }
   if (tool.kind === 'trap') {
     const trap = TRAP_DEFS[tool.trap];
-    return { label: `${trap.name} · ${formatCredits(trap.cost)}`, text: 'Click any open cell to lay a trap. Narrow paths catch the most enemies. Right-click or Esc to cancel.' };
+    return { label: `${trap.name} · ${formatCredits(trap.cost)}`, text: 'Click any open cell to lay it. Narrow paths catch the most enemies.' };
   }
   const weapon = WEAPONS[tool.config.weaponId];
   return { label: `${weapon.name} turret · ${formatCredits(turretCost(tool.config))}`, text: 'Click a clear grid cell to place the turret.' };
@@ -576,9 +576,12 @@ export function GameScreen({ rules, save, audio, onExit, onRestart }: GameScreen
             {placing && (
               <div className={`build-hint ${snap.hover && !snap.hover.valid ? 'invalid' : ''}`} role="status">
                 <span className="build-hint-text">
-                  <b>Placing {placing.label}</b> — {placing.text} Right-click or Esc to cancel.
+                  <b>Placing {placing.label}</b> — {placing.text} <span className="hint-desktop">Right-click or Esc to cancel.</span>
                 </span>
                 {snap.hover && !snap.hover.valid && snap.hover.reason && <span className="build-hint-reason">{snap.hover.reason}</span>}
+                <button type="button" className="build-hint-cancel" onClick={() => s.cancelBuild()}>
+                  Done
+                </button>
               </div>
             )}
             <div className="bottom-row">

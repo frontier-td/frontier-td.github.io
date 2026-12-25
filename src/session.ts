@@ -361,6 +361,17 @@ const TOWER_MODIFIERS: ModifierId[] = ['none', 'incendiary', 'cryo'];
 const POLICIES: Policy[] = ['closest', 'strongest', 'weakest', 'fastest', 'siege_first'];
 const DMG_PREF_KEY = 'frontier-damage-numbers';
 
+/** Light haptic tick on devices that support the Vibration API (Android Chrome, etc.). */
+function haptic(pattern: number | number[]): void {
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') navigator.vibrate(pattern);
+  } catch {
+    // Haptics are a progressive enhancement only.
+  }
+}
+
+const mobileLayout = (): boolean => window.innerWidth < 900;
+
 function accuracyLabel(shotsFired: number, shotsHit: number): number | null {
   if (shotsFired <= 0) return null;
   return Math.max(0, Math.min(1, shotsHit / shotsFired));
@@ -444,12 +455,12 @@ export class GameSession {
     } else if (this.sim.deploying) {
       const defaultAnchor = this.sim.findValidBaseAnchor(-2, -2);
       this.deployAnchor = defaultAnchor ?? { x: -2, y: -2 };
-      const deployZoom = window.innerWidth < 900 ? 0.5 : 0.78;
-      // Frame the base preview in the clear strip above the deployment card.
-      this.renderer.setCameraState(0, window.innerWidth < 900 ? -6.5 : -3.2, deployZoom);
+      const deployZoom = mobileLayout() ? 0.5 : 0.78;
+      // Frame the base preview in the clear strip above the mobile deployment sheet.
+      this.renderer.setCameraState(0, mobileLayout() ? -8.5 : -3.2, deployZoom);
     } else {
       const base = this.sim.getBase();
-      this.renderer.setCameraState(base.x + base.w / 2, base.y + base.h / 2, window.innerWidth < 900 ? 0.85 : 1);
+      this.renderer.setCameraState(base.x + base.w / 2, base.y + base.h / 2, mobileLayout() ? 1.12 : 1);
     }
 
     this.boundHandlers = {
@@ -544,7 +555,9 @@ export class GameSession {
     this.renderer.render(this.sim, renderState, dt, now / 1000, this.sim.status);
 
     const dirty = this.sim.status !== 'playing' || events.length > 0;
-    if (dirty || now - this.lastEmit > 110) this.emit();
+    // Mobile HUD refreshes a little less often to keep React off the frame budget on phones.
+    const emitEvery = mobileLayout() ? 160 : 110;
+    if (dirty || now - this.lastEmit > emitEvery) this.emit();
   };
 
   destroy(): void {
@@ -619,6 +632,7 @@ export class GameSession {
           break;
         case 'baseHit':
           this.baseFlash++;
+          haptic(35);
           this.audio.play('alarm');
           break;
         case 'wallHit':
@@ -656,9 +670,11 @@ export class GameSession {
           break;
         case 'waveStart':
           this.waveFlash++;
+          haptic(18);
           this.audio.play('wave');
           break;
         case 'waveClear':
+          haptic([12, 28, 12]);
           this.pushToast(`Wave ${ev.wave} cleared · +£${ev.bonus} bonus · territory expanded`, 'good');
           this.audio.play('upgrade');
           void this.autoSave();
@@ -698,6 +714,7 @@ export class GameSession {
     if (this.lastDeny.text === text && now - this.lastDeny.at < 900) return;
     this.lastDeny = { text, at: now };
     this.pushToast(text, 'warn');
+    haptic(22);
     if (sound) this.audio.play('deny');
   }
 
@@ -786,7 +803,8 @@ export class GameSession {
       return;
     }
     if (this.sim.deploying) return;
-    if (this.buildTool && this.buildTool.kind === 'wall' && e.pointerType === 'mouse' && e.button === 0) {
+    if (this.buildTool && this.buildTool.kind === 'wall' && e.button === 0) {
+      // Drag-painting works with mouse, pen and touch (two-finger gestures still pan/zoom).
       this.paintingWalls = true;
       this.suppressTap = true;
       this.tryPlaceAtClient(e.clientX, e.clientY, true);
@@ -817,7 +835,6 @@ export class GameSession {
       this.panning = true;
       this.suppressTap = true;
       this.pinch = { dist, midX, midY };
-      this.updateHoverAt(e.clientX, e.clientY);
       return;
     }
     if (rec && this.pointers.size === 1) {
@@ -838,7 +855,8 @@ export class GameSession {
         }
       }
     }
-    this.updateHoverAt(e.clientX, e.clientY);
+    // Hover previews are a mouse affordance; touch taps act directly, so skip ghost recomputation while dragging/pinching.
+    if (e.pointerType === 'mouse') this.updateHoverAt(e.clientX, e.clientY);
   }
 
   private onPointerUp(e: PointerEvent, kind: 'pointerup' | 'pointercancel'): void {
@@ -1040,6 +1058,7 @@ export class GameSession {
     const res = this.sim.placeStructure(tool.kind, cx, cy, config, trap);
     if (res.ok) {
       this.audio.play('place');
+      haptic(10);
       if (tool.kind === 'airbase') {
         this.buildTool = null;
         this.ghost = null;
@@ -1178,7 +1197,7 @@ export class GameSession {
     if (!this.sim.deploying) return;
     const anchor = this.sim.findValidBaseAnchor(-2, -2) ?? { x: -2, y: -2 };
     this.deployAnchor = anchor;
-    this.renderer.setCameraState(0, window.innerWidth < 900 ? -6.5 : -3.2, window.innerWidth < 900 ? 0.5 : 0.78);
+    this.renderer.setCameraState(0, mobileLayout() ? -8.5 : -3.2, mobileLayout() ? 0.5 : 0.78);
     this.recomputeGhost();
     this.emitNow();
   }
@@ -1191,9 +1210,10 @@ export class GameSession {
       return;
     }
     this.audio.play('place');
+    haptic(15);
     const base = this.sim.getBase();
     this.paused = false;
-    this.renderer.setCameraState(base.x + base.w / 2, base.y + base.h / 2, window.innerWidth < 900 ? 0.85 : 1);
+    this.renderer.setCameraState(base.x + base.w / 2, base.y + base.h / 2, mobileLayout() ? 1.12 : 1);
     this.hoverCell = null;
     this.ghost = null;
     this.hoverInfo = null;

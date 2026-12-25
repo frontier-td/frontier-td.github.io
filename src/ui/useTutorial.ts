@@ -45,7 +45,7 @@ const STEP_ORDER: TutorialStepId[] = [
 const STEP_COPY: Record<TutorialStepId, { title: string; body: string; actionLabel: string | null; action: TutorialActionKind | null }> = {
   build_turret: {
     title: 'Build your first turret',
-    body: 'Open Build, choose a turret and click a clear grid cell near the base. You can right-click or press Esc to cancel placement.',
+    body: 'Open Build, choose a turret and tap a clear cell near the base. Tap Done any time to cancel placement.',
     actionLabel: 'Open Build',
     action: 'open_build',
   },
