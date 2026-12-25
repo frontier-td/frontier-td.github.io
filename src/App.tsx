@@ -4,6 +4,7 @@ import { AudioFx } from './audio/audio';
 import { deleteSaveFromDb, loadGameFromDb } from './save/db';
 import { MainMenu } from './ui/MainMenu';
 import { GameScreen } from './ui/GameScreen';
+import { useSettings } from './settings';
 
 type Screen =
   | { kind: 'menu' }
@@ -21,6 +22,15 @@ export default function App() {
     audioRef.current = a;
   }
   const audio = audioRef.current;
+  const settings = useSettings();
+
+  // Keep the audio layer, motion preference and document chrome in sync with central settings.
+  useEffect(() => {
+    audio.enabled = settings.sound;
+  }, [audio, settings.sound]);
+  useEffect(() => {
+    document.documentElement.dataset.motion = settings.reducedMotion ? 'reduce' : 'full';
+  }, [settings.reducedMotion]);
 
   const [screen, setScreen] = useState<Screen>({ kind: 'menu' });
   const [save, setSave] = useState<SaveGame | null>(null);

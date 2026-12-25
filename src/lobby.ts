@@ -1,0 +1,247 @@
+import type { GameRules } from './sim/types';
+import { buildRules, type RulesDraft } from './sim/rules';
+
+// ---------------------------------------------------------------------------
+// Lobby state, player identity and game-mode catalogues.
+//
+// Pure data and helpers only: UI components read from here instead of
+// duplicating mode, server or identity rules.
+// ---------------------------------------------------------------------------
+
+export type LobbySection = 'play' | 'research' | 'mods' | 'settings';
+export type LobbyMode = 'solo' | 'multiplayer';
+export type SoloMode = 'career' | 'arcade';
+export type ArcadeGameType = 'quick-survival' | 'endless' | 'daily';
+export type MultiplayerServerType = 'community' | 'official';
+export type MultiplayerMode = 'team-survival' | 'pvp' | 'team-vs-team' | 'pve';
+export type LobbyScene = 'grassland' | 'forest' | 'desert' | 'snow' | 'battlefield';
+
+export interface PlayerIdentity {
+  id: string;
+  displayName: string;
+  /** Identifier for a built-in default avatar; future accounts can supply a URL or asset id. */
+  avatar: string;
+}
+
+export interface LobbyState {
+  activeSection: LobbySection;
+  mode: LobbyMode;
+  soloMode: SoloMode;
+  arcadeType: ArcadeGameType;
+  multiplayerServerType: MultiplayerServerType;
+  multiplayerMode: MultiplayerMode;
+  selectedServerId?: string;
+}
+
+export const DEFAULT_PLAYER_IDENTITY: PlayerIdentity = {
+  id: 'local-demoplayer',
+  displayName: 'DemoPlayer',
+  avatar: 'default',
+};
+
+export const DEFAULT_LOBBY_STATE: LobbyState = {
+  activeSection: 'play',
+  mode: 'solo',
+  soloMode: 'career',
+  arcadeType: 'quick-survival',
+  multiplayerServerType: 'community',
+  multiplayerMode: 'team-survival',
+};
+
+export const NAV_ITEMS: ReadonlyArray<{ id: LobbySection; label: string; description: string }> = [
+  { id: 'play', label: 'Play', description: 'Lobby and game modes' },
+  { id: 'research', label: 'Research', description: 'Weapons, upgrades and field technology' },
+  { id: 'mods', label: 'Mods', description: 'Community content and Mod Studio' },
+  { id: 'settings', label: 'Settings', description: 'Graphics, performance and interface' },
+];
+
+export interface SoloModeOption {
+  id: SoloMode;
+  name: string;
+  kicker: string;
+  blurb: string;
+  detail: string;
+}
+
+export const SOLO_MODES: readonly SoloModeOption[] = [
+  {
+    id: 'career',
+    name: 'Career',
+    kicker: 'Long-term progression',
+    blurb: 'Build a lasting command and advance through increasingly dangerous campaigns.',
+    detail:
+      'Career is the long-form frontier experience: persistent progression, research and unlocks, custom tower development, harder challenges and long-term objectives. Every campaign can be tuned before deployment.',
+  },
+  {
+    id: 'arcade',
+    name: 'Arcade',
+    kicker: 'Short-session battles',
+    blurb: 'Jump into a compact challenge with clear rules and a fresh battlefield.',
+    detail:
+      'Arcade distils the defence game into focused sessions. Quick formats such as Endless and the Daily Challenge are playable today; more variants are in development.',
+  },
+];
+
+export interface ArcadeTypeOption {
+  id: ArcadeGameType;
+  name: string;
+  blurb: string;
+  detail: string;
+  /** Short rule strip shown in the lobby. */
+  meta: string;
+  draft: RulesDraft;
+  dailySeed?: boolean;
+}
+
+export const ARCADE_TYPES: readonly ArcadeTypeOption[] = [
+  {
+    id: 'quick-survival',
+    name: 'Quick Survival',
+    blurb: 'Ten waves. One compact defence. No aircraft.',
+    detail: 'A complete ten-wave stand with standard credits and a fixed 2,000-health command base. Ideal for a first Arcade run.',
+    meta: '10 waves · Recruit-equivalent economy',
+    draft: { startingCredits: 900, baseHealth: 2000, totalWaves: 10, aircraftEnabled: false, enemyScaling: 1.0 },
+  },
+  {
+    id: 'endless',
+    name: 'Endless',
+    blurb: 'No final wave. See how long the line holds.',
+    detail: 'The assault never ends. Waves keep scaling, bosses keep arriving, and the only question is how many you can repel.',
+    meta: 'Endless waves · Standard economy',
+    draft: { startingCredits: 900, baseHealth: 2200, totalWaves: 0, aircraftEnabled: false, enemyScaling: 1.05 },
+  },
+  {
+    id: 'daily',
+    name: 'Daily Challenge',
+    blurb: 'One fixed battlefield. The same fight for everyone today.',
+    detail: 'A twelve-wave challenge with a stable daily seed and slightly sharper enemies. The battlefield is identical for every player until the next day.',
+    meta: '12 waves · Seeded daily · Sharper enemies',
+    draft: { startingCredits: 850, baseHealth: 2000, totalWaves: 12, aircraftEnabled: false, enemyScaling: 1.1 },
+    dailySeed: true,
+  },
+];
+
+/** Formats that are planned but not playable yet — never rendered as clickable options. */
+export const UPCOMING_ARCADE: readonly { name: string; note: string }[] = [
+  { name: 'Speedrun', note: 'Timed formats' },
+  { name: 'Boss Rush', note: 'Boss gauntlets' },
+  { name: 'Challenges', note: 'Rule modifiers' },
+];
+
+export const MULTIPLAYER_MODES: readonly { id: MultiplayerMode; name: string; blurb: string }[] = [
+  { id: 'team-survival', name: 'Team Survival', blurb: 'Pool credits and hold a shared base together.' },
+  { id: 'pvp', name: 'PvP', blurb: 'Head-to-head battlefield duels.' },
+  { id: 'team-vs-team', name: 'Team vs Team', blurb: 'Coordinated squad against squad.' },
+  { id: 'pve', name: 'PvE / Co-op', blurb: 'Take on the frontier assault as a fireteam.' },
+];
+
+export interface ServerTypeOption {
+  id: MultiplayerServerType;
+  name: string;
+  kicker: string;
+  blurb: string;
+  detail: string;
+  availability: string;
+}
+
+export const SERVER_TYPES: readonly ServerTypeOption[] = [
+  {
+    id: 'community',
+    name: 'Community Servers',
+    kicker: 'Open to everyone',
+    blurb: 'Player-hosted battles, custom rules and community modpacks. No premium account required.',
+    detail:
+      'Community servers are hosted by players and will support server browsing, availability, supported modes, required modpacks and direct connection where supported. Hosting and server browsing are not implemented in this build.',
+    availability: 'Server browser and direct connection are not available in this build.',
+  },
+  {
+    id: 'official',
+    name: 'Official Servers',
+    kicker: 'Premium matchmaking',
+    blurb: 'Managed matchmaking on official infrastructure for consistent, ranked-ready play.',
+    detail:
+      'Official servers will use premium authentication and managed matchmaking for supported modes. Premium accounts and official matchmaking do not exist yet.',
+    availability: 'Official matchmaking requires premium authentication, which is not available yet.',
+  },
+];
+
+export function arcadeType(id: ArcadeGameType): ArcadeTypeOption {
+  return ARCADE_TYPES.find((t) => t.id === id) ?? ARCADE_TYPES[0];
+}
+
+export function soloMode(id: SoloMode): SoloModeOption {
+  return SOLO_MODES.find((m) => m.id === id) ?? SOLO_MODES[0];
+}
+
+export function serverType(id: MultiplayerServerType): ServerTypeOption {
+  return SERVER_TYPES.find((s) => s.id === id) ?? SERVER_TYPES[0];
+}
+
+export function multiplayerMode(id: MultiplayerMode): { id: MultiplayerMode; name: string; blurb: string } {
+  return MULTIPLAYER_MODES.find((m) => m.id === id) ?? MULTIPLAYER_MODES[0];
+}
+
+/**
+ * Stable local-day seed for the Daily Challenge. Uses an FNV-1a hash of the
+ * local calendar date so every player sees the same map on the same day.
+ */
+export function dailySeed(date: Date = new Date()): number {
+  const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < key.length; i++) {
+    hash ^= key.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return hash >>> 0;
+}
+
+export function buildArcadeRules(id: ArcadeGameType, seed?: number, now: Date = new Date()): GameRules {
+  const def = arcadeType(id);
+  const resolvedSeed = seed ?? (def.dailySeed ? dailySeed(now) : (Date.now() ^ Math.floor(Math.random() * 0xffffffff)) >>> 0);
+  return buildRules(`arcade-${def.id}`, `Arcade · ${def.name}`, def.draft, resolvedSeed);
+}
+
+export const SECTION_SCENES: Record<Exclude<LobbySection, 'play'>, LobbyScene> = {
+  research: 'forest',
+  mods: 'grassland',
+  settings: 'snow',
+};
+
+/** Chooses the environmental scene for the current lobby destination and mode. */
+export function lobbyScene(state: LobbyState): LobbyScene {
+  if (state.activeSection !== 'play') return SECTION_SCENES[state.activeSection];
+  if (state.mode === 'solo') return state.soloMode === 'career' ? 'grassland' : 'desert';
+  return state.multiplayerServerType === 'official' ? 'snow' : 'battlefield';
+}
+
+/** Short plain-language summary used under the selected mode title. */
+export function lobbySelectionSummary(state: LobbyState, hasSave: boolean): { modeLabel: string; title: string; kicker: string; description: string } {
+  if (state.mode === 'solo') {
+    const option = soloMode(state.soloMode);
+    if (option.id === 'career') {
+      return {
+        modeLabel: 'Solo',
+        title: 'Career',
+        kicker: option.kicker,
+        description: hasSave
+          ? 'Your campaign is saved on this device. Continue where you left off, or plan a fresh deployment.'
+          : 'Build a lasting command, unlock new technology and hold the frontier across a full campaign.',
+      };
+    }
+    const arcade = arcadeType(state.arcadeType);
+    return {
+      modeLabel: 'Solo',
+      title: 'Arcade',
+      kicker: option.kicker,
+      description: arcade.detail,
+    };
+  }
+  const server = serverType(state.multiplayerServerType);
+  const game = multiplayerMode(state.multiplayerMode);
+  return {
+    modeLabel: 'Multiplayer',
+    title: game.name,
+    kicker: server.name,
+    description: `${server.blurb} ${server.availability}`,
+  };
+}

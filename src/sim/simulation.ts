@@ -236,6 +236,12 @@ export class Simulation {
   private stuckWatch = new Map<number, { x: number; y: number; t: number }>();
   /** Caps heavy A* route evaluations per simulation tick so periodic re-planning never causes a frame spike. */
   private routeBudget = 2;
+  /**
+   * Performance preference: maximum simultaneously active wave enemies (0 = unlimited).
+   * Enforced by deferring new wave spawns, never by deleting enemies or skipping
+   * wave completion. A wave still ends only after every queued enemy has spawned and been resolved.
+   */
+  maxActiveEnemies = 0;
 
   wave = 1;
   waveActive = false;
@@ -762,6 +768,19 @@ export class Simulation {
   /** There are no mandatory per-wave upkeep charges. Kept for API compatibility. */
   totalUpkeep(): number {
     return 0;
+  }
+
+  /**
+   * Sets the performance cap on simultaneously active wave enemies. 0 restores
+   * the engine default (unlimited). Existing enemies are never removed; new
+   * spawns wait in the existing wave queue until room frees up.
+   */
+  setMaxActiveEnemies(limit: number): void {
+    if (!Number.isFinite(limit) || limit <= 0) {
+      this.maxActiveEnemies = 0;
+      return;
+    }
+    this.maxActiveEnemies = Math.max(1, Math.floor(limit));
   }
 
   // -------------------------------------------------------------------------
@@ -1983,6 +2002,10 @@ export class Simulation {
     if (!this.waveActive) return;
     this.waveClock += dt;
     while (this.spawnCursor < this.spawnQueue.length && this.spawnQueue[this.spawnCursor].time <= this.waveClock) {
+      // Deferred spawning: hold the queue when the active-enemy performance cap is reached.
+      // The cursor is not advanced, so every queued enemy still spawns later and the wave
+      // cannot complete until the full roster has been resolved.
+      if (this.maxActiveEnemies > 0 && this.enemies.size >= this.maxActiveEnemies) break;
       const entry = this.spawnQueue[this.spawnCursor++];
       if (this.spawnEnemy(entry.type, entry.gate)) this.waveSpawned++;
       else {

@@ -217,3 +217,72 @@ export const IconCheck = (p: IconProps) => (
 );
 
 export const IconInfoBadge = IconInfo;
+
+export const IconChevronDown = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M5 9l7 7 7-7" />
+  </Svg>
+);
+
+export const IconArrowLeft = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M19 12H5M11 6l-6 6 6 6" />
+  </Svg>
+);
+
+export const IconUser = (p: IconProps) => (
+  <Svg {...p}>
+    <circle cx="12" cy="8" r="3.6" />
+    <path d="M4.8 20.2c.7-3.8 3.4-5.9 7.2-5.9s6.5 2.1 7.2 5.9" />
+  </Svg>
+);
+
+export const IconUsers = (p: IconProps) => (
+  <Svg {...p}>
+    <circle cx="9" cy="8.5" r="3.1" />
+    <path d="M3.2 19.5c.5-3.2 2.7-5 5.8-5s5.3 1.8 5.8 5" />
+    <circle cx="17" cy="9.5" r="2.4" />
+    <path d="M15.4 14.8c2.8-.2 4.8 1.3 5.4 4.1" />
+  </Svg>
+);
+
+export const IconMods = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M10.5 4.5a2.1 2.1 0 014.1 0v1.2h3.1a1.3 1.3 0 011.3 1.3v3.1h1.2a2.1 2.1 0 010 4.1H19v3.1a1.3 1.3 0 01-1.3 1.3h-3.1v-1.2a2.1 2.1 0 00-4.1 0v1.2H7.4a1.3 1.3 0 01-1.3-1.3v-3.1h1.2a2.1 2.1 0 000-4.1H6.1V7a1.3 1.3 0 011.3-1.3h3.1z" />
+  </Svg>
+);
+
+export const IconDisplay = (p: IconProps) => (
+  <Svg {...p}>
+    <rect x="3" y="4.5" width="18" height="12" rx="2" />
+    <path d="M8.5 20h7M12 16.5V20" />
+  </Svg>
+);
+
+export const IconGauge = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M4.2 17.5a8.5 8.5 0 1115.6 0" />
+    <path d="M12 13.5l4-4" />
+    <circle cx="12" cy="14" r="1.5" fill="currentColor" stroke="none" />
+  </Svg>
+);
+
+export const IconBolt = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M13 2.5L5.5 13H11l-1 8.5L18.5 10H13z" />
+  </Svg>
+);
+
+export const IconGlobe = (p: IconProps) => (
+  <Svg {...p}>
+    <circle cx="12" cy="12" r="8.5" />
+    <path d="M3.5 12h17M12 3.5c2.6 2.3 3.9 5.1 3.9 8.5S14.6 18.2 12 20.5c-2.6-2.3-3.9-5.1-3.9-8.5S9.4 5.8 12 3.5z" />
+  </Svg>
+);
+
+export const IconCompass = (p: IconProps) => (
+  <Svg {...p}>
+    <circle cx="12" cy="12" r="8.5" />
+    <path d="M15.4 8.6l-2.1 4.7-4.7 2.1 2.1-4.7z" />
+  </Svg>
+);

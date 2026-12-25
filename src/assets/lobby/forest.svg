@@ -1,0 +1,141 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1000" role="img" aria-label="Dense frontier forest with a distant outpost at twilight">
+  <defs>
+    <linearGradient id="f-sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#040b11"/>
+      <stop offset="0.45" stop-color="#0a2028"/>
+      <stop offset="0.78" stop-color="#163b3b"/>
+      <stop offset="1" stop-color="#284f43"/>
+    </linearGradient>
+    <radialGradient id="f-moon" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#c8f1de" stop-opacity="0.75"/>
+      <stop offset="0.25" stop-color="#78c6bd" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#78c6bd" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="f-mist" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#a5d6c9" stop-opacity="0"/>
+      <stop offset="0.5" stop-color="#a5d6c9" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#a5d6c9" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="f-ground" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#123227"/>
+      <stop offset="0.55" stop-color="#0b201a"/>
+      <stop offset="1" stop-color="#050f0d"/>
+    </linearGradient>
+    <linearGradient id="f-water" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7cc9c6" stop-opacity="0.55"/>
+      <stop offset="0.5" stop-color="#2a6570" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#0a2632" stop-opacity="0.1"/>
+    </linearGradient>
+    <pattern id="f-grid" width="72" height="72" patternUnits="userSpaceOnUse">
+      <path d="M72 0H0V72" fill="none" stroke="#8ad2c5" stroke-opacity="0.45" stroke-width="1"/>
+    </pattern>
+    <radialGradient id="f-vignette" cx="0.5" cy="0.5" r="0.64">
+      <stop offset="0.48" stop-color="#02080b" stop-opacity="0"/>
+      <stop offset="1" stop-color="#02080b" stop-opacity="0.78"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="1600" height="1000" fill="url(#f-sky)"/>
+  <circle cx="1180" cy="318" r="360" fill="url(#f-moon)"/>
+  <circle cx="1180" cy="318" r="30" fill="#d9f4e9" opacity="0.78"/>
+  <g fill="#dcf6f0" opacity="0.55">
+    <circle cx="168" cy="120" r="1.2"/><circle cx="312" cy="84" r="0.9"/><circle cx="486" cy="142" r="1.3"/>
+    <circle cx="680" cy="78" r="1"/><circle cx="848" cy="156" r="0.8"/><circle cx="1320" cy="112" r="1.1"/>
+    <circle cx="1468" cy="72" r="1"/><circle cx="1540" cy="182" r="1.3"/><circle cx="1010" cy="86" r="0.8"/>
+  </g>
+  <g fill="#9ed4d4" opacity="0.1">
+    <ellipse cx="600" cy="380" rx="460" ry="26"/>
+    <ellipse cx="1280" cy="420" rx="300" ry="20"/>
+  </g>
+
+  <!-- far ridge -->
+  <path d="M0 520L140 468L260 492L390 442L520 488L640 452L780 500L900 462L1020 496L1160 444L1290 490L1420 456L1600 502V700H0Z" fill="#0d2830"/>
+  <path d="M570 520C720 486 880 494 1020 512C1180 532 1320 512 1460 492C1520 484 1560 486 1600 494V720H560Z" fill="#0a2026" opacity="0.8"/>
+
+  <!-- layered pine forest silhouettes -->
+  <g fill="#0b2422">
+    <path d="M0 620L58 498L114 620ZM74 636L146 472L214 636ZM184 618L242 516L300 618ZM278 642L352 480L424 642ZM398 628L454 512L512 628ZM486 610L536 500L590 610Z"/>
+    <path d="M1360 628L1418 486L1478 628ZM1436 618L1502 468L1570 618ZM1532 640L1590 500L1648 640ZM1266 642L1322 512L1380 642Z"/>
+  </g>
+  <g fill="#081a1b" opacity="0.9">
+    <path d="M0 704L72 544L144 704ZM140 720L220 520L304 720ZM286 706L366 548L444 706ZM430 730L516 540L598 730ZM572 712L646 566L722 712ZM1460 706L1536 540L1612 706Z"/>
+  </g>
+
+  <!-- mist belt -->
+  <rect x="0" y="560" width="1600" height="230" fill="url(#f-mist)"/>
+
+  <!-- outpost in the clearing -->
+  <g>
+    <ellipse cx="1088" cy="690" rx="230" ry="34" fill="#020b0b" opacity="0.55"/>
+    <path d="M926 684L1000 654H1170L1238 686L1176 706H986Z" fill="#122a2e"/>
+    <path d="M1000 654L1020 624H1150L1170 654Z" fill="#1e3d40"/>
+    <path d="M1020 624H1150V654H1020Z" fill="#0c1d23"/>
+    <!-- timber tower -->
+    <path d="M1064 626L1076 540H1098L1110 626Z" fill="#13262c"/>
+    <path d="M1072 540L1087 506L1102 540Z" fill="#2e5058"/>
+    <rect x="1080" y="556" width="14" height="18" fill="#ffc166"/>
+    <circle cx="1087" cy="565" r="25" fill="#ffb85c" opacity="0.18"/>
+    <path d="M1087 546V500M1078 510H1096" stroke="#86aeb0" stroke-opacity="0.65" stroke-width="1.5"/>
+    <!-- bunkhouse -->
+    <path d="M1116 648L1132 620L1164 620L1174 648V684H1116Z" fill="#173034"/>
+    <path d="M1128 632H1162V642H1128Z" fill="#ffb85c" opacity="0.78"/>
+    <rect x="1012" y="638" width="24" height="12" fill="#ffb85c" opacity="0.55"/>
+    <!-- lantern posts -->
+    <path d="M990 680V640M1204 686V642" stroke="#607f84" stroke-width="2"/>
+    <circle cx="990" cy="636" r="4" fill="#ffc166"/>
+    <circle cx="1204" cy="638" r="4" fill="#ffc166"/>
+    <circle cx="990" cy="636" r="16" fill="#ffb85c" opacity="0.18"/>
+    <circle cx="1204" cy="638" r="16" fill="#ffb85c" opacity="0.18"/>
+  </g>
+
+  <!-- stream winding through foreground -->
+  <path d="M820 704C900 736 960 760 900 800C836 842 664 850 560 916C522 940 498 972 486 1000H344C394 934 512 884 654 840C758 808 812 776 790 728Z" fill="url(#f-water)"/>
+  <g fill="none" stroke="#b2e8e0" stroke-opacity="0.28" stroke-width="2">
+    <path d="M790 730C840 760 884 780 846 812M690 844C602 872 522 902 458 948"/>
+    <path d="M614 908C558 936 520 960 494 990"/>
+  </g>
+  <!-- stones in stream -->
+  <g fill="#102526">
+    <ellipse cx="722" cy="850" rx="26" ry="9"/><ellipse cx="588" cy="902" rx="20" ry="7"/><ellipse cx="520" cy="946" rx="15" ry="5"/>
+  </g>
+
+  <!-- foreground forest floor -->
+  <path d="M0 744C180 706 360 752 540 780C720 808 860 808 1020 780C1220 744 1400 748 1600 772V1000H0Z" fill="url(#f-ground)"/>
+  <path d="M0 744C180 706 360 752 540 780C720 808 860 808 1020 780C1220 744 1400 748 1600 772" fill="none" stroke="#5d9787" stroke-opacity="0.24" stroke-width="2"/>
+  <path d="M0 780H1600V1000H0Z" fill="url(#f-grid)" opacity="0.24" transform="skewY(-3) translate(0 48)"/>
+
+  <!-- contour lines -->
+  <g fill="none" stroke="#8bc3b3" stroke-opacity="0.13" stroke-width="1.5">
+    <path d="M-20 860C150 808 300 826 430 868C560 910 700 900 820 860"/>
+    <path d="M10 924C180 874 330 892 460 930C570 962 700 962 820 930"/>
+    <path d="M1040 842C1200 802 1360 812 1500 846C1560 860 1600 858 1640 852"/>
+    <path d="M1020 922C1200 880 1390 890 1600 928"/>
+  </g>
+
+  <!-- foreground trunks and roots framing the sides -->
+  <g fill="#04100f">
+    <path d="M0 440H68L86 1000H0Z"/>
+    <path d="M1532 390H1600V1000H1514Z"/>
+    <path d="M86 760L138 702L118 1000H58Z" opacity="0.78"/>
+    <path d="M1514 742L1462 688L1494 1000H1546Z" opacity="0.78"/>
+  </g>
+  <path d="M0 560C130 520 236 552 320 606C220 590 120 604 0 648Z" fill="#061412"/>
+  <path d="M1600 500C1470 480 1360 512 1288 568C1384 548 1488 560 1600 598Z" fill="#061412"/>
+
+  <!-- bracken and fireflies -->
+  <g stroke="#2e5d4a" stroke-width="2" stroke-linecap="round" opacity="0.8">
+    <path d="M90 932l6-28m3 28l10-22m3 22l4-32M250 892l5-24m4 24l8-18m4 18l3-28M1410 900l6-30m3 30l9-24m3 24l4-34M1500 936l5-22m4 22l8-16"/>
+    <path d="M620 946l6-26m2 26l7-20m4 20l4-28M1290 950l5-24m4 24l8-18"/>
+  </g>
+  <g fill="#c8ffcf">
+    <circle cx="360" cy="820" r="2" opacity="0.75"/><circle cx="430" cy="864" r="1.4" opacity="0.6"/>
+    <circle cx="980" cy="790" r="1.6" opacity="0.65"/><circle cx="1280" cy="806" r="2" opacity="0.7"/>
+    <circle cx="1344" cy="858" r="1.3" opacity="0.55"/><circle cx="700" cy="914" r="1.5" opacity="0.55"/>
+    <circle cx="1160" cy="884" r="1.2" opacity="0.5"/>
+  </g>
+  <g fill="#ffc46b">
+    <circle cx="1030" cy="720" r="1.6" opacity="0.7"/><circle cx="1136" cy="712" r="1.3" opacity="0.55"/>
+  </g>
+
+  <rect width="1600" height="1000" fill="url(#f-vignette)"/>
+</svg>

@@ -5,6 +5,7 @@ import { bossComponentWorldPos, type Simulation } from '../sim/simulation';
 import { CHUNK_SIZE, DEPLOY_REVEAL_RADIUS, RESOURCE_INFO, WORLD_PAN_LIMIT } from '../sim/world';
 import { createTextures, type SpriteTextures } from './textures';
 import { localId } from '../Game/Content/ContentIdentifier';
+import { renderProfile, type GameSettings, type RenderProfile } from '../settings';
 
 export type EntityTextureKind = 'turretHead' | 'turretBase' | 'enemy' | 'trap';
 
@@ -265,6 +266,10 @@ export class Renderer {
   /** Compact device profile (phones/tablets): lower pixel ratio, no MSAA, lighter effects, closer camera. */
   private readonly lite: boolean;
   private readonly pixelRatioCap: number;
+  /** Live performance/quality profile, updated through applySettings without recreating the renderer. */
+  private settings: GameSettings;
+  private profile: RenderProfile;
+  private enemySyncCounter = 0;
 
   // Camera (global world coordinates)
   camX = 0;
@@ -335,8 +340,14 @@ export class Renderer {
   private particles: ParticleFx[] = [];
   private particleCursor = 0;
 
-  constructor(container: HTMLElement) {
+  // Contact shadows (pooled, instanced) — enabled and scaled by the shadow quality setting.
+  private shadowMesh: THREE.InstancedMesh;
+  private shadowMat: THREE.MeshBasicMaterial;
+
+  constructor(container: HTMLElement, settings: GameSettings) {
     this.container = container;
+    this.settings = settings;
+    this.profile = renderProfile(settings);
     this.tex = createTextures();
     // Phones get a lighter renderer profile: MSAA is expensive on mobile GPUs and 1.5× DPR is already crisp.
     const coarse = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
@@ -344,7 +355,8 @@ export class Renderer {
     this.pixelRatioCap = this.lite ? 1.5 : 2;
     this.webgl = new THREE.WebGLRenderer({ antialias: !this.lite, alpha: false, powerPreference: 'high-performance' });
     this.webgl.setClearColor(0x040a10, 1);
-    this.webgl.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.pixelRatioCap));
+    this.configureTextureQuality();
+    this.webgl.setPixelRatio(this.effectivePixelRatio());
     this.canvas = this.webgl.domElement;
     this.canvas.style.display = 'block';
     this.canvas.style.width = '100%';
@@ -390,6 +402,22 @@ export class Renderer {
       mesh.visible = false;
       this.scene.add(mesh);
     }
+
+    // Pooled contact shadows sit above the ground (0) and below props (2+) and structures (4+).
+    this.shadowMat = new THREE.MeshBasicMaterial({
+      map: this.tex.glow,
+      color: 0x000000,
+      transparent: true,
+      opacity: 0.5,
+      depthTest: false,
+      depthWrite: false,
+    });
+    this.shadowMesh = new THREE.InstancedMesh(this.plane, this.shadowMat, 640);
+    this.shadowMesh.count = 0;
+    this.shadowMesh.frustumCulled = false;
+    this.shadowMesh.renderOrder = 1;
+    this.shadowMesh.visible = false;
+    this.scene.add(this.shadowMesh);
 
     // Ghost overlays
     this.ghostMat = new THREE.MeshBasicMaterial({ color: 0x4dffc3, transparent: true, opacity: 0.4, depthTest: false, depthWrite: false });
@@ -468,12 +496,53 @@ export class Renderer {
   // Camera
   // -------------------------------------------------------------------------
 
+  private effectivePixelRatio(): number {
+    const capped = Math.min(window.devicePixelRatio || 1, this.pixelRatioCap);
+    return Math.max(0.35, capped * this.profile.renderScale);
+  }
+
+  private configureTexture(tex: THREE.Texture): void {
+    const quality = this.settings.textureQuality;
+    if (quality === 'low') {
+      tex.generateMipmaps = false;
+      tex.minFilter = THREE.LinearFilter;
+      tex.magFilter = THREE.LinearFilter;
+      tex.anisotropy = 1;
+    } else if (quality === 'medium') {
+      tex.generateMipmaps = true;
+      tex.minFilter = THREE.LinearMipmapLinearFilter;
+      tex.magFilter = THREE.LinearFilter;
+      tex.anisotropy = 1;
+    } else {
+      tex.generateMipmaps = true;
+      tex.minFilter = THREE.LinearMipmapLinearFilter;
+      tex.magFilter = THREE.LinearFilter;
+      tex.anisotropy = Math.min(8, Math.max(4, this.webgl.capabilities.getMaxAnisotropy()));
+    }
+    tex.needsUpdate = true;
+  }
+
+  /** Applies texture filtering quality to every procedural and mod-supplied sprite texture. */
+  private configureTextureQuality(): void {
+    for (const tex of this.tex.all) this.configureTexture(tex);
+    for (const tex of this.customTextures.values()) this.configureTexture(tex);
+  }
+
+  /** Applies live settings changes without rebuilding the WebGL context. */
+  applySettings(next: GameSettings): void {
+    const prev = this.settings;
+    this.settings = next;
+    this.profile = renderProfile(next);
+    if (prev.textureQuality !== next.textureQuality) this.configureTextureQuality();
+    if (prev.renderScale !== next.renderScale) this.resize();
+  }
+
   private resize(): void {
     const w = Math.max(1, this.container.clientWidth);
     const h = Math.max(1, this.container.clientHeight);
     this.width = w;
     this.height = h;
-    this.webgl.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.pixelRatioCap));
+    this.webgl.setPixelRatio(this.effectivePixelRatio());
     this.webgl.setSize(w, h, false);
     const aspect = w / h;
     // Portrait phones frame fewer cells so towers and enemies read clearly at arm's length.
@@ -871,8 +940,7 @@ export class Renderer {
       );
     });
     texture.colorSpace = THREE.SRGBColorSpace;
-    texture.anisotropy = 4;
-    texture.needsUpdate = true;
+    this.configureTexture(texture);
     this.setEntityTexture(kind, id, texture);
     if (url.startsWith('blob:') && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
       URL.revokeObjectURL(url);
@@ -1103,7 +1171,8 @@ export class Renderer {
         b *= 1.25;
       }
       if (sim.time < e.burnUntil) {
-        const f = 0.5 + 0.5 * Math.sin(time * 24 + e.id);
+        // High detail flickers the burn tint; lower detail keeps a steady, cheaper colour cue.
+        const f = this.settings.enemyDetail === 'high' ? 0.5 + 0.5 * Math.sin(time * 24 + e.id) : 0.72;
         r *= 1.12 + 0.18 * f;
         g *= 0.88;
         b *= 0.8;
@@ -1144,7 +1213,8 @@ export class Renderer {
             cv.mesh.visible = false;
           } else {
             cv.mesh.visible = true;
-            const pulse = e.boss.shieldActive && comp.id === 'shield' ? 1 + 0.06 * Math.sin(time * 5 + 1.3) : 1;
+            const pulse =
+              e.boss.shieldActive && comp.id === 'shield' && this.settings.enemyDetail === 'high' ? 1 + 0.06 * Math.sin(time * 5 + 1.3) : 1;
             cv.mesh.position.set(pos.x, pos.y, 0.7);
             cv.mesh.rotation.z = e.angle;
             cv.mesh.scale.set(def.radius * 2.75 * pulse, def.radius * 2.75 * pulse, 1);
@@ -1507,6 +1577,7 @@ export class Renderer {
   // -------------------------------------------------------------------------
 
   private spawnParticle(x: number, y: number, color: THREE.Color | number, vx: number, vy: number, ttl: number, size0: number, size1: number, drag = 3): void {
+    if (!this.profile.effectsEnabled) return;
     const p = this.particles[this.particleCursor];
     this.particleCursor = (this.particleCursor + 1) % this.particles.length;
     p.active = true;
@@ -1526,6 +1597,7 @@ export class Renderer {
   }
 
   private spawnRing(x: number, y: number, color: number, from: number, to: number, ttl: number, opacity = 0.9): void {
+    if (!this.profile.effectsEnabled || this.profile.particleDensity < 0.5) return;
     let ring = this.ringPool.find((r) => r.ttl <= 0);
     if (!ring) {
       const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity, blending: THREE.AdditiveBlending, depthTest: false, depthWrite: false, side: THREE.DoubleSide });
@@ -1574,8 +1646,10 @@ export class Renderer {
     };
     const cfg = configs[kind] ?? configs.kill;
     const scale = Math.max(0.6, Math.min(2.2, radius));
-    // Fewer particles and smaller additive overdraw on phones keep late-wave explosions smooth.
-    const particleCount = this.lite ? Math.max(2, Math.ceil(cfg.count * 0.55)) : cfg.count;
+    const density = this.profile.particleDensity;
+    if (density <= 0) return;
+    // Settings density and the compact phone profile both scale additive overdraw down.
+    const particleCount = Math.max(1, Math.round(cfg.count * density * (this.lite ? 0.55 : 1)));
     for (let i = 0; i < particleCount; i++) {
       const a = Math.random() * Math.PI * 2;
       const sp = cfg.speed * (0.35 + Math.random() * 0.8) * (0.6 + scale * 0.5);
@@ -1594,6 +1668,45 @@ export class Renderer {
       );
     }
     if (cfg.ring > 0) this.spawnRing(x, y, cfg.color, 0.15, cfg.ring * scale * (radius > 1 ? radius : 1), 0.32, 0.8);
+  }
+
+  /** Rebuilds the pooled contact-shadow instance list for the current shadow quality tier. */
+  private syncShadows(sim: Simulation): void {
+    const level = this.profile.shadowLevel;
+    if (level <= 0) {
+      this.shadowMesh.count = 0;
+      this.shadowMesh.visible = false;
+      return;
+    }
+    const max = 640;
+    const d = this.dummy;
+    let n = 0;
+    const add = (x: number, y: number, sx: number, sy = sx): void => {
+      if (n >= max) return;
+      d.position.set(x, y, 0.04);
+      d.rotation.set(0, 0, 0);
+      d.scale.set(sx, sy, 1);
+      d.updateMatrix();
+      this.shadowMesh.setMatrixAt(n++, d.matrix);
+    };
+    for (const s of sim.structures.values()) {
+      if (s.kind === 'base' || s.kind === 'airbase') add(s.x + s.w / 2, s.y + s.h / 2 - 0.1, s.w * 1.18, s.h * 1.14);
+      else if (s.kind === 'wall') add(s.x + 0.5, s.y + 0.42, 1.08);
+      else if (s.kind === 'turret') add(s.x + 0.5, s.y + 0.42, 1.04);
+      else add(s.x + 0.5, s.y + 0.5, 0.86);
+    }
+    for (const e of sim.enemies.values()) {
+      if (!e.alive) continue;
+      if (level === 1 && !e.boss) continue;
+      const spread = e.size * (e.boss ? 1.45 : 1.18);
+      add(e.x, e.y - e.size * 0.18, spread, spread * 0.82);
+    }
+    if (level >= 3) {
+      for (const a of sim.playerAircraft) add(a.x + 0.32, a.y - 0.34, 0.72);
+    }
+    this.shadowMesh.count = n;
+    this.shadowMesh.instanceMatrix.needsUpdate = true;
+    this.shadowMesh.visible = n > 0;
   }
 
   handleEvent(ev: SimEvent): void {
@@ -1769,16 +1882,26 @@ export class Renderer {
     const worldPerPixel = (this.halfH * 2) / this.camZoom / Math.max(1, this.height);
     const lineWidth = Math.max(0.01, worldPerPixel * 1.15);
 
-    this.syncChunks(sim, time, lineWidth);
+    // Environment effects control ground shimmer, hazard pulse and deposit glow animation.
+    const env = this.profile.environmentLevel;
+    const worldTime = env >= 1 ? time : env > 0 ? time * 0.35 : 0;
+    this.syncChunks(sim, worldTime, lineWidth);
     this.syncStructures(sim, time);
-    this.syncEnemies(sim, safeDt, time);
+    // Low enemy detail updates visual transforms every other frame; the simulation stays at full rate.
+    const enemyMod = this.profile.enemySyncModulo;
+    this.enemySyncCounter = (this.enemySyncCounter + 1) % Math.max(1, enemyMod);
+    if (enemyMod <= 1 || this.enemySyncCounter === 0) {
+      this.syncEnemies(sim, enemyMod > 1 ? Math.min(0.1, safeDt * enemyMod) : safeDt, time);
+    }
     this.syncAircraft(sim);
     this.syncProjectiles(sim, time);
+    this.syncShadows(sim);
     this.syncOverlays(sim, state, time);
     this.updateEffects(safeDt);
     this.updateDamageNumbers(safeDt);
     this.updateTooltip(sim, state.warningHoverId);
-    (this.glowMesh.material as THREE.MeshBasicMaterial).opacity = 0.48 + 0.16 * Math.sin(time * 2.2);
+    (this.glowMesh.material as THREE.MeshBasicMaterial).opacity =
+      env >= 1 ? 0.48 + 0.16 * Math.sin(time * 2.2) : env > 0 ? 0.45 + 0.05 * Math.sin(time * 1.1) : 0.44;
 
     let sx = 0;
     let sy = 0;
@@ -1834,7 +1957,7 @@ export class Renderer {
     }
     this.chunkViews = [];
     this.chunkViewByKey.clear();
-    for (const mesh of [this.rockMesh, this.crystalMesh, this.glowMesh]) {
+    for (const mesh of [this.rockMesh, this.crystalMesh, this.glowMesh, this.shadowMesh]) {
       this.scene.remove(mesh);
       (mesh.material as THREE.MeshBasicMaterial).dispose();
       mesh.dispose();

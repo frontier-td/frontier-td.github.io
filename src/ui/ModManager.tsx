@@ -772,11 +772,13 @@ interface ModManagerProps {
   onClose: () => void;
   onOpenStudio?: () => void;
   inGame?: boolean;
+  /** Renders the manager as a normal page section instead of a modal overlay. */
+  embedded?: boolean;
 }
 
 type ManagerTab = 'installed' | 'add' | 'history' | 'diagnostics';
 
-export function ModManager({ onClose, onOpenStudio, inGame = false }: ModManagerProps) {
+export function ModManager({ onClose, onOpenStudio, inGame = false, embedded = false }: ModManagerProps) {
   const manager = useMemo(() => getModManager(), []);
   const [, setTick] = useState(0);
   const refresh = useCallback(() => setTick((t) => t + 1), []);
@@ -1005,15 +1007,23 @@ export function ModManager({ onClose, onOpenStudio, inGame = false }: ModManager
     return null;
   })();
 
-  return (
-    <div className="modal-overlay community-overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal mod-manager-modal panel-frame" role="dialog" aria-modal="true" aria-labelledby="mod-manager-title">
+  const inner = (
+      <div
+        className={embedded ? 'mm-embedded panel-frame' : 'modal mod-manager-modal panel-frame'}
+        role={embedded ? 'region' : 'dialog'}
+        aria-modal={embedded ? undefined : true}
+        aria-labelledby="mod-manager-title"
+      >
         <header className="modal-head">
           <div>
             <p className="overline">Community content</p>
-            <h2 id="mod-manager-title">Mod Manager</h2>
+            {embedded ? (
+              <h1 id="mod-manager-title">Mods</h1>
+            ) : (
+              <h2 id="mod-manager-title">Mod Manager</h2>
+            )}
             <p className="modal-sub">
-              Inspect, install, update and remove community mods and modpacks. Core content always loads locally from the game repository; installed community content is cached in local browser storage.
+              Inspect, install, update and remove community mods and modpacks, or create your own in Mod Studio. Core content always loads locally from the game repository; installed community content is cached in local browser storage.
             </p>
           </div>
           <div className="modal-head-actions">
@@ -1022,9 +1032,11 @@ export function ModManager({ onClose, onOpenStudio, inGame = false }: ModManager
                 Open Mod Studio
               </button>
             )}
-            <button type="button" className="icon-btn" onClick={onClose} aria-label="Close Mod Manager">
-              <IconClose size={19} />
-            </button>
+            {!embedded && (
+              <button type="button" className="icon-btn" onClick={onClose} aria-label="Close Mod Manager">
+                <IconClose size={19} />
+              </button>
+            )}
           </div>
         </header>
 
@@ -1304,6 +1316,12 @@ export function ModManager({ onClose, onOpenStudio, inGame = false }: ModManager
           )}
         </div>
       </div>
+  );
+
+  if (embedded) return inner;
+  return (
+    <div className="modal-overlay community-overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      {inner}
     </div>
   );
 }

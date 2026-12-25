@@ -1,0 +1,158 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1000" role="img" aria-label="Snow-covered frontier outpost under a cold night sky">
+  <defs>
+    <linearGradient id="s-sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#050c16"/>
+      <stop offset="0.42" stop-color="#0d2135"/>
+      <stop offset="0.74" stop-color="#20445a"/>
+      <stop offset="1" stop-color="#527687"/>
+    </linearGradient>
+    <linearGradient id="s-aurora-a" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#52e0cf" stop-opacity="0"/>
+      <stop offset="0.35" stop-color="#52e0cf" stop-opacity="0.34"/>
+      <stop offset="0.72" stop-color="#7ee8d0" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#52e0cf" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="s-aurora-b" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#7db8ff" stop-opacity="0"/>
+      <stop offset="0.45" stop-color="#7db8ff" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#7db8ff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="s-peak" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#8fb3c4"/>
+      <stop offset="0.45" stop-color="#3f6479"/>
+      <stop offset="1" stop-color="#142b3b"/>
+    </linearGradient>
+    <linearGradient id="s-peak-shade" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#d3eaf2" stop-opacity="0.65"/>
+      <stop offset="1" stop-color="#d3eaf2" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="s-snowfield" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#8daebd"/>
+      <stop offset="0.3" stop-color="#55788b"/>
+      <stop offset="0.65" stop-color="#294354"/>
+      <stop offset="1" stop-color="#0d1c28"/>
+    </linearGradient>
+    <linearGradient id="s-haze" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#bfe0ea" stop-opacity="0"/>
+      <stop offset="0.5" stop-color="#bfe0ea" stop-opacity="0.18"/>
+      <stop offset="1" stop-color="#bfe0ea" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="s-beam" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0" stop-color="#8fefff" stop-opacity="0.52"/>
+      <stop offset="1" stop-color="#8fefff" stop-opacity="0"/>
+    </linearGradient>
+    <pattern id="s-grid" width="70" height="70" patternUnits="userSpaceOnUse">
+      <path d="M70 0H0V70" fill="none" stroke="#c2e6f2" stroke-opacity="0.45" stroke-width="1"/>
+    </pattern>
+    <radialGradient id="s-vignette" cx="0.5" cy="0.5" r="0.64">
+      <stop offset="0.46" stop-color="#02070d" stop-opacity="0"/>
+      <stop offset="1" stop-color="#02070d" stop-opacity="0.78"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="1600" height="1000" fill="url(#s-sky)"/>
+  <!-- aurora ribbons -->
+  <path d="M120 84C360 22 560 150 760 98C960 46 1150 108 1470 42C1240 160 1010 120 800 166C580 214 360 124 120 84Z" fill="url(#s-aurora-a)"/>
+  <path d="M520 220C760 154 960 240 1180 190C1320 158 1440 172 1560 198C1380 258 1180 236 980 280C800 318 620 286 520 220Z" fill="url(#s-aurora-b)"/>
+  <g fill="#e1f5ff" opacity="0.6">
+    <circle cx="186" cy="120" r="1.2"/><circle cx="344" cy="72" r="0.9"/><circle cx="512" cy="162" r="1.1"/>
+    <circle cx="720" cy="76" r="1"/><circle cx="896" cy="138" r="0.8"/><circle cx="1060" cy="64" r="1.2"/>
+    <circle cx="1290" cy="104" r="0.9"/><circle cx="1440" cy="56" r="1.1"/><circle cx="1540" cy="146" r="0.8"/>
+    <circle cx="610" cy="34" r="0.8"/><circle cx="1180" cy="36" r="0.8"/>
+  </g>
+  <circle cx="1196" cy="250" r="54" fill="#d9f1ff" opacity="0.12"/>
+  <circle cx="1196" cy="250" r="26" fill="#e9f7ff" opacity="0.8"/>
+
+  <!-- jagged snowy ranges -->
+  <path d="M0 570L110 506L190 532L300 430L410 526L520 468L640 552L760 472L880 548L1000 452L1120 540L1230 478L1340 540L1460 458L1540 508L1600 478V700H0Z" fill="url(#s-peak)" opacity="0.92"/>
+  <path d="M300 430L340 506L370 494L410 526L372 546L330 500ZM760 472L800 534L830 522L880 548L832 568L790 522ZM1000 452L1042 518L1070 506L1120 540L1072 562L1030 510ZM1460 458L1498 514L1524 504L1540 508L1514 546L1478 506Z" fill="url(#s-peak-shade)" opacity="0.72"/>
+  <path d="M0 596L130 544L250 574L370 526L500 578L640 536L760 588L890 538L1020 582L1150 532L1280 578L1410 536L1520 574L1600 548V720H0Z" fill="#193446" opacity="0.9"/>
+  <rect x="0" y="560" width="1600" height="230" fill="url(#s-haze)"/>
+
+  <!-- middle snow ridge -->
+  <path d="M0 660C220 614 400 642 600 674C800 706 990 646 1180 644C1360 642 1480 670 1600 650V840H0Z" fill="#27495e"/>
+  <path d="M0 660C220 614 400 642 600 674C800 706 990 646 1180 644C1360 642 1480 670 1600 650" fill="none" stroke="#c6e6f2" stroke-opacity="0.36" stroke-width="3"/>
+
+  <!-- frozen outpost on the right -->
+  <g>
+    <ellipse cx="1190" cy="682" rx="245" ry="36" fill="#07131e" opacity="0.5"/>
+    <path d="M976 678L1048 644H1326L1398 678L1340 706H1028Z" fill="#2d4b60"/>
+    <path d="M1048 644L1076 616H1300L1326 644Z" fill="#dfeef5" opacity="0.88"/>
+    <path d="M1076 616H1300L1310 628H1066Z" fill="#89aec2" opacity="0.6"/>
+    <!-- bunker blocks -->
+    <path d="M1074 628H1312V664H1074Z" fill="#1d3548"/>
+    <g fill="#0f2232">
+      <rect x="1092" y="612" width="30" height="30"/><rect x="1136" y="606" width="34" height="36"/>
+      <rect x="1184" y="602" width="42" height="40"/><rect x="1240" y="608" width="32" height="34"/>
+    </g>
+    <g fill="#ffe0a0">
+      <rect x="1102" y="622" width="10" height="8"/><rect x="1194" y="618" width="12" height="10"/>
+      <rect x="1270" y="622" width="8" height="8"/><rect x="1150" y="624" width="6" height="6"/>
+    </g>
+    <!-- command spire -->
+    <path d="M1178 610L1196 480H1226L1244 610Z" fill="#29465c"/>
+    <path d="M1196 480L1211 432L1226 480Z" fill="#88afc3"/>
+    <path d="M1211 420V486M1196 454H1226" stroke="#d5eff8" stroke-width="2"/>
+    <circle cx="1211" cy="494" r="8" fill="#79ecff"/>
+    <circle cx="1211" cy="494" r="22" fill="#79ecff" opacity="0.16"/>
+    <!-- radar dish -->
+    <path d="M1090 588C1098 560 1126 556 1140 578L1090 588Z" fill="#b7d7e5" opacity="0.85"/>
+    <path d="M1112 576L1102 556" stroke="#9fc3d4" stroke-width="2"/>
+    <!-- searchlight beams -->
+    <path d="M1082 594L960 392H1058Z" fill="url(#s-beam)" opacity="0.44"/>
+    <path d="M1328 600L1452 400H1360Z" fill="url(#s-beam)" opacity="0.34"/>
+    <circle cx="1082" cy="594" r="5" fill="#c4f4ff"/>
+    <circle cx="1328" cy="600" r="5" fill="#c4f4ff"/>
+  </g>
+
+  <!-- snow-laden pines -->
+  <g fill="#0c202d">
+    <path d="M96 712L140 594L186 712ZM154 730L200 614L248 730ZM42 728L82 632L124 728Z"/>
+    <path d="M1416 712L1462 588L1508 712ZM1472 732L1516 622L1562 732ZM1368 704L1406 612L1448 704Z"/>
+  </g>
+  <g fill="#d9edf5" opacity="0.7">
+    <path d="M140 594L162 652L150 642L138 666L124 646L112 654Z"/>
+    <path d="M1462 588L1484 648L1472 636L1460 662L1446 640L1434 650Z"/>
+    <path d="M200 614L222 672L210 660L198 686Z"/>
+    <path d="M1516 622L1538 682L1526 670L1514 696Z"/>
+  </g>
+
+  <!-- foreground snowfield -->
+  <path d="M0 740C180 700 350 728 520 764C700 802 880 750 1060 746C1240 742 1430 770 1600 736V1000H0Z" fill="url(#s-snowfield)"/>
+  <path d="M0 740C180 700 350 728 520 764C700 802 880 750 1060 746C1240 742 1430 770 1600 736" fill="none" stroke="#d8edf5" stroke-opacity="0.5" stroke-width="2"/>
+  <path d="M0 764H1600V1000H0Z" fill="url(#s-grid)" opacity="0.28" transform="skewY(-4) translate(0 62)"/>
+
+  <!-- wind-carved snow ridges -->
+  <g fill="none" stroke="#d9eef7" stroke-opacity="0.2" stroke-width="2">
+    <path d="M-20 866C160 810 330 832 470 878C610 924 790 896 930 850"/>
+    <path d="M20 938C210 884 360 902 490 944C610 982 760 954 880 924"/>
+    <path d="M960 848C1110 804 1300 818 1450 860C1520 880 1580 878 1640 866"/>
+    <path d="M990 936C1160 890 1360 900 1600 942"/>
+  </g>
+  <!-- icy tracks leading to the outpost -->
+  <path d="M478 842C630 802 760 792 908 744C976 722 1032 702 1088 682" fill="none" stroke="#ccebf7" stroke-opacity="0.3" stroke-width="3" stroke-dasharray="3 13" stroke-linecap="round"/>
+  <path d="M502 856C652 818 780 804 926 758C988 738 1040 716 1094 696" fill="none" stroke="#ccebf7" stroke-opacity="0.16" stroke-width="2" stroke-dasharray="2 16" stroke-linecap="round"/>
+
+  <!-- ice rocks -->
+  <g fill="#0c1e2d">
+    <path d="M236 920l40-22l36 16l-10 24l-52 6Z"/>
+    <path d="M1476 884l30-18l34 12l-6 24l-46 6Z"/>
+    <path d="M714 934l26-14l24 10l-6 18l-32 4Z"/>
+  </g>
+  <g fill="#a9ccdc" opacity="0.4">
+    <path d="M236 920l40-22l12 8l-34 16Z"/><path d="M1476 884l30-18l10 6l-28 14Z"/>
+  </g>
+
+  <!-- snowfall -->
+  <g fill="#e6f6ff">
+    <circle cx="150" cy="196" r="1.6" opacity="0.5"/><circle cx="288" cy="338" r="1.2" opacity="0.4"/>
+    <circle cx="446" cy="146" r="1.4" opacity="0.45"/><circle cx="592" cy="424" r="1.5" opacity="0.4"/>
+    <circle cx="702" cy="252" r="1.1" opacity="0.5"/><circle cx="832" cy="392" r="1.4" opacity="0.4"/>
+    <circle cx="948" cy="188" r="1.2" opacity="0.45"/><circle cx="1044" cy="338" r="1.5" opacity="0.35"/>
+    <circle cx="1376" cy="280" r="1.3" opacity="0.45"/><circle cx="1492" cy="180" r="1.6" opacity="0.5"/>
+    <circle cx="360" cy="780" r="1.4" opacity="0.5"/><circle cx="680" cy="820" r="1.2" opacity="0.45"/>
+    <circle cx="1240" cy="812" r="1.4" opacity="0.45"/><circle cx="1396" cy="800" r="1.1" opacity="0.5"/>
+  </g>
+
+  <rect width="1600" height="1000" fill="url(#s-vignette)"/>
+</svg>

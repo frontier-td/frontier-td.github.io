@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { GameRules, SaveGame } from '../sim/types';
 import { AIRBASE_COST, ENEMIES, TRAP_DEFS, WEAPONS, turretCost } from '../sim/content';
 import type { AudioFx } from '../audio/audio';
@@ -11,8 +11,9 @@ import { CombatPanel, GuidePanel } from './InfoPanels';
 import { InfoContext } from './InfoButton';
 import { useTutorial, type TutorialActionKind } from './useTutorial';
 import { useSheetDismiss } from './useSheetDismiss';
-import { ModManager } from './ModManager';
-import { ModStudio } from './ModStudio';
+// Secondary mod tooling is loaded on demand from both the lobby and a paused match.
+const ModManager = lazy(() => import('./ModManager').then((module) => ({ default: module.ModManager })));
+const ModStudio = lazy(() => import('./ModStudio').then((module) => ({ default: module.ModStudio })));
 import {
   IconBuild,
   IconChart,
@@ -809,17 +810,27 @@ export function GameScreen({ rules, save, audio, onExit, onRestart }: GameScreen
         {snap.modal === 'summary' && snap.summary && (
           <SummaryModal summary={snap.summary} onRestart={() => s.restartWithRules()} onExit={() => void s.quitToMenu(false)} />
         )}
-        {communityView === 'mods' && (
-          <ModManager
-            inGame
-            onClose={() => setCommunityView('none')}
-            onOpenStudio={() => {
-              setStudioReturn('mods');
-              setCommunityView('studio');
-            }}
-          />
+        {communityView !== 'none' && (
+          <Suspense
+            fallback={
+              <div className="lobby-loading-overlay" role="status">
+                {communityView === 'mods' ? 'Loading Mod Manager…' : 'Loading Mod Studio…'}
+              </div>
+            }
+          >
+            {communityView === 'mods' && (
+              <ModManager
+                inGame
+                onClose={() => setCommunityView('none')}
+                onOpenStudio={() => {
+                  setStudioReturn('mods');
+                  setCommunityView('studio');
+                }}
+              />
+            )}
+            {communityView === 'studio' && <ModStudio onClose={() => setCommunityView(studioReturn === 'mods' ? 'mods' : 'none')} />}
+          </Suspense>
         )}
-        {communityView === 'studio' && <ModStudio onClose={() => setCommunityView(studioReturn === 'mods' ? 'mods' : 'none')} />}
     </>,
   );
 }

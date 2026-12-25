@@ -4,7 +4,7 @@ A 2D top-down sci-fi tower-defence and battlefield-engineering game for the brow
 
 **Play online:** https://frontier-td.github.io/ (static build hosted on GitHub Pages)
 
-The interface is battle-first: a calm dark graphite HUD, contextual panels that appear only when something is selected, a central field guide and tip library, and ordinary player-facing language.
+The interface is battle-first: a calm dark graphite HUD, contextual panels that appear only when something is selected, a central field guide and tip library, and ordinary player-facing language. The redesigned main lobby opens into a persistent **Play / Research / Mods / Settings** shell with environmental backdrops, a DemoPlayer identity, Solo (Career and Arcade) and Multiplayer mode selection, and a performance settings suite that changes the real renderer and simulation.
 
 Core game content is defined in repository JSON and loaded through isolated entity managers. A built-in **Mod Manager** and visual **Mod Studio** let players inspect, install, update and remove community mods and modpacks, and create their own towers, enemies and research trees — all in the browser. See [docs/MODDING.md](docs/MODDING.md) for the modding and scripting guide.
 
@@ -22,12 +22,41 @@ Requires a browser with **WebGL2** and IndexedDB for local saves. WebGPU is not 
 
 ## Starting a game
 
-1. Choose **Recruit**, **Commander**, **Veteran** or **Custom** rules and select **Start game**.
-2. **Deployment** — hover to preview, then click any valid cell (or press **Establish base here**) to found the command base immediately. You can choose anywhere inside the 31×31 revealed starting area except the 2-cell edge inset; only hazards (lava/deep pools), natural formations and resource deposits block the footprint — rough ground is buildable. Dragging pans the view and never places the base.
-3. Build defences and press **Start Wave**. **Starting and advancing waves is always free** — there are no wave fees and no upkeep deductions. Credits only go on construction, upgrades, aircraft and repairs.
+The application opens on **Play → Solo → Career** with the **DemoPlayer** profile in the top bar. Use the persistent **Play / Research / Mods / Settings** navigation to move between destinations; lobby choices are kept while you visit other screens.
+
+1. **Career** — select **Start Career** to open the deployment briefing (or **Continue Career** when a save exists). Choose **Recruit**, **Commander**, **Veteran**, **Sky Marshal** or **Custom** rules, then select **Deploy**. A new career replaces an existing save once you clear your first wave. **New career** and **Discard** live beside the saved-career summary.
+2. **Arcade** — open the mode selector (click the large mode title), choose **Solo → Arcade**, then pick a playable format: **Quick Survival** (10 waves), **Endless**, or the seeded **Daily Challenge**. **Play Arcade** launches immediately with that format's rules.
+3. **Multiplayer** — open the mode selector and choose **Multiplayer** to explore **Community** and **Official** server categories and the four planned game types (Team Survival, PvP, Team vs Team, PvE / Co-op). Networking, server browsing and matchmaking are not implemented yet, so **Find Match** is clearly marked unavailable rather than pretending to work. Community servers remain the default and do not require a premium account.
+4. **Deployment** — hover to preview, then click any valid cell (or press **Establish base here**) to found the command base immediately. You can choose anywhere inside the 31×31 revealed starting area except the 2-cell edge inset; only hazards (lava/deep pools), natural formations and resource deposits block the footprint — rough ground is buildable. Dragging pans the view and never places the base.
+5. Build defences and press **Start Wave**. **Starting and advancing waves is always free** — there are no wave fees or upkeep deductions. Credits only go on construction, upgrades, aircraft and repairs.
 
 Custom rules let you set starting credits, base health, wave count (or Endless), enemy scaling, and whether the opt-in **aircraft system** is enabled.
 
+### Lobby destinations
+
+- **Research** is a field archive of every weapon system, chassis, payload, upgrade, wall, trap and the Airbase. Pick a category and entry to inspect its description, stats, cost and availability; research itself is still purchased with credits during a deployment through the in-game Research panel.
+- **Mods** is the embedded Mod Manager (Installed, Add content, History, Diagnostics) with the same pre-install inspection, security acknowledgement, checksum verification and Mod Studio entry as before.
+- **Settings** has Graphics, Performance, Audio and Interface categories with **Low / Balanced / High / Custom** performance profiles, live device suggestions (never forced), persistence in `localStorage` (`frontier-settings-v1`) and a confirmed **Restore defaults** action.
+
+### Graphics and performance settings
+
+Every exposed control changes a real system; unsupported browser-owned options (VSync, MSAA) are documented rather than shown as fake toggles.
+
+| Setting | Effect |
+|---|---|
+| Performance profile | Low / Balanced / High copy a complete starting profile; editing any individual render setting switches the profile to Custom. |
+| Rendering resolution | 100 / 90 / 75 / 50% scales the renderer's internal pixel ratio independently of browser zoom. |
+| Texture quality | Low skips mipmaps, Medium uses standard mipmapped filtering, High adds anisotropic filtering for procedural and mod textures. |
+| Shadow quality | Off / Low (structures and bosses) / Medium (+ enemies) / High (+ aircraft) pooled instanced contact shadows. |
+| Environmental effects | Off / Low (slow) / High controls ground shimmer, hazard pulses and deposit glow. |
+| Effects and particles | Off / Low / Medium / High scales explosion, impact and shot particles and shockwave rings; projectiles stay visible. |
+| Enemy rendering | Low updates enemy visuals every other frame and steadies status animation, Medium updates every frame with simplified status animation, High adds full animated detail. Simulation speed and damage are never reduced. |
+| Background animation | Toggles lobby atmosphere/drift; Off uses still artwork. Also supports the reduced-motion preference. |
+| Frame rate limit | 30 / 60 / 120 FPS or Unlimited; skips display frames without changing simulation speed. |
+| Maximum active enemies | 50 / 100 / 200 / 300 or Unlimited; extra wave enemies wait in the existing spawn queue (deferred spawning). No enemy is deleted and waves still end only after every queued enemy is resolved. |
+| Sound, damage numbers, tutorial tips, reduce motion | Shared central preferences used by the audio layer, renderer, tutorial system and interface. |
+
+Settings load before the lobby renders and are shared with an active match through a central store; in-game Settings and pause-menu toggles stay in sync.
 ## Controls
 
 | Input | Action |
@@ -51,7 +80,7 @@ Custom rules let you set starting credits, base health, wave count (or Endless),
 
 Top-bar buttons open the **Combat Report** (chart icon), the **Field Guide** (info icon) and **Settings**. Settings includes a toggle for floating damage numbers and the tutorial. All controls are native buttons and selects, reachable by keyboard with visible focus states.
 
-**Community content** is available from the main menu (**Mod Manager**, **Mod Studio**) and from the in-game Pause menu (**M** while paused). In-game, registered mod towers appear in **Build → Mod towers**.
+**Community content** is available from the **Mods** destination (embedded Mod Manager with **Open Mod Studio**) and from the in-game Pause menu (**M** while paused). In-game, registered mod towers appear in **Build → Mod towers**.
 
 ## What is in the game
 
@@ -95,8 +124,9 @@ Top-bar buttons open the **Combat Report** (chart icon), the **Field Guide** (in
 - `src/Game/ModRuntime/` implements the permissioned `GameApi`, Web Worker script transport, inline fallback, and script diagnostics. `src/Game/ModStudio/` holds the draft/editor model, standard package export/import, and `src/Game/Achievements/` bridges custom tower events into the existing lifetime profile.
 - `src/sim/` is a pure TypeScript simulation with no React or Three.js imports: fixed timestep (1/60 s), seeded RNG, deterministic chunks, biomes, obstacles, deposits, unbounded A*, congestion routing, combat telemetry and serialization.
 - `src/render/` owns Three.js rendering: orthographic camera, chunk ground shader (biomes/terrain/exploration grid), instanced formation rocks and deposit crystals/glows, structure and enemy views, pooled effects, damage-number overlay and warning tooltip.
-- `src/ui/` owns React components: main menu, deployment screen, battle HUD, contextual panels (tower, build, research, base, credits, wave, settings, combat, field guide), modals, tutorial prompts, the Mod Manager (`ModManager.tsx`) and Mod Studio (`ModStudio.tsx`). The Renderer applies registered custom entity textures and the Build panel lists registered mod towers.
-- `src/session.ts` glues simulation, renderer, input, audio and UI snapshots together; UI panels never touch simulation internals directly.
+- `src/lobby.ts` and `src/settings.ts` hold pure lobby/identity/game-mode catalogues and the central settings store (presets, sanitising, persistence, device recommendation, renderer profile derivation, frame limiter check). `src/ui/MainMenu.tsx` is the persistent application shell; `LobbyPlay.tsx`, `ModePopout.tsx`, `CareerBriefing.tsx`, `ResearchScreen.tsx`, `ModsScreen.tsx` and `SettingsScreen.tsx` are the destination components. Lobby artwork lives as lightweight SVG scenes in `src/assets/lobby/` and is loaded through the lazy Mods/Mod Studio chunks where appropriate.
+- `src/ui/` also owns the deployment screen, battle HUD, contextual panels (tower, build, research, base, credits, wave, settings, combat, field guide), modals, tutorial prompts, the Mod Manager (`ModManager.tsx`, embeddable without modal chrome) and Mod Studio (`ModStudio.tsx`). The Renderer applies registered custom entity textures and the Build panel lists registered mod towers.
+- `src/session.ts` glues simulation, renderer, input, audio and UI snapshots together; UI panels never touch simulation internals directly. It subscribes to the central settings store and pushes changes into `Renderer.applySettings`, `Simulation.setMaxActiveEnemies` and the frame limiter live.
 - `src/save/` provides IndexedDB persistence with a versioned migration entry point (`migrateSave`).
 - `src/audio/` synthesises all sounds at runtime with WebAudio; no audio assets are shipped.
 
@@ -131,7 +161,7 @@ FRONTIER is installable as a standalone app on Android/iOS and tuned for phones:
 - **Move-then-confirm placement (towers, Airbase, traps and walls)**: picking any buildable structure on a touch device immediately renders a translucent, colour-tinted ghost preview of that actual item (tower base + rotating head, wall panel, trap tile) plus the turret range circle on a valid cell beside the base. Drag the ghost (keeping the grabbed point under the finger, including 4×3 Airbase footprints) or tap any cell to move it. Dragging empty ground pans the camera without moving the ghost. A placement bar above the wave button shows round **✕ Cancel** and **✓ Place** buttons (✓ is disabled and the ghost turns red with a reason when the site is invalid). Nothing is placed until ✓ is tapped; ✕ cancels; tapping cells or dragging empty ground never places anything on touch. Confirming ends placement mode. Desktop keeps hover preview + click placement and drag-painted walls.
 - **Real grabber handles**: every bottom sheet (Build, Research, Base, Credits, Wave, Settings, Field Guide, Combat and selected-tower/trap/deposit panels) has an explicit grabber handle; drag it down 84 px or flick it (≥ 24 px quickly) to dismiss, with a spring-back animation on small drags.
 - Keyboard shortcuts are hidden on phones: Settings and Pause field manuals show only touch gestures, build hints and the deployment hint use touch wording, and tutorial copy is device-neutral.
-- **Lifelong service record**: kills by enemy type, bosses destroyed, highest wave reached, waves cleared, campaigns won/lost, credits earned, damage dealt and play time persist in `localStorage` (`frontier-lifetime-v1`). Kills/waves/bosses/wins are folded in as they happen; damage, credits and play time sync every 4 seconds, on wave clear, on game over and when leaving a game. The main menu shows a live **Service record** with totals, per-type kill counts and 16 progress-tracked achievements (First Blood, Pest Control, Exterminator, Hold the Line, Double Digits, Colossus Slayer, Know Your Enemy, Campaigner, Marathon and more).
+- **Lifelong service record**: kills by enemy type, bosses destroyed, highest wave reached, waves cleared, campaigns won/lost, credits earned, damage dealt and play time persist in `localStorage` (`frontier-lifetime-v1`). Kills/waves/bosses/wins are folded in as they happen; damage, credits and play time sync every 4 seconds, on wave clear, on game over and when leaving a game. The lobby player badge (**DemoPlayer**) opens a live **Service record** dialog with totals, per-type kill counts and 16 progress-tracked achievements (First Blood, Pest Control, Exterminator, Hold the Line, Double Digits, Colossus Slayer, Know Your Enemy, Campaigner, Marathon and more).
 
 ## Tests
 
@@ -162,6 +192,7 @@ FRONTIER is installable as a standalone app on Android/iOS and tuned for phones:
 - script runtime: permission enforcement (main-thread and worker), argument bounds, load/runtime diagnostics, worker message transport, generated worker bootstrap, inline fallback and disposal
 - Mod Studio: asset import/sanitisation, standard JSON generation for towers/enemies/research, validation errors, package round-trip export/decode and install through the normal loader
 - custom tower achievement tracking: creation vs installation, de-duplication, placement/upgrade/kill/match events, community tower usage and new achievement definitions
+- settings presets, Custom switching, sanitisation/migration, renderer profile mapping, device recommendation, frame limiter, lobby mode/identity/daily-seed helpers, and the maximum-active-enemies cap (deferred spawning preserves every queued enemy and wave completion, lowering the cap never deletes existing enemies, and 0 restores unlimited spawning)
 
 Optional browser checks live in `scripts/` and use Playwright locally:
 
@@ -181,10 +212,11 @@ Modding is implemented in this slice: repository-JSON core content, the Mod Mana
 Systems that are **not** implemented in this slice (their UI hooks are intentionally absent rather than faked):
 
 - mining/extraction facilities, haulers, rail/pipelines/quantum logistics, and any resource-income use for deposits
-- a research/unlock tech tree beyond the weapon systems and payloads
+- a persistent research/unlock tech tree outside a deployment (the Research destination is an archive over the existing weapon systems, upgrades and payloads; the in-game Research panel remains the functional purchase UI)
 - power infrastructure and energy budgets
-- enemy factions beyond the shared roster, or game modes beyond wave-survival/Endless
+- enemy factions beyond the shared roster, or game modes beyond wave-survival/Endless (Career and Arcade use existing survival rules; Speedrun, Boss Rush and modifier Challenges are labelled in development rather than shown as playable)
 - replay/combat-history viewers beyond the after-action report and live combat panel
-- multiplayer networking, community server browsers or a hosted server registry (the modpack compatibility boundary is ready for future integration)
+- multiplayer networking, community server browsers, official matchmaking or a hosted server registry (the Multiplayer lobby keeps selections in state and clearly marks Find Match unavailable)
+- user accounts, custom player profiles, character models, 3D avatars, party slots, in-game music and volume channels (DemoPlayer is a compact local default identity)
 
 No monetisation, microtransactions or paid upgrades exist or are planned.

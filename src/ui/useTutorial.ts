@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { Snapshot } from '../session';
+import { getSettings, updateSettings } from '../settings';
 
 // Lightweight contextual onboarding. Progress is remembered locally; prompts are
 // short, dismissible, non-blocking and never gate gameplay.
@@ -99,12 +100,12 @@ function load(): TutorialStore {
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<TutorialStore>;
       const completed = Array.isArray(parsed.completed) ? parsed.completed.filter((c): c is TutorialStepId => STEP_ORDER.includes(c as TutorialStepId)) : [];
-      return { completed, disabled: Boolean(parsed.disabled) };
+      return { completed, disabled: !getSettings().tutorialTips };
     }
   } catch {
     // ignore storage errors and fall back to defaults
   }
-  return { completed: [], disabled: false };
+  return { completed: [], disabled: !getSettings().tutorialTips };
 }
 
 function save(store: TutorialStore): void {
@@ -208,6 +209,7 @@ export function useTutorial(snap: Snapshot | null): TutorialApi {
   const dismiss = useCallback((id: TutorialStepId) => complete(id), [complete]);
 
   const setEnabled = useCallback((enabled: boolean) => {
+    updateSettings({ tutorialTips: enabled });
     setStore((prev) => {
       const next: TutorialStore = { ...prev, disabled: !enabled };
       save(next);

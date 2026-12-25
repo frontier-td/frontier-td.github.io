@@ -1,0 +1,151 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1000" role="img" aria-label="Desert frontier at sunset with a fortified relay station">
+  <defs>
+    <linearGradient id="d-sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0a111a"/>
+      <stop offset="0.38" stop-color="#2c2433"/>
+      <stop offset="0.66" stop-color="#7a3f36"/>
+      <stop offset="0.86" stop-color="#d17d43"/>
+      <stop offset="1" stop-color="#e6a65c"/>
+    </linearGradient>
+    <radialGradient id="d-sun" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#ffe0a3" stop-opacity="0.95"/>
+      <stop offset="0.26" stop-color="#ffb45e" stop-opacity="0.5"/>
+      <stop offset="0.65" stop-color="#e47a3c" stop-opacity="0.14"/>
+      <stop offset="1" stop-color="#e47a3c" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="d-mesa" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#5c3b33"/>
+      <stop offset="1" stop-color="#241b1c"/>
+    </linearGradient>
+    <linearGradient id="d-dune-far" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#8e5635"/>
+      <stop offset="1" stop-color="#3f2922"/>
+    </linearGradient>
+    <linearGradient id="d-dune-mid" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#603a29"/>
+      <stop offset="1" stop-color="#261a17"/>
+    </linearGradient>
+    <linearGradient id="d-ground" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3b251c"/>
+      <stop offset="0.5" stop-color="#211612"/>
+      <stop offset="1" stop-color="#0c0908"/>
+    </linearGradient>
+    <linearGradient id="d-beacon" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffd382" stop-opacity="0.5"/>
+      <stop offset="1" stop-color="#ffd382" stop-opacity="0"/>
+    </linearGradient>
+    <pattern id="d-grid" width="70" height="70" patternUnits="userSpaceOnUse">
+      <path d="M70 0H0V70" fill="none" stroke="#f0c48f" stroke-opacity="0.4" stroke-width="1"/>
+    </pattern>
+    <radialGradient id="d-vignette" cx="0.5" cy="0.5" r="0.64">
+      <stop offset="0.46" stop-color="#070404" stop-opacity="0"/>
+      <stop offset="1" stop-color="#070404" stop-opacity="0.78"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="1600" height="1000" fill="url(#d-sky)"/>
+  <circle cx="1108" cy="560" r="520" fill="url(#d-sun)"/>
+  <circle cx="1108" cy="566" r="58" fill="#ffe7b8" opacity="0.86"/>
+  <g fill="#f8dec0" opacity="0.55">
+    <circle cx="180" cy="104" r="1.2"/><circle cx="360" cy="62" r="0.9"/><circle cx="520" cy="132" r="1.1"/>
+    <circle cx="706" cy="88" r="0.8"/><circle cx="886" cy="142" r="1"/><circle cx="1320" cy="74" r="1.2"/>
+    <circle cx="1482" cy="128" r="0.9"/><circle cx="1544" cy="58" r="1"/>
+  </g>
+  <!-- thin clouds -->
+  <g fill="#f5b073" opacity="0.18">
+    <ellipse cx="430" cy="420" rx="290" ry="12"/><ellipse cx="720" cy="458" rx="220" ry="9"/>
+    <ellipse cx="1320" cy="396" rx="250" ry="11"/><ellipse cx="980" cy="412" rx="170" ry="7"/>
+  </g>
+
+  <!-- mesas and distant ridge -->
+  <path d="M0 590L96 540L170 548L230 512L342 512L392 552L486 566L560 598V700H0Z" fill="url(#d-mesa)" opacity="0.82"/>
+  <path d="M1180 566L1248 506L1352 498L1414 452L1488 452L1554 504L1600 500V700H1160Z" fill="url(#d-mesa)" opacity="0.72"/>
+  <path d="M230 512L342 512L358 532L314 526L274 540L240 534ZM1414 452L1488 452L1506 474L1466 464L1436 480L1410 470Z" fill="#a86441" opacity="0.42"/>
+
+  <!-- far dunes -->
+  <path d="M0 610C190 566 360 586 540 622C720 658 920 612 1110 590C1290 570 1460 598 1600 576V760H0Z" fill="url(#d-dune-far)" opacity="0.9"/>
+  <path d="M0 676C180 632 390 664 590 690C760 712 920 670 1090 654C1280 636 1440 668 1600 640V840H0Z" fill="url(#d-dune-mid)"/>
+
+  <!-- relay station on a rocky rise -->
+  <g>
+    <ellipse cx="1186" cy="676" rx="250" ry="38" fill="#120b09" opacity="0.55"/>
+    <path d="M964 668L1040 634H1344L1412 672L1352 704H1026Z" fill="#3a2a24"/>
+    <path d="M1040 634L1068 606H1322L1344 634Z" fill="#56392c"/>
+    <!-- perimeter -->
+    <path d="M1066 620H1330V652H1066Z" fill="#2a2020"/>
+    <g fill="#1a1718">
+      <rect x="1080" y="602" width="28" height="30"/><rect x="1122" y="598" width="28" height="34"/>
+      <rect x="1168" y="594" width="36" height="38"/><rect x="1218" y="598" width="28" height="34"/>
+      <rect x="1262" y="602" width="28" height="30"/>
+    </g>
+    <!-- main relay tower -->
+    <path d="M1156 596L1176 470H1212L1232 596Z" fill="#2e2a2c"/>
+    <path d="M1176 470L1194 426L1212 470Z" fill="#705148"/>
+    <path d="M1194 416V478M1180 446H1208" stroke="#e9b989" stroke-opacity="0.72" stroke-width="2"/>
+    <path d="M1172 510L1194 482L1216 510V574H1172Z" fill="#17181c" stroke="#b3825e" stroke-opacity="0.5" stroke-width="2"/>
+    <circle cx="1194" cy="532" r="10" fill="#7cecff" opacity="0.85"/>
+    <circle cx="1194" cy="532" r="27" fill="#7cecff" opacity="0.13"/>
+    <!-- solar arrays / amber lights -->
+    <path d="M1234 612L1262 592H1316L1292 612Z" fill="#22313a"/>
+    <path d="M1234 612L1292 612V630H1234Z" fill="#141c22"/>
+    <rect x="1088" y="626" width="22" height="10" fill="#ffc46a" opacity="0.85"/>
+    <rect x="1288" y="622" width="22" height="10" fill="#ffc46a" opacity="0.65"/>
+    <circle cx="1102" cy="630" r="18" fill="#ffb75c" opacity="0.15"/>
+    <!-- beacon beams -->
+    <path d="M1194 416L1100 304H1288Z" fill="url(#d-beacon)" opacity="0.36"/>
+    <circle cx="1194" cy="416" r="4" fill="#ffe1a1"/>
+    <circle cx="1194" cy="416" r="16" fill="#ffd382" opacity="0.3"/>
+  </g>
+
+  <!-- supply crates / pylons -->
+  <g fill="#1a1415">
+    <path d="M904 708l28-14l26 10l-4 22l-32 6l-20-8Z"/>
+    <path d="M884 686l22-10l20 8l-2 18l-26 4Z" opacity="0.8"/>
+    <path d="M1432 708l24-12l24 10l-4 20l-30 4Z" opacity="0.8"/>
+  </g>
+  <g stroke="#5c4a41" stroke-width="2">
+    <path d="M168 698V650M158 654H178"/><path d="M1476 678V632M1466 636H1486"/>
+  </g>
+
+  <!-- foreground dunes -->
+  <path d="M0 736C170 694 340 724 510 764C700 808 860 746 1050 742C1230 738 1430 772 1600 734V1000H0Z" fill="url(#d-ground)"/>
+  <path d="M0 736C170 694 340 724 510 764C700 808 860 746 1050 742C1230 738 1430 772 1600 734" fill="none" stroke="#c17b4d" stroke-opacity="0.32" stroke-width="2"/>
+  <path d="M0 764H1600V1000H0Z" fill="url(#d-grid)" opacity="0.26" transform="skewY(-4) translate(0 62)"/>
+
+  <!-- dune crests and ripples -->
+  <g fill="none" stroke="#e0a16e" stroke-opacity="0.17" stroke-width="2">
+    <path d="M-20 860C160 804 330 826 470 872C610 918 790 890 930 844"/>
+    <path d="M20 932C210 878 360 896 490 938C610 976 760 948 880 918"/>
+    <path d="M960 842C1110 798 1300 812 1450 854C1520 874 1580 872 1640 860"/>
+    <path d="M990 930C1160 884 1360 894 1600 936"/>
+  </g>
+  <g fill="none" stroke="#d9955f" stroke-opacity="0.22" stroke-width="2" stroke-linecap="round">
+    <path d="M130 874c60-10 120-10 180 2M150 892c46-8 92-8 138 0"/>
+    <path d="M1030 888c64-10 130-8 194 2M1060 906c46-8 92-6 138 0"/>
+    <path d="M650 938c54-8 108-8 162 0"/>
+  </g>
+
+  <!-- scrub, rocks, dry grass -->
+  <g fill="#0d0908">
+    <path d="M250 918l40-22l38 18l-12 22l-52 6Z"/>
+    <path d="M1488 884l32-18l34 14l-8 24l-46 4Z"/>
+  </g>
+  <g stroke="#6d5337" stroke-width="2" stroke-linecap="round" opacity="0.8">
+    <path d="M116 920l8-24m5 24l3-18m4 18l-2-26M310 902l6-20m4 20l6-16m3 16l2-24"/>
+    <path d="M1280 908l6-24m4 24l7-18m4 18l3-28M1402 940l5-20m4 20l7-14"/>
+    <path d="M746 916l5-22m4 22l6-16m4 16l3-24"/>
+  </g>
+  <g fill="#5f4e36" opacity="0.85">
+    <ellipse cx="380" cy="900" rx="8" ry="4"/><ellipse cx="398" cy="908" rx="5" ry="3"/>
+    <ellipse cx="1330" cy="884" rx="7" ry="4"/><ellipse cx="1350" cy="892" rx="5" ry="3"/>
+  </g>
+
+  <!-- warm dust specks -->
+  <g fill="#ffd18a">
+    <circle cx="470" cy="790" r="1.8" opacity="0.65"/><circle cx="620" cy="818" r="1.3" opacity="0.5"/>
+    <circle cx="790" cy="770" r="1.6" opacity="0.6"/><circle cx="960" cy="760" r="1.3" opacity="0.5"/>
+    <circle cx="1130" cy="790" r="1.7" opacity="0.55"/><circle cx="1360" cy="802" r="1.3" opacity="0.5"/>
+  </g>
+
+  <rect width="1600" height="1000" fill="url(#d-vignette)"/>
+</svg>

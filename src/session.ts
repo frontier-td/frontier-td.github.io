@@ -65,6 +65,7 @@ import { getModManager } from './Game/bootstrap';
 import { ScriptRuntime } from './Game/ModRuntime/ScriptRuntime';
 import type { ScriptHost } from './Game/ModRuntime/GameApi';
 import { utf8Decode } from './Game/Security/Bytes';
+import { getSettings, nextFrameSchedule, subscribeSettings, updateSettings, type FrameRateLimit, type GameSettings } from './settings';
 
 export type BuildTool = { kind: 'wall' } | { kind: 'turret'; config: TurretConfig } | { kind: 'airbase' } | { kind: 'trap'; trap: TrapKind };
 
@@ -383,7 +384,6 @@ const TOWER_WEAPONS: WeaponId[] = [
 const GROUND_DRAFT_WEAPON: WeaponId = 'flamethrower';
 const TOWER_MODIFIERS: ModifierId[] = ['none', 'incendiary', 'cryo'];
 const POLICIES: Policy[] = ['closest', 'strongest', 'weakest', 'fastest', 'siege_first'];
-const DMG_PREF_KEY = 'frontier-damage-numbers';
 
 /** Light haptic tick on devices that support the Vibration API (Android Chrome, etc.). */
 function haptic(pattern: number | number[]): void {
@@ -492,6 +492,9 @@ export class GameSession {
   private disposed = false;
   private finalized = false;
   private lastSelectionSig = '';
+  private frameRateLimit: FrameRateLimit = 0;
+  private nextFrameAt = 0;
+  private unsubscribeSettings: () => void = () => {};
 
   private boundHandlers: {
     down: (e: PointerEvent) => void;
@@ -513,13 +516,13 @@ export class GameSession {
     this.lifetimeBaseline = { damageDealt: this.sim.stats.damageDealt, creditsEarned: this.sim.stats.creditsEarned, timePlayed: this.sim.stats.timePlayed };
     this.audio = audio;
     this.callbacks = callbacks;
-    this.renderer = new Renderer(container);
-    try {
-      this.damageNumbersEnabled = localStorage.getItem(DMG_PREF_KEY) !== '0';
-    } catch {
-      this.damageNumbersEnabled = true;
-    }
+    const initialSettings = getSettings();
+    this.renderer = new Renderer(container, initialSettings);
+    this.damageNumbersEnabled = initialSettings.damageNumbers;
+    this.frameRateLimit = initialSettings.frameRateLimit;
+    this.sim.setMaxActiveEnemies(initialSettings.maxActiveEnemies);
     this.renderer.setDamageNumbers(this.damageNumbersEnabled);
+    this.unsubscribeSettings = subscribeSettings(() => this.applySettings(getSettings()));
 
     if (save?.camera) {
       this.renderer.setCameraState(save.camera.x, save.camera.y, save.camera.zoom);
@@ -591,9 +594,26 @@ export class GameSession {
     this.emit();
   }
 
+  /** Pushes central settings into the renderer, simulation and frame limiter. */
+  private applySettings(settings: GameSettings): void {
+    this.renderer.applySettings(settings);
+    this.sim.setMaxActiveEnemies(settings.maxActiveEnemies);
+    if (this.frameRateLimit !== settings.frameRateLimit) this.nextFrameAt = 0;
+    this.frameRateLimit = settings.frameRateLimit;
+    if (this.damageNumbersEnabled !== settings.damageNumbers) {
+      this.damageNumbersEnabled = settings.damageNumbers;
+      this.renderer.setDamageNumbers(this.damageNumbersEnabled);
+    }
+    if (this.audio.enabled !== settings.sound) this.audio.enabled = settings.sound;
+  }
+
   private frame = (now: number): void => {
     if (this.disposed) return;
     this.raf = requestAnimationFrame(this.frame);
+    // Frame rate limit: skip this display frame without advancing simulation time.
+    const gate = nextFrameSchedule(now, this.nextFrameAt, this.frameRateLimit);
+    this.nextFrameAt = gate.nextFrameAt;
+    if (!gate.allow) return;
     const rawDt = (now - this.lastFrame) / 1000;
     this.lastFrame = now;
     const dt = Math.max(0, Math.min(0.1, rawDt));
@@ -656,6 +676,7 @@ export class GameSession {
     window.removeEventListener('keyup', this.boundHandlers.keyup);
     window.removeEventListener('blur', this.boundHandlers.blur);
     document.removeEventListener('visibilitychange', this.boundHandlers.visibility);
+    this.unsubscribeSettings();
     this.scriptRuntime?.dispose();
     this.scriptRuntime = null;
     this.renderer.dispose();
@@ -1630,18 +1651,16 @@ export class GameSession {
   }
 
   toggleAudio(): void {
-    this.audio.setEnabled(!this.audio.enabled);
+    const enabled = !this.audio.enabled;
+    this.audio.setEnabled(enabled);
+    updateSettings({ sound: enabled });
     this.emitNow();
   }
 
   toggleDamageNumbers(): void {
     this.damageNumbersEnabled = !this.damageNumbersEnabled;
     this.renderer.setDamageNumbers(this.damageNumbersEnabled);
-    try {
-      localStorage.setItem(DMG_PREF_KEY, this.damageNumbersEnabled ? '1' : '0');
-    } catch {
-      // ignore
-    }
+    updateSettings({ damageNumbers: this.damageNumbersEnabled });
     this.audio.play('ui');
     this.emitNow();
   }
