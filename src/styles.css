@@ -2271,6 +2271,17 @@ input[type="checkbox"] {
   display: none;
 }
 
+/* Touch/pen placement always uses the move-then-confirm flow (X cancels, tick places). */
+.build-hint.touch-ui .hint-desktop {
+  display: none;
+}
+.build-hint.touch-ui .hint-mobile {
+  display: inline;
+}
+.build-hint.touch-ui .build-hint-controls {
+  display: flex;
+}
+
 /* The mobile hint gets its touch wording via .hint-mobile; keep the hint readable on every tool. */
 .build-hint {
   max-width: 100%;
@@ -5915,15 +5926,6 @@ button {
     flex: 1 1 auto;
     min-width: 0;
     line-height: 1.35;
-  }
-  .build-hint .hint-desktop {
-    display: none;
-  }
-  .build-hint .hint-mobile {
-    display: inline;
-  }
-  .build-hint-controls {
-    display: flex;
   }
   .hint-circle {
     width: 44px;

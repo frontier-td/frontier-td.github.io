@@ -55,7 +55,7 @@ import {
   cellKey,
 } from './sim/world';
 import { Renderer, type GhostInfo, type RenderSelection, type RenderState } from './render/Renderer';
-import { draggedGhostCell, ghostCellFromWorld, pointHitsFootprint } from './mobileInput';
+import { draggedGhostCell, ghostCellFromWorld, isTouchLikePointer, pointHitsFootprint } from './mobileInput';
 import { AudioFx, type SoundName } from './audio/audio';
 import { deleteSaveFromDb, saveGameToDb } from './save/db';
 import { recordLifetime, type LifetimeBatch } from './achievements';
@@ -287,6 +287,8 @@ export interface Snapshot {
   paused: boolean;
   speed: number;
   buildTool: BuildTool | null;
+  /** True when placement uses the touch move-then-confirm flow (X / tick buttons). */
+  touchMode: boolean;
   towerDraft: TurretConfig;
   towerDraftStats: TurretStats;
   towerDraftCost: number;
@@ -422,9 +424,12 @@ export class GameSession {
   private pinch: { dist: number; midX: number; midY: number } | null = null;
   private panning = false;
   /** Touch/pen gesture flags: dragging the deployment preview or a ghost tower. */
+  private ghostConfirmMode = isCoarsePointer();
   private deployDragging = false;
   private draggingGhost = false;
+  private ghostDragMoved = false;
   private ghostDragOffset = { x: 0, y: 0 };
+  private ghostDragStart = { x: 0, y: 0 };
   private paintingWalls = false;
   private lastPaintCell = '';
   private suppressTap = false;
@@ -861,6 +866,15 @@ export class GameSession {
     this.hasLastPointer = true;
     const rec: PointerRec = { x: e.clientX, y: e.clientY, startX: e.clientX, startY: e.clientY, button: e.button, type: e.pointerType };
     this.pointers.set(e.pointerId, rec);
+    if (isTouchLikePointer(rec.type) && !this.ghostConfirmMode) {
+      // Any touch/pen input permanently switches placement to the move-then-confirm flow (X / tick).
+      this.ghostConfirmMode = true;
+      this.emitNow();
+    } else if (!isTouchLikePointer(rec.type) && this.ghostConfirmMode && !isCoarsePointer()) {
+      // Hybrid laptops: switching back to a mouse restores click-to-place and hides the touch controls.
+      this.ghostConfirmMode = false;
+      this.emitNow();
+    }
     try {
       this.renderer.canvas.setPointerCapture(e.pointerId);
     } catch {
@@ -893,8 +907,10 @@ export class GameSession {
       return;
     }
     // Touch-drag on the ghost structure moves the preview (and its range ring); dragging anywhere else pans the camera.
-    if (this.buildTool && rec.type !== 'mouse' && this.ghost && this.pointerHitsGhost(e.clientX, e.clientY)) {
+    if (this.buildTool && isTouchLikePointer(rec.type) && this.ghost && this.pointerHitsGhost(e.clientX, e.clientY)) {
       this.draggingGhost = true;
+      this.ghostDragMoved = false;
+      this.ghostDragStart = { x: e.clientX, y: e.clientY };
       this.suppressTap = true;
       const w = this.renderer.screenToWorld(e.clientX, e.clientY);
       this.ghostDragOffset = { x: w.x - this.ghost.x, y: w.y - this.ghost.y };
@@ -994,8 +1010,12 @@ export class GameSession {
       if (kind === 'pointerup' && rec && wasDeployDrag) {
         this.dropDeployment();
       } else if (kind === 'pointerup' && rec && wasGhostDrag) {
-        // Releasing a dragged ghost leaves it in place for the player to confirm with tick or cancel with X.
+        // Releasing a dragged ghost leaves it in place for tick/X. A tap near the ghost (no drag) moves the preview to that cell.
         this.draggingGhost = false;
+        if (!this.ghostDragMoved) {
+          this.updateGhostCellFromClient(e.clientX, e.clientY);
+          this.audio.play('select');
+        }
         this.recomputeGhost();
         this.emitNow();
       } else if (kind === 'pointerup' && rec && !suppress && rec.button === 0 && this.modal === 'none') {
@@ -1056,7 +1076,7 @@ export class GameSession {
       return;
     }
     if (this.buildTool) {
-      if (isCoarsePointer()) {
+      if (this.ghostConfirmMode) {
         // Touch: tapping the grid repositions the ghost preview; tick confirms, X cancels.
         this.updateGhostCellFromClient(clientX, clientY);
         this.audio.play('select');
@@ -1130,6 +1150,7 @@ export class GameSession {
   private updateGhostDragFromClient(clientX: number, clientY: number): void {
     const g = this.ghost;
     if (!g) return;
+    if (Math.hypot(clientX - this.ghostDragStart.x, clientY - this.ghostDragStart.y) > 6) this.ghostDragMoved = true;
     const w = this.renderer.screenToWorld(clientX, clientY);
     this.hoverCell = draggedGhostCell(
       w.x,
@@ -1148,7 +1169,7 @@ export class GameSession {
     if (this.modal !== 'none' || this.sim.status !== 'playing' || this.sim.deploying) return;
     const tool = this.buildTool;
     const cell = this.hoverCell;
-    if (!tool || !cell || !isCoarsePointer()) return;
+    if (!tool || !cell || !this.ghostConfirmMode) return;
     if (this.modal !== 'none') return;
     this.draggingGhost = false;
     this.placeAtCell(cell.x, cell.y, false);
@@ -1294,7 +1315,7 @@ export class GameSession {
       this.audio.play('place');
       haptic(10);
       // One-tap/drop placement on touch ends the placement mode cleanly; walls keep painting until cancelled.
-      if (tool.kind === 'airbase' || isCoarsePointer()) {
+      if (tool.kind === 'airbase' || this.ghostConfirmMode) {
         this.buildTool = null;
         this.ghost = null;
         this.hoverInfo = null;
@@ -1472,7 +1493,7 @@ export class GameSession {
       this.selection = null;
     }
     this.audio.play('ui');
-    if (isCoarsePointer()) {
+    if (this.ghostConfirmMode) {
       this.hoverCell = this.buildTool ? this.findDefaultGhostCell() : null;
       this.recomputeGhost();
     } else {
@@ -1491,7 +1512,7 @@ export class GameSession {
       this.selection = null;
     }
     this.audio.play('ui');
-    if (isCoarsePointer()) {
+    if (this.ghostConfirmMode) {
       this.hoverCell = this.buildTool ? this.findDefaultGhostCell() : null;
       this.recomputeGhost();
     } else {
@@ -1530,7 +1551,7 @@ export class GameSession {
       this.selection = null;
     }
     this.audio.play('ui');
-    if (isCoarsePointer()) {
+    if (this.ghostConfirmMode) {
       this.hoverCell = this.buildTool ? this.findDefaultGhostCell() : null;
       this.recomputeGhost();
     } else {
@@ -1548,7 +1569,7 @@ export class GameSession {
     this.selection = null;
     this.ghost = null;
     this.audio.play('ui');
-    if (isCoarsePointer()) {
+    if (this.ghostConfirmMode) {
       // On touch, show a draggable ghost tower (with its range ring) near the base straight away.
       this.hoverCell = this.findDefaultGhostCell();
       this.recomputeGhost();
@@ -1614,7 +1635,7 @@ export class GameSession {
     this.modal = 'none';
     this.selection = null;
     this.audio.play('ui');
-    if (isCoarsePointer()) {
+    if (this.ghostConfirmMode) {
       this.hoverCell = this.findDefaultGhostCell();
       this.recomputeGhost();
     } else {
@@ -2173,6 +2194,7 @@ export class GameSession {
       rules: sim.rules,
       paused: sim.deploying ? false : this.isPaused(),
       speed: this.speed,
+      touchMode: this.ghostConfirmMode,
       buildTool: this.buildTool
         ? this.buildTool.kind === 'turret'
           ? { kind: 'turret', config: { ...this.buildTool.config } }

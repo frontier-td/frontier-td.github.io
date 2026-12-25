@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { draggedGhostCell, ghostCellFromWorld, pointHitsFootprint, shouldDismissSheet } from './mobileInput';
+import { draggedGhostCell, ghostCellFromWorld, isTouchLikePointer, pointHitsFootprint, shouldDismissSheet } from './mobileInput';
 
 describe('mobile drag gesture helpers', () => {
   it('detects touches on the ghost tower footprint plus a fingertip padding', () => {
@@ -20,12 +20,24 @@ describe('mobile drag gesture helpers', () => {
     expect(pointHitsFootprint(2, 0.5, ghost)).toBe(false);
     expect(pointHitsFootprint(1.8, 0.5, ghost, 0.85)).toBe(true);
     expect(pointHitsFootprint(-0.6, -0.6, ghost)).toBe(false);
+    // Diagonally adjacent cell centre is 0.707 cells from the corner → a tap (not a ghost grab) with 0.6 padding.
+    const tower = { x: 2, y: 1, w: 1, h: 1 };
+    expect(pointHitsFootprint(1.5, 2.5, tower, 0.6)).toBe(false);
+    expect(pointHitsFootprint(2.5, 1.5, tower, 0.6)).toBe(true);
+    expect(pointHitsFootprint(3.5, 1.5, tower, 0.6)).toBe(true); // orthogonally adjacent is still a generous grab zone
   });
 
   it('converts world positions to grid cells including negative coordinates', () => {
     expect(ghostCellFromWorld(4.99, 1.01)).toEqual({ x: 4, y: 1 });
     expect(ghostCellFromWorld(-0.01, -3.2)).toEqual({ x: -1, y: -4 });
     expect(ghostCellFromWorld(0, 0)).toEqual({ x: 0, y: 0 });
+  });
+
+  it('routes every touch/pen pointer through move-then-confirm and only mouse through click-to-place', () => {
+    expect(isTouchLikePointer('touch')).toBe(true);
+    expect(isTouchLikePointer('pen')).toBe(true);
+    expect(isTouchLikePointer('')).toBe(true);
+    expect(isTouchLikePointer('mouse')).toBe(false);
   });
 
   it('keeps the grabbed offset while dragging a tower ghost or a centered 4×3 Airbase ghost', () => {

@@ -12,9 +12,17 @@ export interface Footprint {
   h: number;
 }
 
+/** Touch and pen always use the move-then-confirm placement flow; only mouse uses hover + click. */
+export function isTouchLikePointer(pointerType: string): boolean {
+  return pointerType !== 'mouse';
+}
+
 /** True when a world-space point touches a footprint (expanded slightly so a fingertip can grab a 1×1 ghost). */
 export function pointHitsFootprint(worldX: number, worldY: number, fp: Footprint, padding = 0.55): boolean {
-  return worldX >= fp.x - padding && worldX <= fp.x + fp.w + padding && worldY >= fp.y - padding && worldY <= fp.y + fp.h + padding;
+  // Circular distance to the footprint rectangle: corners of adjacent diagonal cells do not count as touching.
+  const nx = Math.max(fp.x, Math.min(worldX, fp.x + fp.w));
+  const ny = Math.max(fp.y, Math.min(worldY, fp.y + fp.h));
+  return Math.hypot(worldX - nx, worldY - ny) <= padding;
 }
 
 /** Cell that a drag/drop at a world position refers to. */

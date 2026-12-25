@@ -585,7 +585,7 @@ export function GameScreen({ rules, save, audio, onExit, onRestart }: GameScreen
 
           <footer className="hud-bottom">
             {placing && (
-              <div className={`build-hint ${snap.hover && !snap.hover.valid ? 'invalid' : ''}`} role="status">
+              <div className={`build-hint ${snap.touchMode ? 'touch-ui' : ''} ${snap.hover && !snap.hover.valid ? 'invalid' : ''}`} role="status">
                 <span className="build-hint-text">
                   <b>Placing {placing.label}</b>
                   <span className="hint-desktop"> — {placing.text} Right-click or Esc to cancel.</span>
