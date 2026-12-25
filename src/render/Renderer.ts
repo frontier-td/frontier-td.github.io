@@ -1,0 +1,1650 @@
+import * as THREE from 'three';
+import type { Enemy, FocusOrder, SimEvent, SimStatus, Structure } from '../sim/types';
+import { ENEMIES, WEAPONS } from '../sim/content';
+import { bossComponentWorldPos, type Simulation } from '../sim/simulation';
+import { CHUNK_SIZE, DEPLOY_REVEAL_RADIUS, RESOURCE_INFO, WORLD_PAN_LIMIT } from '../sim/world';
+import { createTextures, type SpriteTextures } from './textures';
+
+export interface GhostInfo {
+  tool: 'wall' | 'turret' | 'airbase' | 'base';
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  valid: boolean;
+  range: number;
+  cx: number;
+  cy: number;
+}
+
+export interface RenderSelection {
+  kind: 'enemy' | 'structure' | 'deposit' | 'obstacle';
+  id: number | string;
+  componentId?: string | null;
+}
+
+export interface RenderState {
+  ghost: GhostInfo | null;
+  selection: RenderSelection | null;
+  focus: FocusOrder | null;
+  warningHoverId: number | null;
+}
+
+interface StructureView {
+  group: THREE.Group;
+  kind: Structure['kind'];
+  head?: THREE.Mesh;
+  baseMat?: THREE.MeshBasicMaterial;
+  headMat?: THREE.MeshBasicMaterial;
+  warning?: THREE.Mesh;
+  warningMat?: THREE.MeshBasicMaterial;
+  /** 3×3 cluster of upgrade pips: rows = damage / rate / range, columns = level 1-3. */
+  pipGroup?: THREE.Group;
+  pips?: { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; row: number; col: number; filled: boolean }[];
+}
+
+const UPGRADE_ROW_COLORS = [0xffb547, 0x5fe3ff, 0x74e39a] as const;
+
+interface EnemyView {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  hpBg: THREE.Mesh;
+  hpFg: THREE.Mesh;
+  hpMat: THREE.MeshBasicMaterial;
+  comps: Map<string, { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial }>;
+  lastHp: number;
+  flash: number;
+  displaySize: number;
+}
+
+interface BeamFx {
+  line: THREE.Line;
+  mat: THREE.LineBasicMaterial;
+  ttl: number;
+  max: number;
+  opacity: number;
+}
+
+interface RingFx {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  ttl: number;
+  max: number;
+  from: number;
+  to: number;
+  opacity: number;
+}
+
+interface ParticleFx {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  vx: number;
+  vy: number;
+  ttl: number;
+  max: number;
+  size0: number;
+  size1: number;
+  drag: number;
+  active: boolean;
+}
+
+interface ChunkGroundView {
+  mesh: THREE.Mesh;
+  mat: THREE.ShaderMaterial;
+  data: Uint8Array;
+  tex: THREE.DataTexture;
+  key: string;
+  version: number;
+  active: boolean;
+}
+
+interface DamageNumber {
+  el: HTMLSpanElement;
+  ttl: number;
+  max: number;
+  x: number;
+  y: number;
+  rise: number;
+  drift: number;
+  active: boolean;
+}
+
+const CAM_MIN_ZOOM = 0.42;
+const CAM_MAX_ZOOM = 2.6;
+const MAX_CHUNK_VIEWS = 48;
+const ROCK_CAP = 1600;
+const DEPOSIT_CAP = 600;
+
+const GROUND_VERT = /* glsl */ `
+  varying vec2 vWorld;
+  void main() {
+    vec4 wp = modelMatrix * vec4(position, 1.0);
+    vWorld = wp.xy;
+    gl_Position = projectionMatrix * viewMatrix * wp;
+  }
+`;
+
+const GROUND_FRAG = /* glsl */ `
+  precision highp float;
+  uniform sampler2D uData;
+  uniform float uSize;
+  uniform vec2 uOrigin;
+  uniform float uTime;
+  uniform float uLineWidth;
+  uniform vec2 uExploreCenter;
+  uniform float uExploreRadius;
+  uniform float uHasBase;
+  uniform vec2 uBaseWorld;
+  varying vec2 vWorld;
+
+  float hash21(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+  }
+
+  vec3 biomeGround(int b) {
+    if (b == 0) return vec3(0.050, 0.130, 0.100);
+    if (b == 1) return vec3(0.200, 0.140, 0.070);
+    if (b == 2) return vec3(0.120, 0.190, 0.260);
+    if (b == 3) return vec3(0.130, 0.145, 0.175);
+    if (b == 4) return vec3(0.125, 0.105, 0.090);
+    if (b == 5) return vec3(0.085, 0.070, 0.078);
+    return vec3(0.060, 0.105, 0.075);
+  }
+
+  vec3 biomeRough(int b) {
+    if (b == 0) return vec3(0.100, 0.140, 0.085);
+    if (b == 1) return vec3(0.300, 0.205, 0.100);
+    if (b == 2) return vec3(0.085, 0.150, 0.230);
+    if (b == 3) return vec3(0.080, 0.090, 0.115);
+    if (b == 4) return vec3(0.190, 0.165, 0.140);
+    if (b == 5) return vec3(0.140, 0.105, 0.095);
+    return vec3(0.075, 0.070, 0.045);
+  }
+
+  vec3 biomeHazard(int b) {
+    vec2 cell = floor(vWorld);
+    if (b == 5) {
+      float pulse = 0.72 + 0.28 * sin(uTime * 2.1 + hash21(cell) * 6.28);
+      return mix(vec3(0.50, 0.09, 0.02), vec3(1.0, 0.52, 0.12), pulse);
+    }
+    float shimmer = 0.5 + 0.5 * sin(uTime * 1.2 + vWorld.x * 1.2 + vWorld.y * 0.8);
+    return mix(vec3(0.018, 0.065, 0.085), vec3(0.055, 0.175, 0.165), shimmer * 0.55);
+  }
+
+  void main() {
+    vec2 local = vWorld - uOrigin;
+    vec2 lcell = clamp(floor(local), vec2(0.0), vec2(uSize - 1.0));
+    vec2 cuv = (lcell + 0.5) / uSize;
+    vec4 info = texture2D(uData, cuv);
+    int biome = int(floor(info.r * 255.0 / 30.0 + 0.5));
+    int terrain = int(floor(info.g * 255.0 / 85.0 + 0.5));
+    float variant = floor(info.b * 255.0 / 80.0 + 0.5);
+    float flags = info.a * 255.0;
+    float hasObstacle = step(127.5, flags);
+    float hasDeposit = step(63.5, flags);
+    vec2 cell = floor(vWorld);
+    vec2 f = fract(vWorld);
+    float h = hash21(cell);
+    float exploredX = step(abs(cell.x - uExploreCenter.x), uExploreRadius);
+    float exploredY = step(abs(cell.y - uExploreCenter.y), uExploreRadius);
+    float explored = exploredX * exploredY;
+    float boundaryD = max(abs(cell.x - uExploreCenter.x), abs(cell.y - uExploreCenter.y));
+    float edgeGlow = explored * step(uExploreRadius - 0.85, boundaryD);
+
+    vec3 col = biomeGround(biome);
+    if (terrain == 1) {
+      col = biomeRough(biome);
+      float ripple = sin(vWorld.x * 3.4 + vWorld.y * 2.6 + h * 6.28) * 0.016;
+      col += vec3(ripple, ripple * 0.8, ripple * 0.6);
+    } else if (terrain == 2) {
+      col = biomeHazard(biome);
+    }
+    col *= 0.9 + variant * 0.045 + (h - 0.5) * 0.05;
+    float edge = min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y));
+    col += smoothstep(0.085, 0.0, edge) * vec3(0.018, 0.028, 0.034);
+    col *= 1.0 - hasObstacle * 0.32;
+    col *= 1.0 - hasDeposit * 0.12;
+
+    vec3 unexplored = vec3(0.020, 0.034, 0.050) + biomeGround(biome) * 0.10;
+    unexplored *= 0.85 + 0.3 * h;
+    vec3 outCol = mix(unexplored, col, explored);
+
+    if (uHasBase > 0.5) {
+      float db = length(vWorld - uBaseWorld);
+      outCol += vec3(0.018, 0.075, 0.095) * exp(-db * db / 80.0) * explored;
+    }
+
+    // Grid lines drawn in global coordinates so they stay seamless across chunk boundaries.
+    vec2 gf = abs(fract(vWorld) - 0.5);
+    vec2 distLine = vec2(0.5) - gf;
+    vec2 line = 1.0 - smoothstep(vec2(0.0), vec2(uLineWidth), distLine);
+    float grid = max(line.x, line.y);
+    vec3 gridCol = mix(vec3(0.18, 0.36, 0.44), vec3(0.42, 0.80, 0.92), explored);
+    float gridAlpha = mix(0.30, 0.34, explored);
+    outCol = mix(outCol, gridCol, grid * gridAlpha);
+
+    vec2 mv = fract(vWorld / 8.0);
+    vec2 mdist = min(mv, 1.0 - mv) * 8.0;
+    vec2 mline = 1.0 - smoothstep(vec2(0.0), vec2(uLineWidth * 1.9), mdist);
+    float major = max(mline.x, mline.y);
+    outCol = mix(outCol, vec3(0.42, 0.82, 0.95), major * mix(0.22, 0.34, explored));
+
+    outCol += vec3(0.09, 0.50, 0.62) * edgeGlow * 0.55;
+    gl_FragColor = vec4(outCol, 1.0);
+  }
+`;
+
+function hashCell(x: number, y: number): number {
+  const s = Math.sin(x * 12.9898 + y * 78.233) * 43758.5453;
+  return s - Math.floor(s);
+}
+
+export class Renderer {
+  readonly webgl: THREE.WebGLRenderer;
+  readonly scene: THREE.Scene;
+  readonly camera: THREE.OrthographicCamera;
+  readonly canvas: HTMLCanvasElement;
+  private container: HTMLElement;
+  private tex: SpriteTextures;
+
+  // Camera (global world coordinates)
+  camX = 0;
+  camY = 0;
+  camZoom = 1;
+  private halfW = 16;
+  private halfH = 11;
+  private width = 1;
+  private height = 1;
+  private shake = 0;
+  private resizeObserver: ResizeObserver;
+
+  // Chunked ground pool
+  private chunkViews: ChunkGroundView[] = [];
+  private chunkViewByKey = new Map<string, ChunkGroundView>();
+
+  // Instanced terrain props
+  private rockMesh: THREE.InstancedMesh;
+  private crystalMesh: THREE.InstancedMesh;
+  private glowMesh: THREE.InstancedMesh;
+  private lastPropKey = '';
+
+  // Scene object caches
+  private structureViews = new Map<number, StructureView>();
+  private enemyViews = new Map<number, EnemyView>();
+  private aircraftViews = new Map<number, THREE.Mesh>();
+  private projectileViews = new Map<number, { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial }>();
+
+  private plane = new THREE.PlaneGeometry(1, 1);
+  private barGeo = new THREE.PlaneGeometry(1, 1);
+  private hpBgMat = new THREE.MeshBasicMaterial({ color: 0x061018, transparent: true, opacity: 0.8, depthTest: false, depthWrite: false });
+  private dummy = new THREE.Object3D();
+  private tmpColor = new THREE.Color();
+
+  // Overlays
+  private ghostCells: THREE.Mesh[] = [];
+  private ghostMat: THREE.MeshBasicMaterial;
+  private ghostRange: THREE.LineLoop;
+  private ghostRangeMat: THREE.LineBasicMaterial;
+  private ghostBase: THREE.Mesh;
+  private ghostBaseMat: THREE.MeshBasicMaterial;
+  private selectionRing: THREE.Mesh;
+  private selectionMat: THREE.MeshBasicMaterial;
+  private focusRing: THREE.Mesh;
+  private focusMat: THREE.MeshBasicMaterial;
+  private compRing: THREE.Mesh;
+  private compMat: THREE.MeshBasicMaterial;
+
+  // Feedback overlays
+  private damageLayer: HTMLDivElement;
+  private damageNumbers: DamageNumber[] = [];
+  private pendingDamage = new Map<string, { x: number; y: number; amount: number; kind: string; crit: boolean }>();
+  private damageNumbersEnabled = true;
+  private tooltipEl: HTMLDivElement;
+  private tooltipKey = '';
+  private tooltipTitle: HTMLElement;
+  private tooltipDetail: HTMLElement;
+  private tooltipSuggest: HTMLElement;
+
+  // Effects
+  private beams: BeamFx[] = [];
+  private rings: RingFx[] = [];
+  private ringPool: RingFx[] = [];
+  private particles: ParticleFx[] = [];
+  private particleCursor = 0;
+
+  constructor(container: HTMLElement) {
+    this.container = container;
+    this.tex = createTextures();
+    this.webgl = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' });
+    this.webgl.setClearColor(0x040a10, 1);
+    this.webgl.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.canvas = this.webgl.domElement;
+    this.canvas.style.display = 'block';
+    this.canvas.style.width = '100%';
+    this.canvas.style.height = '100%';
+    this.canvas.style.touchAction = 'none';
+    this.canvas.style.outline = 'none';
+    this.canvas.setAttribute('aria-label', 'FRONTIER battlefield grid');
+    container.appendChild(this.canvas);
+
+    // DOM overlay for damage numbers and warning tooltip.
+    this.damageLayer = document.createElement('div');
+    this.damageLayer.className = 'damage-layer';
+    container.appendChild(this.damageLayer);
+    this.tooltipEl = document.createElement('div');
+    this.tooltipEl.className = 'indicator-tip';
+    this.tooltipEl.setAttribute('role', 'tooltip');
+    this.tooltipTitle = document.createElement('strong');
+    this.tooltipDetail = document.createElement('span');
+    this.tooltipSuggest = document.createElement('em');
+    this.tooltipEl.append(this.tooltipTitle, this.tooltipDetail, this.tooltipSuggest);
+    container.appendChild(this.tooltipEl);
+
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.OrthographicCamera(-this.halfW, this.halfW, this.halfH, -this.halfH, 0.1, 200);
+    this.camera.position.set(this.camX, this.camY, 50);
+
+    // Instanced terrain props (rebuilt when visible chunks / modifications change).
+    this.rockMesh = new THREE.InstancedMesh(this.plane, new THREE.MeshBasicMaterial({ map: this.tex.rock, transparent: true, depthTest: false, depthWrite: false }), ROCK_CAP);
+    this.crystalMesh = new THREE.InstancedMesh(this.plane, new THREE.MeshBasicMaterial({ map: this.tex.crystal, transparent: true, depthTest: false, depthWrite: false }), DEPOSIT_CAP);
+    this.glowMesh = new THREE.InstancedMesh(
+      this.plane,
+      new THREE.MeshBasicMaterial({ map: this.tex.glow, transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthTest: false, depthWrite: false }),
+      DEPOSIT_CAP,
+    );
+    for (const [mesh, order] of [
+      [this.rockMesh, 2],
+      [this.crystalMesh, 3],
+      [this.glowMesh, 3],
+    ] as [THREE.InstancedMesh, number][]) {
+      mesh.count = 0;
+      mesh.frustumCulled = false;
+      mesh.renderOrder = order;
+      mesh.visible = false;
+      this.scene.add(mesh);
+    }
+
+    // Ghost overlays
+    this.ghostMat = new THREE.MeshBasicMaterial({ color: 0x4dffc3, transparent: true, opacity: 0.4, depthTest: false, depthWrite: false });
+    const ghostGeo = new THREE.PlaneGeometry(0.96, 0.96);
+    for (let i = 0; i < 16; i++) {
+      const m = new THREE.Mesh(ghostGeo, this.ghostMat);
+      m.visible = false;
+      m.renderOrder = 9;
+      this.ghostCells.push(m);
+      this.scene.add(m);
+    }
+    const rangePts: THREE.Vector3[] = [];
+    for (let i = 0; i < 72; i++) {
+      const a = (i / 72) * Math.PI * 2;
+      rangePts.push(new THREE.Vector3(Math.cos(a), Math.sin(a), 0));
+    }
+    this.ghostRangeMat = new THREE.LineBasicMaterial({ color: 0x6fe7ff, transparent: true, opacity: 0.6, depthTest: false });
+    this.ghostRange = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(rangePts), this.ghostRangeMat);
+    this.ghostRange.visible = false;
+    this.ghostRange.renderOrder = 9;
+    this.scene.add(this.ghostRange);
+
+    this.ghostBaseMat = new THREE.MeshBasicMaterial({ map: this.tex.base, transparent: true, opacity: 0.62, depthTest: false, depthWrite: false });
+    this.ghostBase = new THREE.Mesh(this.plane, this.ghostBaseMat);
+    this.ghostBase.visible = false;
+    this.ghostBase.renderOrder = 9;
+    this.scene.add(this.ghostBase);
+
+    // Selection, focus and component rings
+    this.selectionMat = new THREE.MeshBasicMaterial({ color: 0x6fe7ff, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthTest: false, depthWrite: false });
+    this.selectionRing = new THREE.Mesh(new THREE.RingGeometry(0.55, 0.63, 48), this.selectionMat);
+    this.selectionRing.visible = false;
+    this.selectionRing.renderOrder = 9;
+    this.scene.add(this.selectionRing);
+
+    this.focusMat = new THREE.MeshBasicMaterial({ color: 0xff5a66, transparent: true, opacity: 0.95, blending: THREE.AdditiveBlending, depthTest: false, depthWrite: false });
+    this.focusRing = new THREE.Mesh(new THREE.RingGeometry(0.66, 0.72, 40), this.focusMat);
+    this.focusRing.visible = false;
+    this.focusRing.renderOrder = 9;
+    this.scene.add(this.focusRing);
+
+    this.compMat = new THREE.MeshBasicMaterial({ color: 0xffd166, transparent: true, opacity: 0.95, blending: THREE.AdditiveBlending, depthTest: false, depthWrite: false });
+    this.compRing = new THREE.Mesh(new THREE.RingGeometry(0.44, 0.52, 40), this.compMat);
+    this.compRing.visible = false;
+    this.compRing.renderOrder = 10;
+    this.scene.add(this.compRing);
+
+    // Particle pool
+    for (let i = 0; i < 300; i++) {
+      const mat = new THREE.MeshBasicMaterial({ map: this.tex.glow, transparent: true, opacity: 1, blending: THREE.AdditiveBlending, depthTest: false, depthWrite: false });
+      const mesh = new THREE.Mesh(this.plane, mat);
+      mesh.visible = false;
+      mesh.renderOrder = 9;
+      this.scene.add(mesh);
+      this.particles.push({ mesh, mat, vx: 0, vy: 0, ttl: 0, max: 1, size0: 0.2, size1: 0, drag: 3, active: false });
+    }
+
+    this.resizeObserver = new ResizeObserver(() => this.resize());
+    this.resizeObserver.observe(container);
+    this.resize();
+  }
+
+  // -------------------------------------------------------------------------
+  // Camera
+  // -------------------------------------------------------------------------
+
+  private resize(): void {
+    const w = Math.max(1, this.container.clientWidth);
+    const h = Math.max(1, this.container.clientHeight);
+    this.width = w;
+    this.height = h;
+    this.webgl.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.webgl.setSize(w, h, false);
+    const aspect = w / h;
+    const viewHeight = aspect < 1 ? 27 : 22;
+    this.halfH = viewHeight / 2;
+    this.halfW = this.halfH * aspect;
+    this.camera.left = -this.halfW;
+    this.camera.right = this.halfW;
+    this.camera.top = this.halfH;
+    this.camera.bottom = -this.halfH;
+    this.camera.updateProjectionMatrix();
+    this.clampCamera();
+  }
+
+  clampCamera(): void {
+    this.camX = Math.max(-WORLD_PAN_LIMIT, Math.min(WORLD_PAN_LIMIT, this.camX));
+    this.camY = Math.max(-WORLD_PAN_LIMIT, Math.min(WORLD_PAN_LIMIT, this.camY));
+  }
+
+  screenToWorld(clientX: number, clientY: number): { x: number; y: number } {
+    const rect = this.canvas.getBoundingClientRect();
+    const nx = ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+    const ny = -(((clientY - rect.top) / Math.max(1, rect.height)) * 2 - 1);
+    return {
+      x: this.camX + nx * (this.halfW / this.camZoom),
+      y: this.camY + ny * (this.halfH / this.camZoom),
+    };
+  }
+
+  /** Convert a world position to container-relative CSS pixels. */
+  worldToClient(wx: number, wy: number): { x: number; y: number } {
+    const nx = ((wx - this.camX) * this.camZoom) / this.halfW;
+    const ny = ((wy - this.camY) * this.camZoom) / this.halfH;
+    return { x: (nx * 0.5 + 0.5) * this.width, y: (0.5 - ny * 0.5) * this.height };
+  }
+
+  panByScreen(dxPx: number, dyPx: number): void {
+    const ux = (this.halfW * 2) / this.camZoom / this.width;
+    const uy = (this.halfH * 2) / this.camZoom / this.height;
+    this.camX -= dxPx * ux;
+    this.camY += dyPx * uy;
+    this.clampCamera();
+  }
+
+  zoomAt(clientX: number, clientY: number, factor: number): void {
+    const rect = this.canvas.getBoundingClientRect();
+    const nx = ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+    const ny = -(((clientY - rect.top) / Math.max(1, rect.height)) * 2 - 1);
+    const before = this.screenToWorld(clientX, clientY);
+    const next = Math.max(CAM_MIN_ZOOM, Math.min(CAM_MAX_ZOOM, this.camZoom * factor));
+    this.camZoom = next;
+    this.camX = before.x - nx * (this.halfW / next);
+    this.camY = before.y - ny * (this.halfH / next);
+    this.clampCamera();
+  }
+
+  cameraState(): { x: number; y: number; zoom: number } {
+    return { x: this.camX, y: this.camY, zoom: this.camZoom };
+  }
+
+  setCameraState(x: number, y: number, zoom: number): void {
+    this.camZoom = Math.max(CAM_MIN_ZOOM, Math.min(CAM_MAX_ZOOM, zoom));
+    this.camX = x;
+    this.camY = y;
+    this.clampCamera();
+  }
+
+  invalidate(): void {
+    this.lastPropKey = '';
+  }
+
+  setDamageNumbers(enabled: boolean): void {
+    this.damageNumbersEnabled = enabled;
+    if (!enabled) {
+      for (const n of this.damageNumbers) {
+        n.active = false;
+        n.el.style.display = 'none';
+      }
+      this.pendingDamage.clear();
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Picking
+  // -------------------------------------------------------------------------
+
+  pick(worldX: number, worldY: number, sim: Simulation, ignoreEnemies = false): RenderSelection | null {
+    if (!ignoreEnemies) {
+      for (const e of sim.enemies.values()) {
+        if (!e.alive) continue;
+        if (e.boss) {
+          for (const c of e.boss.components) {
+            if (c.destroyed) continue;
+            const def = sim.componentDef(e, c.id);
+            if (!def) continue;
+            const pos = bossComponentWorldPos(e, c.id);
+            if (!pos) continue;
+            if (Math.hypot(pos.x - worldX, pos.y - worldY) <= Math.max(0.42, def.radius * 1.15)) {
+              return { kind: 'enemy', id: e.id, componentId: c.id };
+            }
+          }
+        }
+        const radius = Math.max(0.42, e.size * 0.68);
+        if (Math.hypot(e.x - worldX, e.y - worldY) <= radius) return { kind: 'enemy', id: e.id };
+      }
+    }
+    const cx = Math.floor(worldX);
+    const cy = Math.floor(worldY);
+    const s = sim.structureAtCell(cx, cy);
+    if (s) return { kind: 'structure', id: s.id };
+    if (sim.world.isExplored(cx, cy)) {
+      const dep = sim.world.depositAt(cx, cy);
+      if (dep) return { kind: 'deposit', id: dep.id };
+      const obs = sim.world.obstacleAt(cx, cy);
+      if (obs) return { kind: 'obstacle', id: obs.id };
+    }
+    return null;
+  }
+
+  pickWarning(worldX: number, worldY: number, sim: Simulation): number | null {
+    for (const s of sim.structures.values()) {
+      if (s.kind !== 'turret') continue;
+      if (!sim.getTurretWarning(s)) continue;
+      if (Math.abs(worldX - (s.x + 0.5)) <= 0.36 && Math.abs(worldY - (s.y + 0.5 + 0.68)) <= 0.36) return s.id;
+    }
+    return null;
+  }
+
+  // -------------------------------------------------------------------------
+  // Chunked ground
+  // -------------------------------------------------------------------------
+
+  private acquireChunkView(key: string): ChunkGroundView {
+    const existing = this.chunkViewByKey.get(key);
+    if (existing) return existing;
+    let view: ChunkGroundView | undefined;
+    if (this.chunkViews.length < MAX_CHUNK_VIEWS) {
+      const data = new Uint8Array(CHUNK_SIZE * CHUNK_SIZE * 4);
+      const tex = new THREE.DataTexture(data, CHUNK_SIZE, CHUNK_SIZE, THREE.RGBAFormat, THREE.UnsignedByteType);
+      tex.magFilter = THREE.NearestFilter;
+      tex.minFilter = THREE.NearestFilter;
+      tex.wrapS = THREE.ClampToEdgeWrapping;
+      tex.wrapT = THREE.ClampToEdgeWrapping;
+      tex.generateMipmaps = false;
+      const mat = new THREE.ShaderMaterial({
+        vertexShader: GROUND_VERT,
+        fragmentShader: GROUND_FRAG,
+        uniforms: {
+          uData: { value: tex },
+          uSize: { value: CHUNK_SIZE },
+          uOrigin: { value: new THREE.Vector2(0, 0) },
+          uTime: { value: 0 },
+          uLineWidth: { value: 0.05 },
+          uExploreCenter: { value: new THREE.Vector2(0, 0) },
+          uExploreRadius: { value: DEPLOY_REVEAL_RADIUS },
+          uHasBase: { value: 0 },
+          uBaseWorld: { value: new THREE.Vector2(0, 0) },
+        },
+        depthTest: false,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(CHUNK_SIZE, CHUNK_SIZE), mat);
+      mesh.frustumCulled = false;
+      mesh.renderOrder = 0;
+      this.scene.add(mesh);
+      view = { mesh, mat, data, tex, key, version: -1, active: false };
+      this.chunkViews.push(view);
+    } else {
+      view = this.chunkViews.find((v) => !v.active && this.chunkViewByKey.get(v.key) === v);
+      if (view) this.chunkViewByKey.delete(view.key);
+    }
+    if (!view) return this.chunkViews[0];
+    view.key = key;
+    view.version = -1;
+    view.mat.uniforms.uOrigin.value.set(0, 0);
+    this.chunkViewByKey.set(key, view);
+    return view;
+  }
+
+  private fillChunkData(view: ChunkGroundView, sim: Simulation, cx: number, cy: number): void {
+    const chunk = sim.world.getChunk(cx, cy);
+    const d = view.data;
+    for (let i = 0; i < CHUNK_SIZE * CHUNK_SIZE; i++) {
+      const flags = (chunk.obstacleCells.has(i) ? 128 : 0) | (chunk.depositCells.has(i) ? 64 : 0);
+      d[i * 4] = chunk.biome[i] * 30;
+      d[i * 4 + 1] = chunk.terrain[i] * 85;
+      d[i * 4 + 2] = chunk.variant[i] * 80;
+      d[i * 4 + 3] = flags;
+    }
+    view.version = chunk.version;
+    view.tex.needsUpdate = true;
+  }
+
+  private visibleChunkCoords(sim: Simulation): { cx: number; cy: number; key: string }[] {
+    const pad = 8;
+    const x0 = this.camX - this.halfW / this.camZoom - pad;
+    const x1 = this.camX + this.halfW / this.camZoom + pad;
+    const y0 = this.camY - this.halfH / this.camZoom - pad;
+    const y1 = this.camY + this.halfH / this.camZoom + pad;
+    const c0x = Math.floor(x0 / CHUNK_SIZE);
+    const c1x = Math.floor(x1 / CHUNK_SIZE);
+    const c0y = Math.floor(y0 / CHUNK_SIZE);
+    const c1y = Math.floor(y1 / CHUNK_SIZE);
+    const out: { cx: number; cy: number; key: string }[] = [];
+    for (let cy = c0y; cy <= c1y; cy++) {
+      for (let cx = c0x; cx <= c1x; cx++) out.push({ cx, cy, key: `${cx},${cy}` });
+    }
+    void sim;
+    return out;
+  }
+
+  private syncChunks(sim: Simulation, worldTime: number, lineWidth: number): void {
+    const world = sim.world;
+    const coords = this.visibleChunkCoords(sim);
+    const active = new Set<string>();
+    const ecx = world.deploying ? 0 : world.exploreCenterX;
+    const ecy = world.deploying ? 0 : world.exploreCenterY;
+    const er = world.deploying ? DEPLOY_REVEAL_RADIUS : world.exploreRadius;
+    const base = world.baseX !== null && world.baseY !== null ? sim.structures.get(sim.baseId) : undefined;
+    for (const c of coords) {
+      active.add(c.key);
+      const v = this.acquireChunkView(c.key);
+      const chunk = world.getChunk(c.cx, c.cy);
+      if (v.version !== chunk.version) this.fillChunkData(v, sim, c.cx, c.cy);
+      const ox = c.cx * CHUNK_SIZE;
+      const oy = c.cy * CHUNK_SIZE;
+      v.mesh.position.set(ox + CHUNK_SIZE / 2, oy + CHUNK_SIZE / 2, 0);
+      v.mesh.visible = true;
+      v.active = true;
+      const u = v.mat.uniforms;
+      u.uOrigin.value.set(ox, oy);
+      u.uTime.value = worldTime;
+      u.uLineWidth.value = lineWidth;
+      u.uExploreCenter.value.set(ecx, ecy);
+      u.uExploreRadius.value = er;
+      u.uHasBase.value = base ? 1 : 0;
+      u.uBaseWorld.value.set(base ? base.x + base.w / 2 : 0, base ? base.y + base.h / 2 : 0);
+    }
+    for (const v of this.chunkViews) {
+      if (!active.has(v.key)) {
+        v.mesh.visible = false;
+        v.active = false;
+      }
+    }
+    this.rebuildPropsIfNeeded(sim, coords);
+  }
+
+  private rebuildPropsIfNeeded(sim: Simulation, coords: { cx: number; cy: number; key: string }[]): void {
+    const world = sim.world;
+    const base = sim.structures.get(sim.baseId);
+    let key = `${world.worldVersion}|${world.deploying ? 'd' : `${world.exploreCenterX},${world.exploreCenterY},${world.exploreRadius}`}|${base ? `${base.x},${base.y}` : 'nobase'}`;
+    for (const c of coords) key += `|${c.key}:${world.getChunk(c.cx, c.cy).version}`;
+    key += `|${world.obstacles.size}|${world.obstacleMods.size}`;
+    if (key === this.lastPropKey) return;
+    this.lastPropKey = key;
+
+    const kindTint: Record<string, [number, number, number]> = {
+      rock: [0.95, 0.95, 0.98],
+      ice: [0.7, 0.9, 1.05],
+      crater_rock: [0.92, 0.84, 0.72],
+      obsidian: [0.62, 0.48, 0.86],
+      vegetation: [0.5, 0.86, 0.6],
+    };
+
+    let rockCount = 0;
+    let crystalCount = 0;
+    for (const c of coords) {
+      const chunk = world.getChunk(c.cx, c.cy);
+      const ox = c.cx * CHUNK_SIZE;
+      const oy = c.cy * CHUNK_SIZE;
+      for (const [li, obsId] of chunk.obstacleCells) {
+        if (rockCount >= ROCK_CAP) break;
+        const lx = li % CHUNK_SIZE;
+        const ly = Math.floor(li / CHUNK_SIZE);
+        const gx = ox + lx;
+        const gy = oy + ly;
+        if (!world.isExplored(gx, gy)) continue;
+        const obs = world.obstacles.get(obsId);
+        if (!obs) continue;
+        const h = hashCell(gx, gy);
+        const sc = 0.98 + h * 0.2;
+        this.dummy.position.set(gx + 0.5, gy + 0.5, 0.16);
+        this.dummy.rotation.set(0, 0, h * Math.PI * 2);
+        this.dummy.scale.set(sc, sc, 1);
+        this.dummy.updateMatrix();
+        this.rockMesh.setMatrixAt(rockCount, this.dummy.matrix);
+        const tint = kindTint[obs.kind] ?? kindTint.rock;
+        this.tmpColor.setRGB(tint[0] * (0.9 + h * 0.2), tint[1] * (0.9 + h * 0.2), tint[2] * (0.9 + h * 0.2));
+        this.rockMesh.setColorAt(rockCount, this.tmpColor);
+        rockCount++;
+      }
+      for (const [li, depId] of chunk.depositCells) {
+        if (crystalCount >= DEPOSIT_CAP) break;
+        const lx = li % CHUNK_SIZE;
+        const ly = Math.floor(li / CHUNK_SIZE);
+        const gx = ox + lx;
+        const gy = oy + ly;
+        if (!world.isExplored(gx, gy)) continue;
+        const dep = world.deposits.get(depId);
+        if (!dep) continue;
+        const info = RESOURCE_INFO[dep.resource];
+        const h = hashCell(gx + 7, gy - 3);
+        const sc = 0.92 + h * 0.22;
+        this.dummy.position.set(gx + 0.5, gy + 0.5, 0.2);
+        this.dummy.rotation.set(0, 0, h * Math.PI * 2);
+        this.dummy.scale.set(sc, sc, 1);
+        this.dummy.updateMatrix();
+        this.crystalMesh.setMatrixAt(crystalCount, this.dummy.matrix);
+        this.tmpColor.setHex(info.color);
+        this.crystalMesh.setColorAt(crystalCount, this.tmpColor);
+
+        this.dummy.position.set(gx + 0.5, gy + 0.5, 0.14);
+        this.dummy.rotation.set(0, 0, 0);
+        const gs = 1.55 + h * 0.35;
+        this.dummy.scale.set(gs, gs, 1);
+        this.dummy.updateMatrix();
+        this.glowMesh.setMatrixAt(crystalCount, this.dummy.matrix);
+        this.tmpColor.setHex(info.color);
+        this.glowMesh.setColorAt(crystalCount, this.tmpColor);
+        crystalCount++;
+      }
+    }
+    this.rockMesh.count = rockCount;
+    this.rockMesh.visible = rockCount > 0;
+    this.rockMesh.instanceMatrix.needsUpdate = true;
+    if (this.rockMesh.instanceColor) this.rockMesh.instanceColor.needsUpdate = true;
+    this.crystalMesh.count = crystalCount;
+    this.crystalMesh.visible = crystalCount > 0;
+    this.crystalMesh.instanceMatrix.needsUpdate = true;
+    if (this.crystalMesh.instanceColor) this.crystalMesh.instanceColor.needsUpdate = true;
+    this.glowMesh.count = crystalCount;
+    this.glowMesh.visible = crystalCount > 0;
+    this.glowMesh.instanceMatrix.needsUpdate = true;
+    if (this.glowMesh.instanceColor) this.glowMesh.instanceColor.needsUpdate = true;
+  }
+
+  // -------------------------------------------------------------------------
+  // Structures, warnings
+  // -------------------------------------------------------------------------
+
+  private createStructureView(s: Structure): StructureView {
+    const group = new THREE.Group();
+    if (s.kind === 'base') {
+      const mat = new THREE.MeshBasicMaterial({ map: this.tex.base, transparent: true, depthTest: false, depthWrite: false });
+      const mesh = new THREE.Mesh(this.plane, mat);
+      mesh.scale.set(s.w, s.h, 1);
+      mesh.renderOrder = 4;
+      group.add(mesh);
+      group.position.set(s.x + s.w / 2, s.y + s.h / 2, 0.3);
+      return { group, kind: s.kind, baseMat: mat };
+    }
+    if (s.kind === 'airbase') {
+      const mat = new THREE.MeshBasicMaterial({ map: this.tex.airbase, transparent: true, depthTest: false, depthWrite: false });
+      const mesh = new THREE.Mesh(this.plane, mat);
+      mesh.scale.set(s.w, s.h, 1);
+      mesh.renderOrder = 4;
+      group.add(mesh);
+      group.position.set(s.x + s.w / 2, s.y + s.h / 2, 0.3);
+      return { group, kind: s.kind, baseMat: mat };
+    }
+    if (s.kind === 'wall') {
+      const mat = new THREE.MeshBasicMaterial({ map: this.tex.wall, transparent: true, depthTest: false, depthWrite: false });
+      const mesh = new THREE.Mesh(this.plane, mat);
+      mesh.scale.set(0.98, 0.98, 1);
+      mesh.renderOrder = 4;
+      group.add(mesh);
+      group.position.set(s.x + 0.5, s.y + 0.5, 0.3);
+      return { group, kind: s.kind, baseMat: mat };
+    }
+    if (s.kind === 'turret') {
+      const baseMat = new THREE.MeshBasicMaterial({ map: this.tex.turretBases[s.config.frameId], transparent: true, depthTest: false, depthWrite: false });
+      const base = new THREE.Mesh(this.plane, baseMat);
+      base.scale.set(0.98, 0.98, 1);
+      base.renderOrder = 4;
+      group.add(base);
+      const headMat = new THREE.MeshBasicMaterial({ map: this.tex.turretHeads[s.config.weaponId], transparent: true, depthTest: false, depthWrite: false });
+      const head = new THREE.Mesh(this.plane, headMat);
+      head.scale.set(1.14, 1.14, 1);
+      head.position.z = 0.01;
+      head.renderOrder = 5;
+      group.add(head);
+      // Always-present upgrade markers; hidden until the tower has at least one upgrade.
+      // Top row = Damage (amber), middle = Fire Rate (cyan), bottom = Range (green).
+      const pipGroup = new THREE.Group();
+      pipGroup.position.z = 0.035;
+      pipGroup.visible = false;
+      const pips: { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; row: number; col: number; filled: boolean }[] = [];
+      for (let row = 0; row < 3; row++) {
+        for (let col = 0; col < 3; col++) {
+          const mat = new THREE.MeshBasicMaterial({ map: this.tex.pipEmpty, transparent: true, opacity: 0.5, depthTest: false, depthWrite: false, color: 0x7a8a96 });
+          const mesh = new THREE.Mesh(this.plane, mat);
+          mesh.renderOrder = 7;
+          mesh.position.set((col - 1) * 0.13, -0.19 - row * 0.12, 0);
+          mesh.scale.set(0.12, 0.12, 1);
+          pipGroup.add(mesh);
+          pips.push({ mesh, mat, row, col, filled: false });
+        }
+      }
+      group.add(pipGroup);
+      group.position.set(s.x + 0.5, s.y + 0.5, 0.3);
+      return { group, kind: s.kind, head, baseMat, headMat, pipGroup, pips };
+    }
+    // Every Structure kind is handled above; this satisfies the return type.
+    return { group, kind: 'wall' };
+  }
+
+  private syncStructures(sim: Simulation, time: number): void {
+    for (const s of sim.structures.values()) {
+      let view = this.structureViews.get(s.id);
+      if (!view) {
+        view = this.createStructureView(s);
+        this.scene.add(view.group);
+        this.structureViews.set(s.id, view);
+      }
+      if (s.kind === 'wall' && view.baseMat) {
+        // Show structural wear: undamaged walls stay steel-blue, damaged walls shift toward hot orange.
+        const ratio = s.maxHp > 0 ? Math.max(0, Math.min(1, s.hp / s.maxHp)) : 0;
+        view.baseMat.color.setRGB(1, 0.48 + 0.52 * ratio, 0.42 + 0.58 * ratio);
+      }
+      if (s.kind === 'turret') {
+        if (view.head) view.head.rotation.z = s.angle;
+        if (view.pipGroup && view.pips) {
+          const levels = [s.upgrades.damage, s.upgrades.rate, s.upgrades.range];
+          const total = levels[0] + levels[1] + levels[2];
+          view.pipGroup.visible = total > 0;
+          if (total > 0) {
+            for (const pip of view.pips) {
+              const filled = pip.col < levels[pip.row];
+              if (pip.filled !== filled) {
+                pip.filled = filled;
+                pip.mat.map = filled ? this.tex.pipFilled : this.tex.pipEmpty;
+                pip.mat.needsUpdate = true;
+              }
+              pip.mat.color.setHex(filled ? UPGRADE_ROW_COLORS[pip.row] : 0x7a8a96);
+              pip.mat.opacity = filled ? 1 : 0.5;
+            }
+          }
+        }
+        const warning = sim.getTurretWarning(s);
+        if (warning) {
+          if (!view.warning) {
+            const wm = new THREE.MeshBasicMaterial({ map: this.tex.warning, transparent: true, depthTest: false, depthWrite: false });
+            const wMesh = new THREE.Mesh(this.plane, wm);
+            wMesh.renderOrder = 8;
+            this.scene.add(wMesh);
+            view.warning = wMesh;
+            view.warningMat = wm;
+          }
+          view.warning.visible = true;
+          view.warning.position.set(s.x + 0.5, s.y + 0.5 + 0.68 + 0.025 * Math.sin(time * 5 + s.id), 0.86);
+          const ws = 0.34 + 0.03 * Math.sin(time * 6 + s.id);
+          view.warning.scale.set(ws, ws, 1);
+          view.warningMat?.color.setHex(warning.critical ? 0xff5c6e : 0xffb547);
+          if (view.warningMat) view.warningMat.opacity = 0.82 + 0.18 * Math.sin(time * 5 + s.id * 0.7);
+        } else if (view.warning) {
+          view.warning.visible = false;
+        }
+      }
+    }
+    for (const [id, view] of this.structureViews) {
+      if (!sim.structures.has(id)) {
+        this.scene.remove(view.group);
+        view.baseMat?.dispose();
+        view.headMat?.dispose();
+        if (view.pips) for (const pip of view.pips) pip.mat.dispose();
+        if (view.warning) {
+          this.scene.remove(view.warning);
+          view.warningMat?.dispose();
+        }
+        this.structureViews.delete(id);
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Enemies and player aircraft
+  // -------------------------------------------------------------------------
+
+  private createEnemyView(e: Enemy): EnemyView {
+    const mat = new THREE.MeshBasicMaterial({ map: this.tex.enemies[e.type], transparent: true, depthTest: false, depthWrite: false });
+    const mesh = new THREE.Mesh(this.plane, mat);
+    mesh.renderOrder = 6;
+    this.scene.add(mesh);
+    const hpBg = new THREE.Mesh(this.barGeo, this.hpBgMat);
+    hpBg.renderOrder = 8;
+    this.scene.add(hpBg);
+    const hpMat = new THREE.MeshBasicMaterial({ color: 0x62ff9e, transparent: true, opacity: 0.95, depthTest: false, depthWrite: false });
+    const hpFg = new THREE.Mesh(this.barGeo, hpMat);
+    hpFg.renderOrder = 8;
+    this.scene.add(hpFg);
+    return { mesh, mat, hpBg, hpFg, hpMat, comps: new Map(), lastHp: e.hp, flash: 0, displaySize: e.size * 1.22 };
+  }
+
+  private removeEnemyView(v: EnemyView): void {
+    this.scene.remove(v.mesh);
+    this.scene.remove(v.hpBg);
+    this.scene.remove(v.hpFg);
+    v.mat.dispose();
+    v.hpMat.dispose();
+    for (const c of v.comps.values()) {
+      this.scene.remove(c.mesh);
+      c.mat.dispose();
+    }
+    v.comps.clear();
+  }
+
+  private syncEnemies(sim: Simulation, dt: number, time: number): void {
+    for (const e of sim.enemies.values()) {
+      if (!e.alive) continue;
+      let v = this.enemyViews.get(e.id);
+      if (!v) {
+        v = this.createEnemyView(e);
+        this.enemyViews.set(e.id, v);
+      }
+      if (e.hp < v.lastHp - 0.01) v.flash = Math.min(1, v.flash + 0.55);
+      v.lastHp = e.hp;
+      const size = v.displaySize;
+      v.mesh.position.set(e.x, e.y, 0.6);
+      v.mesh.rotation.z = e.angle;
+      v.mesh.scale.set(size, size, 1);
+      v.flash = Math.max(0, v.flash - dt * 5);
+
+      let r = 1;
+      let g = 1;
+      let b = 1;
+      if (sim.time < e.slowUntil) {
+        r *= 0.62;
+        g *= 0.9;
+        b *= 1.25;
+      }
+      if (sim.time < e.burnUntil) {
+        const f = 0.5 + 0.5 * Math.sin(time * 24 + e.id);
+        r *= 1.12 + 0.18 * f;
+        g *= 0.88;
+        b *= 0.8;
+      }
+      if (v.flash > 0) {
+        r += v.flash * 1.2;
+        g += v.flash * 1.0;
+        b += v.flash * 0.9;
+      }
+      v.mat.color.setRGB(r, g, b);
+
+      const ratio = Math.max(0, Math.min(1, e.hp / e.maxHp));
+      const bw = Math.max(0.58, size * (e.boss ? 0.72 : 0.62));
+      const bh = e.boss ? 0.1 : 0.068;
+      const by = e.y + size * (e.boss ? 0.42 : 0.48) + (e.boss ? 0.24 : 0.16);
+      v.hpBg.position.set(e.x, by, 0.82);
+      v.hpBg.scale.set(bw + 0.05, bh + 0.04, 1);
+      v.hpFg.position.set(e.x - bw / 2 + (bw * ratio) / 2, by, 0.83);
+      v.hpFg.scale.set(Math.max(0.0001, bw * ratio), bh, 1);
+      if (ratio > 0.55) v.hpMat.color.setHex(0x62ff9e);
+      else if (ratio > 0.28) v.hpMat.color.setHex(0xffc857);
+      else v.hpMat.color.setHex(0xff5a66);
+
+      if (e.boss) {
+        for (const comp of e.boss.components) {
+          let cv = v.comps.get(comp.id);
+          if (!cv) {
+            const cMat = new THREE.MeshBasicMaterial({ map: this.tex.bossComponents[comp.id], transparent: true, depthTest: false, depthWrite: false });
+            const cMesh = new THREE.Mesh(this.plane, cMat);
+            cMesh.renderOrder = 7;
+            this.scene.add(cMesh);
+            cv = { mesh: cMesh, mat: cMat };
+            v.comps.set(comp.id, cv);
+          }
+          const def = sim.componentDef(e, comp.id);
+          const pos = bossComponentWorldPos(e, comp.id);
+          if (!def || !pos || comp.destroyed) {
+            cv.mesh.visible = false;
+          } else {
+            cv.mesh.visible = true;
+            const pulse = e.boss.shieldActive && comp.id === 'shield' ? 1 + 0.06 * Math.sin(time * 5 + 1.3) : 1;
+            cv.mesh.position.set(pos.x, pos.y, 0.7);
+            cv.mesh.rotation.z = e.angle;
+            cv.mesh.scale.set(def.radius * 2.75 * pulse, def.radius * 2.75 * pulse, 1);
+          }
+        }
+      }
+    }
+    for (const [id, v] of this.enemyViews) {
+      if (!sim.enemies.has(id)) {
+        this.removeEnemyView(v);
+        this.enemyViews.delete(id);
+      }
+    }
+  }
+
+  private syncAircraft(sim: Simulation): void {
+    const seen = new Set<number>();
+    for (const a of sim.playerAircraft) {
+      seen.add(a.id);
+      let mesh = this.aircraftViews.get(a.id);
+      if (!mesh) {
+        const mat = new THREE.MeshBasicMaterial({ map: this.tex.playerAircraft, transparent: true, depthTest: false, depthWrite: false });
+        mesh = new THREE.Mesh(this.plane, mat);
+        mesh.renderOrder = 6;
+        this.scene.add(mesh);
+        this.aircraftViews.set(a.id, mesh);
+      }
+      mesh.position.set(a.x, a.y, 0.66);
+      mesh.rotation.z = a.angle;
+      mesh.scale.set(1.22, 1.22, 1);
+    }
+    for (const [id, mesh] of this.aircraftViews) {
+      if (!seen.has(id)) {
+        this.scene.remove(mesh);
+        (mesh.material as THREE.MeshBasicMaterial).dispose();
+        this.aircraftViews.delete(id);
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Projectiles
+  // -------------------------------------------------------------------------
+
+  private syncProjectiles(sim: Simulation, time: number): void {
+    const seen = new Set<number>();
+    for (const p of sim.projectiles) {
+      seen.add(p.id);
+      let v = this.projectileViews.get(p.id);
+      if (!v) {
+        const isSaw = p.family === 'saw';
+        const mat = new THREE.MeshBasicMaterial({
+          map: isSaw ? this.tex.sawBlade : this.tex.glow,
+          color: new THREE.Color(isSaw ? 0xffffff : WEAPONS[p.weaponId].color),
+          transparent: true,
+          blending: isSaw ? THREE.NormalBlending : THREE.AdditiveBlending,
+          depthTest: false,
+          depthWrite: false,
+        });
+        const mesh = new THREE.Mesh(this.plane, mat);
+        mesh.renderOrder = 8;
+        this.scene.add(mesh);
+        v = { mesh, mat };
+        this.projectileViews.set(p.id, v);
+      }
+      const ang = Math.atan2(p.ty - p.y, p.tx - p.x);
+      v.mesh.position.set(p.x, p.y, 0.8);
+      if (p.family === 'saw') {
+        // Spinning saw blade disc.
+        v.mesh.rotation.z = time * 17 + p.id * 1.7;
+        v.mesh.scale.set(0.78, 0.78, 1);
+      } else {
+        v.mesh.rotation.z = ang;
+        if (p.family === 'flame') v.mesh.scale.set(0.46, 0.46, 1);
+        else if (p.splash > 0) v.mesh.scale.set(0.42, 0.42, 1);
+        else if (p.family === 'kinetic') v.mesh.scale.set(0.56, 0.14, 1);
+        else v.mesh.scale.set(0.36, 0.16, 1);
+      }
+    }
+    for (const [id, v] of this.projectileViews) {
+      if (!seen.has(id)) {
+        this.scene.remove(v.mesh);
+        v.mat.dispose();
+        this.projectileViews.delete(id);
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Overlays
+  // -------------------------------------------------------------------------
+
+  private syncOverlays(sim: Simulation, state: RenderState, time: number): void {
+    const ghost = state.ghost;
+    let gi = 0;
+    this.ghostBase.visible = false;
+    if (ghost) {
+      this.ghostMat.color.setHex(ghost.valid ? 0x57ffc4 : 0xff5566);
+      this.ghostMat.opacity = 0.28 + 0.1 * Math.sin(time * 7);
+      for (let yy = ghost.y; yy < ghost.y + ghost.h; yy++) {
+        for (let xx = ghost.x; xx < ghost.x + ghost.w; xx++) {
+          const m = this.ghostCells[gi++];
+          if (!m) break;
+          m.visible = true;
+          m.position.set(xx + 0.5, yy + 0.5, 0.75);
+        }
+      }
+      if (ghost.tool === 'base') {
+        this.ghostBase.visible = true;
+        this.ghostBase.position.set(ghost.x + ghost.w / 2, ghost.y + ghost.h / 2, 0.83);
+        this.ghostBase.scale.set(ghost.w, ghost.h, 1);
+        this.ghostBaseMat.color.setHex(ghost.valid ? 0x9fffe0 : 0xff6a7a);
+        this.ghostBaseMat.opacity = 0.55 + 0.12 * Math.sin(time * 4);
+      }
+      if (ghost.range > 0) {
+        this.ghostRange.visible = true;
+        this.ghostRange.position.set(ghost.cx, ghost.cy, 0.5);
+        this.ghostRange.scale.set(ghost.range, ghost.range, 1);
+        this.ghostRangeMat.color.setHex(ghost.valid ? 0x6fe7ff : 0xff5566);
+        this.ghostRangeMat.opacity = 0.45 + 0.15 * Math.sin(time * 5);
+      } else {
+        this.ghostRange.visible = false;
+      }
+    } else {
+      this.ghostRange.visible = false;
+    }
+    for (let i = gi; i < this.ghostCells.length; i++) this.ghostCells[i].visible = false;
+
+    // Selection ring
+    this.selectionRing.visible = false;
+    this.compRing.visible = false;
+    const sel = state.selection;
+    if (sel) {
+      if (sel.kind === 'enemy') {
+        const e = sim.enemies.get(Number(sel.id));
+        if (e && e.alive) {
+          const size = e.size * 1.22;
+          const baseR = e.boss ? size * 0.56 : Math.max(0.52, size * 0.6);
+          this.selectionRing.visible = true;
+          this.selectionRing.position.set(e.x, e.y, 0.9);
+          const s = (baseR / 0.63) * (1 + 0.03 * Math.sin(time * 6));
+          this.selectionRing.scale.set(s, s, 1);
+          this.selectionMat.color.setHex(0x6fe7ff);
+          if (sel.componentId && e.boss) {
+            const comp = e.boss.components.find((c) => c.id === sel.componentId);
+            const def = sim.componentDef(e, sel.componentId);
+            const pos = bossComponentWorldPos(e, sel.componentId);
+            if (comp && !comp.destroyed && def && pos) {
+              this.compRing.visible = true;
+              this.compRing.position.set(pos.x, pos.y, 0.92);
+              const cs = (def.radius * 1.55) / 0.52;
+              this.compRing.scale.set(cs, cs, 1);
+              this.compMat.opacity = 0.75 + 0.2 * Math.sin(time * 6);
+            }
+          }
+        }
+      } else if (sel.kind === 'structure') {
+        const st = sim.structures.get(Number(sel.id));
+        if (st) {
+          const dim = Math.max(st.w, st.h);
+          const s = (dim * 0.68 + 0.28) / 0.63;
+          this.selectionRing.visible = true;
+          this.selectionRing.position.set(st.x + st.w / 2, st.y + st.h / 2, 0.9);
+          this.selectionRing.scale.set(s, s, 1);
+          if (st.kind === 'base') this.selectionMat.color.setHex(0xffb547);
+          else this.selectionMat.color.setHex(0x6fe7ff);
+        }
+      } else {
+        const cells = sel.kind === 'deposit' ? sim.world.deposits.get(String(sel.id))?.cells : sim.world.obstacles.get(String(sel.id))?.cells;
+        if (cells && cells.length > 0) {
+          let sx = 0;
+          let sy = 0;
+          for (const c of cells) {
+            sx += c.x + 0.5;
+            sy += c.y + 0.5;
+          }
+          const cx = sx / cells.length;
+          const cy = sy / cells.length;
+          let radius = 0.7;
+          for (const c of cells) radius = Math.max(radius, Math.hypot(c.x + 0.5 - cx, c.y + 0.5 - cy) + 0.45);
+          const s = (radius / 0.63) * (1 + 0.03 * Math.sin(time * 5));
+          this.selectionRing.visible = true;
+          this.selectionRing.position.set(cx, cy, 0.9);
+          this.selectionRing.scale.set(s, s, 1);
+          this.selectionMat.color.setHex(sel.kind === 'deposit' ? 0x6fe7ff : 0xffb547);
+        }
+      }
+    }
+
+    // Focus order marker
+    this.focusRing.visible = false;
+    const focus = state.focus ?? sim.focus;
+    if (focus) {
+      const e = sim.enemies.get(focus.enemyId);
+      if (e && e.alive) {
+        let fx = e.x;
+        let fy = e.y;
+        let radius = e.boss ? e.size * 1.22 * 0.58 : Math.max(0.55, e.size * 1.22 * 0.58);
+        if (focus.componentId) {
+          const pos = bossComponentWorldPos(e, focus.componentId);
+          const def = sim.componentDef(e, focus.componentId);
+          if (pos && def) {
+            fx = pos.x;
+            fy = pos.y;
+            radius = def.radius * 1.7;
+          }
+        }
+        this.focusRing.visible = true;
+        this.focusRing.position.set(fx, fy, 0.91);
+        this.focusRing.rotation.z = time * 1.6;
+        const s = (radius / 0.72) * (1 + 0.04 * Math.sin(time * 7));
+        this.focusRing.scale.set(s, s, 1);
+        this.focusMat.opacity = 0.7 + 0.25 * Math.sin(time * 7);
+        this.focusMat.color.setHex(focus.mode === 'exclusive' ? 0xff3355 : 0xff8a4d);
+      }
+    }
+  }
+
+  private updateTooltip(sim: Simulation, warningHoverId: number | null): void {
+    if (warningHoverId === null) {
+      this.tooltipEl.style.display = 'none';
+      this.tooltipKey = '';
+      return;
+    }
+    const s = sim.structures.get(warningHoverId);
+    if (!s || s.kind !== 'turret') {
+      this.tooltipEl.style.display = 'none';
+      return;
+    }
+    const w = sim.getTurretWarning(s);
+    if (!w) {
+      this.tooltipEl.style.display = 'none';
+      return;
+    }
+    const key = `${s.id}:${w.code}:${w.critical}:${w.detail}`;
+    if (key !== this.tooltipKey) {
+      this.tooltipKey = key;
+      this.tooltipEl.classList.toggle('critical', w.critical);
+      this.tooltipTitle.textContent = `${w.title} — ${WEAPONS[s.config.weaponId].name}`;
+      this.tooltipDetail.textContent = w.detail;
+      this.tooltipSuggest.textContent = `Suggested action: ${w.suggestion}`;
+    }
+    const pt = this.worldToClient(s.x + 0.5, s.y + 0.5 + 0.68);
+    const tipW = 268;
+    const left = Math.max(8, Math.min(this.width - tipW - 8, pt.x + 16));
+    const top = Math.max(8, Math.min(this.height - 110, pt.y - 22));
+    this.tooltipEl.style.display = 'block';
+    this.tooltipEl.style.left = `${Math.round(left)}px`;
+    this.tooltipEl.style.top = `${Math.round(top)}px`;
+  }
+
+  // -------------------------------------------------------------------------
+  // Damage numbers (DOM overlay, independent of WebGL)
+  // -------------------------------------------------------------------------
+
+  private spawnDamageNumber(x: number, y: number, amount: number, kind: string, crit: boolean): void {
+    if (!this.damageNumbersEnabled || amount < 0.5) return;
+    const pt = this.worldToClient(x, y);
+    let slot: DamageNumber | undefined = this.damageNumbers.find((n) => !n.active);
+    if (!slot) {
+      const el = document.createElement('span');
+      el.className = 'damage-number';
+      this.damageLayer.appendChild(el);
+      slot = { el, ttl: 0, max: 0.7, x: 0, y: 0, rise: 0, drift: 0, active: false };
+      this.damageNumbers.push(slot);
+      if (this.damageNumbers.length > 36) {
+        const oldest = this.damageNumbers.shift() as DamageNumber;
+        oldest.el.remove();
+        slot = this.damageNumbers.find((n) => !n.active);
+        if (!slot) return;
+      }
+    }
+    slot.active = true;
+    slot.ttl = 0.72;
+    slot.max = 0.72;
+    slot.x = pt.x;
+    slot.y = pt.y;
+    slot.rise = 30 + Math.random() * 12;
+    slot.drift = (Math.random() - 0.5) * 22;
+    slot.el.className = `damage-number kind-${kind}${crit ? ' crit' : ''}`;
+    slot.el.textContent = `${Math.max(1, Math.round(amount))}`;
+    slot.el.style.display = 'block';
+    slot.el.style.opacity = '1';
+    slot.el.style.transform = `translate(-50%, -50%) translate(0px, 0px)`;
+  }
+
+  private updateDamageNumbers(dt: number): void {
+    if (this.pendingDamage.size > 0) {
+      for (const p of this.pendingDamage.values()) this.spawnDamageNumber(p.x, p.y, p.amount, p.kind, p.crit);
+      this.pendingDamage.clear();
+    }
+    for (const n of this.damageNumbers) {
+      if (!n.active) continue;
+      n.ttl -= dt;
+      if (n.ttl <= 0) {
+        n.active = false;
+        n.el.style.display = 'none';
+        continue;
+      }
+      const prog = 1 - n.ttl / n.max;
+      const rise = n.rise * (1 - Math.pow(1 - prog, 2));
+      const drift = n.drift * prog;
+      n.el.style.transform = `translate(calc(-50% + ${drift.toFixed(1)}px), calc(-50% - ${rise.toFixed(1)}px))`;
+      n.el.style.opacity = `${Math.max(0, Math.min(1, (1 - prog) * 1.5)).toFixed(2)}`;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Effects
+  // -------------------------------------------------------------------------
+
+  private spawnParticle(x: number, y: number, color: THREE.Color | number, vx: number, vy: number, ttl: number, size0: number, size1: number, drag = 3): void {
+    const p = this.particles[this.particleCursor];
+    this.particleCursor = (this.particleCursor + 1) % this.particles.length;
+    p.active = true;
+    p.ttl = ttl;
+    p.max = ttl;
+    p.vx = vx;
+    p.vy = vy;
+    p.size0 = size0;
+    p.size1 = size1;
+    p.drag = drag;
+    p.mesh.visible = true;
+    p.mesh.position.set(x, y, 0.95);
+    p.mesh.scale.set(size0, size0, 1);
+    p.mesh.rotation.z = Math.random() * Math.PI;
+    p.mat.color.set(color);
+    p.mat.opacity = 1;
+  }
+
+  private spawnRing(x: number, y: number, color: number, from: number, to: number, ttl: number, opacity = 0.9): void {
+    let ring = this.ringPool.find((r) => r.ttl <= 0);
+    if (!ring) {
+      const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity, blending: THREE.AdditiveBlending, depthTest: false, depthWrite: false, side: THREE.DoubleSide });
+      const mesh = new THREE.Mesh(new THREE.RingGeometry(0.86, 1.0, 48), mat);
+      mesh.renderOrder = 9;
+      this.scene.add(mesh);
+      ring = { mesh, mat, ttl: 0, max: 1, from, to, opacity };
+      this.ringPool.push(ring);
+    }
+    ring.mesh.visible = true;
+    ring.mesh.position.set(x, y, 0.93);
+    ring.mesh.scale.set(from, from, 1);
+    ring.mat.color.set(color);
+    ring.mat.opacity = opacity;
+    ring.ttl = ttl;
+    ring.max = ttl;
+    ring.from = from;
+    ring.to = to;
+    ring.opacity = opacity;
+    this.rings.push(ring);
+  }
+
+  private addBeam(x0: number, y0: number, x1: number, y1: number, color: string | number, ttl: number, opacity: number): void {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([x0, y0, 0.97, x1, y1, 0.97]), 3));
+    const mat = new THREE.LineBasicMaterial({ color: new THREE.Color(color), transparent: true, opacity, blending: THREE.AdditiveBlending, depthTest: false });
+    const line = new THREE.Line(geo, mat);
+    line.renderOrder = 9;
+    this.scene.add(line);
+    this.beams.push({ line, mat, ttl, max: ttl, opacity });
+  }
+
+  private spawnExplosion(x: number, y: number, radius: number, kind: 'kill' | 'explosion' | 'plasma' | 'laser' | 'kinetic' | 'flame' | 'cryo' | 'saw' | 'wind' | 'wall' | 'spark'): void {
+    const configs: Record<string, { color: number; count: number; speed: number; size: number; ttl: number; ring: number }> = {
+      kill: { color: 0xff8a4d, count: 9, speed: 2.6, size: 0.32, ttl: 0.45, ring: 0.75 },
+      explosion: { color: 0xff7a3c, count: 16, speed: 3.4, size: 0.44, ttl: 0.6, ring: 0.95 },
+      plasma: { color: 0xc77dff, count: 12, speed: 2.8, size: 0.4, ttl: 0.5, ring: 0.9 },
+      flame: { color: 0xff7a2f, count: 8, speed: 2.3, size: 0.3, ttl: 0.34, ring: 0.55 },
+      cryo: { color: 0x8fe9ff, count: 6, speed: 1.9, size: 0.26, ttl: 0.32, ring: 0.48 },
+      saw: { color: 0xe8f1f5, count: 5, speed: 2.6, size: 0.2, ttl: 0.2, ring: 0 },
+      wind: { color: 0x9ff5e3, count: 10, speed: 2.4, size: 0.28, ttl: 0.42, ring: 0.75 },
+      laser: { color: 0x6fe7ff, count: 3, speed: 2.2, size: 0.2, ttl: 0.2, ring: 0 },
+      kinetic: { color: 0xffd166, count: 4, speed: 2.6, size: 0.2, ttl: 0.25, ring: 0 },
+      wall: { color: 0xffb648, count: 10, speed: 2.4, size: 0.3, ttl: 0.45, ring: 0.6 },
+      spark: { color: 0xffb648, count: 3, speed: 2.0, size: 0.18, ttl: 0.22, ring: 0 },
+    };
+    const cfg = configs[kind] ?? configs.kill;
+    const scale = Math.max(0.6, Math.min(2.2, radius));
+    for (let i = 0; i < cfg.count; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const sp = cfg.speed * (0.35 + Math.random() * 0.8) * (0.6 + scale * 0.5);
+      const col = new THREE.Color(cfg.color);
+      if (i % 3 === 0) col.lerp(new THREE.Color(0xfff3d6), 0.55);
+      this.spawnParticle(
+        x + (Math.random() - 0.5) * 0.25 * scale,
+        y + (Math.random() - 0.5) * 0.25 * scale,
+        col,
+        Math.cos(a) * sp,
+        Math.sin(a) * sp,
+        cfg.ttl * (0.6 + Math.random() * 0.6),
+        cfg.size * (0.6 + Math.random() * 0.6) * scale,
+        0.02,
+        3.2,
+      );
+    }
+    if (cfg.ring > 0) this.spawnRing(x, y, cfg.color, 0.15, cfg.ring * scale * (radius > 1 ? radius : 1), 0.32, 0.8);
+  }
+
+  handleEvent(ev: SimEvent): void {
+    switch (ev.type) {
+      case 'shot': {
+        if (ev.beam) {
+          this.addBeam(ev.fromX, ev.fromY, ev.toX, ev.toY, ev.color, ev.family === 'laser' ? 0.075 : 0.06, ev.family === 'laser' ? 0.95 : 0.8);
+          this.spawnParticle(ev.fromX, ev.fromY, new THREE.Color(ev.color), 0, 0, 0.1, 0.32, 0.05, 0);
+        } else {
+          const ang = Math.atan2(ev.toY - ev.fromY, ev.toX - ev.fromX);
+          this.spawnParticle(ev.fromX, ev.fromY, new THREE.Color(ev.color), Math.cos(ang) * 1.2, Math.sin(ang) * 1.2, 0.12, 0.34, 0.04, 2);
+        }
+        break;
+      }
+      case 'impact':
+        this.spawnExplosion(ev.x, ev.y, ev.radius, ev.kind);
+        break;
+      case 'bomb':
+        this.spawnExplosion(ev.x, ev.y, 1.5, 'explosion');
+        this.shake = Math.max(this.shake, 0.28);
+        break;
+      case 'kill':
+        this.spawnExplosion(ev.x, ev.y, ev.boss ? 2.2 : 0.8, ev.boss ? 'explosion' : 'kill');
+        if (ev.boss) {
+          this.shake = Math.max(this.shake, 0.65);
+          this.spawnRing(ev.x, ev.y, 0xffc857, 0.4, 5.5, 0.8, 0.9);
+        } else {
+          this.shake = Math.max(this.shake, 0.06);
+        }
+        break;
+      case 'damage': {
+        if (!this.damageNumbersEnabled) break;
+        const key = `${ev.sourceId}:${Math.round(ev.x * 3)}:${Math.round(ev.y * 3)}`;
+        const cur = this.pendingDamage.get(key);
+        if (cur) cur.amount += ev.amount;
+        else this.pendingDamage.set(key, { x: ev.x, y: ev.y, amount: ev.amount, kind: ev.kind, crit: ev.crit });
+        if (this.pendingDamage.size > 24) {
+          const first = this.pendingDamage.entries().next().value;
+          if (first) {
+            this.pendingDamage.delete(first[0]);
+            this.spawnDamageNumber(first[1].x, first[1].y, first[1].amount, first[1].kind, first[1].crit);
+          }
+        }
+        break;
+      }
+      case 'obstacleHit':
+        this.spawnExplosion(ev.x, ev.y, 0.45, 'wall');
+        this.shake = Math.max(this.shake, 0.06);
+        break;
+      case 'obstacleDestroyed':
+        this.spawnExplosion(ev.x, ev.y, 1.5, 'wall');
+        this.shake = Math.max(this.shake, 0.26);
+        break;
+      case 'baseHit':
+        this.shake = Math.max(this.shake, 0.16);
+        this.spawnExplosion(ev.x, ev.y, 0.55, 'spark');
+        break;
+      case 'wallHit':
+        this.spawnExplosion(ev.x, ev.y, 0.35, 'spark');
+        break;
+      case 'wallDestroyed':
+        this.spawnExplosion(ev.x, ev.y, 1.0, 'wall');
+        this.shake = Math.max(this.shake, 0.2);
+        break;
+      case 'structureHit':
+        this.spawnExplosion(ev.x, ev.y, 0.45, 'spark');
+        break;
+      case 'structureDestroyed':
+        this.spawnExplosion(ev.x, ev.y, 1.35, 'explosion');
+        this.shake = Math.max(this.shake, 0.28);
+        break;
+      case 'componentDestroyed':
+        this.spawnExplosion(ev.x, ev.y, 1.4, 'explosion');
+        this.shake = Math.max(this.shake, 0.32);
+        break;
+      case 'spawn':
+        if (ev.boss) {
+          this.spawnRing(ev.x, ev.y, 0xff5a66, 0.3, 2.6, 0.7, 0.85);
+          this.shake = Math.max(this.shake, 0.14);
+        }
+        break;
+      case 'place':
+        this.spawnRing(ev.x + 0.5, ev.y + 0.5, 0x6fe7ff, 0.2, 0.95, 0.28, 0.75);
+        break;
+      case 'sell':
+        this.spawnExplosion(ev.x + 0.5, ev.y + 0.5, 0.5, 'kinetic');
+        break;
+      case 'upgrade':
+        this.spawnRing(ev.x + 0.5, ev.y + 0.5, 0xffd166, 0.2, 1.0, 0.35, 0.85);
+        break;
+      case 'basePlaced':
+        this.spawnRing(ev.x + 2, ev.y + 2, 0x6fe7ff, 0.6, 4.4, 0.7, 0.8);
+        break;
+      case 'explore':
+        this.spawnRing(this.camX, this.camY, 0x42ddf5, 1.0, 6.0, 0.6, 0.25);
+        break;
+      default:
+        break;
+    }
+  }
+
+  private updateEffects(dt: number): void {
+    for (let i = this.beams.length - 1; i >= 0; i--) {
+      const b = this.beams[i];
+      b.ttl -= dt;
+      if (b.ttl <= 0) {
+        this.scene.remove(b.line);
+        b.line.geometry.dispose();
+        b.mat.dispose();
+        this.beams.splice(i, 1);
+      } else {
+        b.mat.opacity = b.opacity * (b.ttl / b.max);
+      }
+    }
+    for (let i = this.rings.length - 1; i >= 0; i--) {
+      const r = this.rings[i];
+      r.ttl -= dt;
+      if (r.ttl <= 0) {
+        r.ttl = 0;
+        r.mesh.visible = false;
+        this.rings.splice(i, 1);
+      } else {
+        const p = 1 - r.ttl / r.max;
+        const sc = r.from + (r.to - r.from) * (1 - Math.pow(1 - p, 2));
+        r.mesh.scale.set(sc, sc, 1);
+        r.mat.opacity = r.opacity * (1 - p);
+      }
+    }
+    for (const p of this.particles) {
+      if (!p.active) continue;
+      p.ttl -= dt;
+      if (p.ttl <= 0) {
+        p.active = false;
+        p.mesh.visible = false;
+        continue;
+      }
+      const damp = Math.exp(-p.drag * dt);
+      p.vx *= damp;
+      p.vy *= damp;
+      p.mesh.position.x += p.vx * dt;
+      p.mesh.position.y += p.vy * dt;
+      const prog = 1 - p.ttl / p.max;
+      const sc = p.size0 + (p.size1 - p.size0) * prog;
+      p.mesh.scale.set(sc, sc, 1);
+      p.mat.opacity = Math.pow(p.ttl / p.max, 1.15);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Frame render
+  // -------------------------------------------------------------------------
+
+  render(sim: Simulation, state: RenderState, dt: number, time: number, status: SimStatus): void {
+    const safeDt = Math.min(dt, 0.05);
+    const worldPerPixel = (this.halfH * 2) / this.camZoom / Math.max(1, this.height);
+    const lineWidth = Math.max(0.01, worldPerPixel * 1.15);
+
+    this.syncChunks(sim, time, lineWidth);
+    this.syncStructures(sim, time);
+    this.syncEnemies(sim, safeDt, time);
+    this.syncAircraft(sim);
+    this.syncProjectiles(sim, time);
+    this.syncOverlays(sim, state, time);
+    this.updateEffects(safeDt);
+    this.updateDamageNumbers(safeDt);
+    this.updateTooltip(sim, state.warningHoverId);
+    (this.glowMesh.material as THREE.MeshBasicMaterial).opacity = 0.48 + 0.16 * Math.sin(time * 2.2);
+
+    let sx = 0;
+    let sy = 0;
+    if (this.shake > 0.002) {
+      sx = (Math.random() - 0.5) * 2 * this.shake;
+      sy = (Math.random() - 0.5) * 2 * this.shake;
+      this.shake *= Math.exp(-dt * 8);
+    } else {
+      this.shake = 0;
+    }
+    this.camera.position.set(this.camX + sx, this.camY + sy, 50);
+    this.camera.zoom = this.camZoom;
+    this.camera.updateProjectionMatrix();
+
+    if (status !== 'playing' && this.focusRing.visible) this.focusRing.visible = false;
+    this.webgl.render(this.scene, this.camera);
+  }
+
+  dispose(): void {
+    this.resizeObserver.disconnect();
+    for (const v of this.enemyViews.values()) this.removeEnemyView(v);
+    this.enemyViews.clear();
+    for (const v of this.structureViews.values()) {
+      this.scene.remove(v.group);
+      v.baseMat?.dispose();
+      v.headMat?.dispose();
+      if (v.warning) {
+        this.scene.remove(v.warning);
+        v.warningMat?.dispose();
+      }
+    }
+    this.structureViews.clear();
+    for (const m of this.aircraftViews.values()) {
+      this.scene.remove(m);
+      (m.material as THREE.MeshBasicMaterial).dispose();
+    }
+    this.aircraftViews.clear();
+    for (const v of this.projectileViews.values()) {
+      this.scene.remove(v.mesh);
+      v.mat.dispose();
+    }
+    this.projectileViews.clear();
+    for (const b of this.beams) {
+      this.scene.remove(b.line);
+      b.line.geometry.dispose();
+      b.mat.dispose();
+    }
+    for (const v of this.chunkViews) {
+      this.scene.remove(v.mesh);
+      v.tex.dispose();
+      v.mat.dispose();
+      v.mesh.geometry.dispose();
+    }
+    this.chunkViews = [];
+    this.chunkViewByKey.clear();
+    for (const mesh of [this.rockMesh, this.crystalMesh, this.glowMesh]) {
+      this.scene.remove(mesh);
+      (mesh.material as THREE.MeshBasicMaterial).dispose();
+      mesh.dispose();
+    }
+    this.ghostBaseMat.dispose();
+    for (const t of this.tex.all) t.dispose();
+    this.plane.dispose();
+    this.barGeo.dispose();
+    this.webgl.dispose();
+    this.damageLayer.remove();
+    this.tooltipEl.remove();
+    if (this.canvas.parentElement === this.container) this.container.removeChild(this.canvas);
+  }
+}
+
+/** Returns a compact description of a turret's effective range for previews. */
+export function enemyDisplayName(e: Enemy): string {
+  return ENEMIES[e.type].name;
+}

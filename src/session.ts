@@ -1,0 +1,1863 @@
+import type {
+  Deposit,
+  EnemyType,
+  FrameId,
+  GameRules,
+  ModifierId,
+  Obstacle,
+  Policy,
+  ResourceType,
+  SaveGame,
+  SimEvent,
+  SimStats,
+  SimStatus,
+  Structure,
+  TowerWarning,
+  TurretConfig,
+  TurretStats,
+  TurretStructure,
+  UpgradeStat,
+  WaveCombatStats,
+  WavePreview,
+  WaveRecord,
+  WeaponId,
+} from './sim/types';
+import { Simulation, FIXED_DT, type FocusReport, type TurretStatusInfo } from './sim/simulation';
+import {
+  AIRCRAFT_CAPACITY,
+  AIRCRAFT_COST,
+  ENEMIES,
+  FRAMES,
+  MODIFIERS,
+  POLICY_OPTIONS,
+  SELL_REFUND,
+  UPGRADE_INFO,
+  WALL_COST,
+  WEAPONS,
+  computeTurretStats,
+  emptyUpgrades,
+  turretCost,
+  upgradeCost,
+  waveEnemyCount,
+  planWave,
+} from './sim/content';
+import {
+  BASE_H,
+  BASE_W,
+  BIOME_NAMES,
+  DEPLOY_ANCHOR_MAX_X,
+  DEPLOY_ANCHOR_MAX_Y,
+  DEPLOY_ANCHOR_MIN,
+  DEPLOY_REVEAL_RADIUS,
+  DEPLOY_ZONE_RADIUS,
+  RESOURCE_INFO,
+  cellKey,
+} from './sim/world';
+import { Renderer, type GhostInfo, type RenderSelection, type RenderState } from './render/Renderer';
+import { AudioFx, type SoundName } from './audio/audio';
+import { deleteSaveFromDb, saveGameToDb } from './save/db';
+
+export type BuildTool = { kind: 'wall' } | { kind: 'turret'; config: TurretConfig } | { kind: 'airbase' };
+
+export type Selection =
+  | { kind: 'enemy'; id: number; componentId?: string | null }
+  | { kind: 'structure'; id: number }
+  | { kind: 'deposit'; id: string }
+  | { kind: 'obstacle'; id: string };
+
+export type ModalKind = 'none' | 'tower' | 'menu' | 'summary';
+
+export interface ToastItem {
+  id: number;
+  text: string;
+  tone: 'info' | 'warn' | 'good' | 'bad';
+}
+
+export interface BossComponentInfo {
+  id: string;
+  name: string;
+  hp: number;
+  maxHp: number;
+  destroyed: boolean;
+  effectLabel: string;
+  description: string;
+  selected: boolean;
+  radius: number;
+  ox: number;
+  oy: number;
+}
+
+export interface EnemyPanelInfo {
+  id: number;
+  type: EnemyType;
+  name: string;
+  role: string;
+  description: string;
+  hp: number;
+  maxHp: number;
+  armor: number;
+  speed: number;
+  reward: number;
+  threat: number;
+  ability: string;
+  vulnerabilities: string;
+  air: boolean;
+  boss: boolean;
+  effects: string[];
+  components: BossComponentInfo[];
+  selectedComponentId: string | null;
+  focusMode: 'priority' | 'exclusive' | null;
+  report: FocusReport | null;
+}
+
+export interface TurretPanelInfo {
+  id: number;
+  config: TurretConfig;
+  stats: TurretStats;
+  frameName: string;
+  weaponName: string;
+  modifierName: string;
+  techBand: string;
+  weaponDescription: string;
+  modifierDescription: string;
+  upgrades: TurretStructure['upgrades'];
+  upgradeCosts: Record<UpgradeStat, number | null>;
+  policy: Policy;
+  status: TurretStatusInfo;
+  totalCost: number;
+  sellValue: number;
+  repairCost: number;
+  warning: TowerWarning | null;
+  damageDealt: number;
+  waveDamage: number;
+  lastWaveDamage: number;
+  kills: number;
+  shotsFired: number;
+  shotsHit: number;
+  accuracy: number | null;
+}
+
+export interface StructurePanelInfo {
+  id: number;
+  kind: Structure['kind'];
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  hp: number;
+  maxHp: number;
+  sellValue: number;
+  repairCost: number;
+  canRepair: boolean;
+  turret?: TurretPanelInfo;
+  airbase?: { aircraftCount: number; capacity: number; aircraftCost: number };
+}
+
+export interface DepositPanelInfo {
+  id: string;
+  resource: ResourceType;
+  resourceName: string;
+  colorCss: string;
+  colorHex: number;
+  quantity: number;
+  cells: number;
+  biomeName: string;
+  starter: boolean;
+  status: string;
+  requirements: string;
+  note: string;
+  x: number;
+  y: number;
+}
+
+export interface ObstaclePanelInfo {
+  id: string;
+  name: string;
+  kind: string;
+  biomeName: string;
+  cells: number;
+  destructible: boolean;
+  hp: number;
+  maxHp: number;
+  armour: number;
+  description: string;
+  note: string;
+  x: number;
+  y: number;
+}
+
+export interface TurretSummary {
+  id: number;
+  weaponId: WeaponId;
+  weaponName: string;
+  frameId: FrameId;
+  frameName: string;
+  upgrades: { damage: number; rate: number; range: number };
+  totalCost: number;
+  damageDealt: number;
+  waveDamage: number;
+  lastWaveDamage: number;
+  kills: number;
+  shotsFired: number;
+  shotsHit: number;
+  accuracy: number | null;
+  warning: TowerWarning | null;
+}
+
+export interface CombatSnapshot {
+  waveActive: boolean;
+  damage: number;
+  kills: number;
+  enemiesRemaining: number;
+  bySource: Record<string, number>;
+  byEnemyType: Record<string, number>;
+  towers: TurretSummary[];
+  mostEffective: TurretSummary | null;
+  struggling: TurretSummary[];
+  hasWaveData: boolean;
+}
+
+export interface DeployDepositInfo {
+  id: string;
+  resource: ResourceType;
+  name: string;
+  colorCss: string;
+  distance: number;
+  quantity: number;
+  cells: number;
+}
+
+export interface DeployInfo {
+  active: boolean;
+  candidate: { x: number; y: number; valid: boolean; reason?: string; buildableNear: number } | null;
+  zoneRadius: number;
+  revealRadius: number;
+  nearbyDeposits: DeployDepositInfo[];
+  biomeName: string;
+}
+
+export interface ExplorationInfo {
+  radius: number;
+  tier: number;
+  span: number;
+  label: string;
+}
+
+export interface SummaryInfo {
+  victory: boolean;
+  rules: GameRules;
+  stats: SimStats;
+  waveHistory: WaveRecord[];
+  baseHp: number;
+  credits: number;
+  wavesCleared: number;
+  totalWaves: number;
+}
+
+export interface Snapshot {
+  revision: number;
+  startingCredits: number;
+  credits: number;
+  turretCount: number;
+  wallCount: number;
+  upgradesBought: number;
+  turrets: TurretSummary[];
+  baseHp: number;
+  baseMaxHp: number;
+  wave: number;
+  totalWaves: number;
+  waveActive: boolean;
+  waveRemaining: number;
+  enemiesAlive: number;
+  status: SimStatus;
+  rules: GameRules;
+  paused: boolean;
+  speed: number;
+  buildTool: BuildTool | null;
+  towerDraft: TurretConfig;
+  towerDraftStats: TurretStats;
+  towerDraftCost: number;
+  hover: { x: number; y: number; valid: boolean; reason?: string; cost: number } | null;
+  selection: Selection | null;
+  selectedEnemy: EnemyPanelInfo | null;
+  selectedStructure: StructurePanelInfo | null;
+  selectedDeposit: DepositPanelInfo | null;
+  selectedObstacle: ObstaclePanelInfo | null;
+  focus: { enemyId: number; name: string; componentId: string | null; componentName: string | null; mode: 'priority' | 'exclusive' } | null;
+  exploration: ExplorationInfo;
+  deploy: DeployInfo;
+  repairBaseCost: number;
+  canRepairBase: boolean;
+  aircraftEnabled: boolean;
+  hasAirbase: boolean;
+  aircraftCount: number;
+  aircraftCapacity: number;
+  aircraftCost: number;
+  preview: WavePreview;
+  waveEnemyCount: number;
+  toasts: ToastItem[];
+  modal: ModalKind;
+  summary: SummaryInfo | null;
+  stats: SimStats;
+  waveHistory: WaveRecord[];
+  audioEnabled: boolean;
+  damageNumbersEnabled: boolean;
+  baseFlash: number;
+  waveFlash: number;
+  policyOptions: typeof POLICY_OPTIONS;
+  sellRefundPct: number;
+  wallCost: number;
+  combat: CombatSnapshot;
+}
+
+export interface SessionCallbacks {
+  onExit: () => void;
+  onRestart: (rules: GameRules, seed: number) => void;
+}
+
+interface PointerRec {
+  x: number;
+  y: number;
+  startX: number;
+  startY: number;
+  button: number;
+  type: string;
+}
+
+interface ToastRecord extends ToastItem {
+  expires: number;
+}
+
+const DEFAULT_CONFIG: TurretConfig = { frameId: 'sentry', weaponId: 'autocannon', modifierId: 'none', policy: 'closest' };
+const TOWER_FRAMES: FrameId[] = ['sentry', 'bastion', 'aegis'];
+const TOWER_WEAPONS: WeaponId[] = [
+  'autocannon',
+  'railcannon',
+  'pulse_laser',
+  'plasma_mortar',
+  'flamethrower',
+  'cryo_emitter',
+  'saw_blades',
+  'tesla_coil',
+  'rocket_battery',
+  'ray_gun',
+  'tornado_tower',
+];
+/** Ground-only fallback loadout used when the aircraft system is disabled (air-capable turrets are hidden). */
+const GROUND_DRAFT_WEAPON: WeaponId = 'flamethrower';
+const TOWER_MODIFIERS: ModifierId[] = ['none', 'incendiary', 'cryo'];
+const POLICIES: Policy[] = ['closest', 'strongest', 'weakest', 'fastest', 'siege_first'];
+const DMG_PREF_KEY = 'frontier-damage-numbers';
+
+function accuracyLabel(shotsFired: number, shotsHit: number): number | null {
+  if (shotsFired <= 0) return null;
+  return Math.max(0, Math.min(1, shotsHit / shotsFired));
+}
+
+export class GameSession {
+  readonly sim: Simulation;
+  readonly renderer: Renderer;
+  readonly audio: AudioFx;
+  private callbacks: SessionCallbacks;
+
+  paused = false;
+  speed = 1;
+  modal: ModalKind = 'none';
+  selection: Selection | null = null;
+  buildTool: BuildTool | null = null;
+  towerDraft: TurretConfig = { ...DEFAULT_CONFIG };
+  summary: SummaryInfo | null = null;
+  damageNumbersEnabled = true;
+  private toasts: ToastRecord[] = [];
+  private toastSeq = 1;
+  private baseFlash = 0;
+  private waveFlash = 0;
+  private revision = 0;
+  private listeners = new Set<(s: Snapshot) => void>();
+  private lastEmit = 0;
+
+  private deployAnchor: { x: number; y: number } = { x: -2, y: -2 };
+  private hoverCell: { x: number; y: number } | null = null;
+  private ghost: GhostInfo | null = null;
+  private hoverInfo: Snapshot['hover'] = null;
+  private hoverWarningId: number | null = null;
+  private lastPointer = { x: 0, y: 0 };
+  private hasLastPointer = false;
+
+  private pointers = new Map<number, PointerRec>();
+  private pinch: { dist: number; midX: number; midY: number } | null = null;
+  private panning = false;
+  private paintingWalls = false;
+  private lastPaintCell = '';
+  private suppressTap = false;
+  private keysDown = new Set<string>();
+  private lastDeny = { text: '', at: 0 };
+
+  private raf = 0;
+  private lastFrame = 0;
+  private accumulator = 0;
+  private disposed = false;
+  private finalized = false;
+  private lastSelectionSig = '';
+
+  private boundHandlers: {
+    down: (e: PointerEvent) => void;
+    move: (e: PointerEvent) => void;
+    up: (e: PointerEvent) => void;
+    cancel: (e: PointerEvent) => void;
+    leave: (e: PointerEvent) => void;
+    wheel: (e: WheelEvent) => void;
+    context: (e: Event) => void;
+    keydown: (e: KeyboardEvent) => void;
+    keyup: (e: KeyboardEvent) => void;
+    blur: () => void;
+    visibility: () => void;
+  };
+
+  constructor(container: HTMLElement, rules: GameRules, audio: AudioFx, callbacks: SessionCallbacks, save?: SaveGame | null) {
+    const effectiveRules = save ? save.rules : rules;
+    this.sim = save ? Simulation.fromSerialized(save.sim) : new Simulation(effectiveRules);
+    this.audio = audio;
+    this.callbacks = callbacks;
+    this.renderer = new Renderer(container);
+    try {
+      this.damageNumbersEnabled = localStorage.getItem(DMG_PREF_KEY) !== '0';
+    } catch {
+      this.damageNumbersEnabled = true;
+    }
+    this.renderer.setDamageNumbers(this.damageNumbersEnabled);
+
+    if (save?.camera) {
+      this.renderer.setCameraState(save.camera.x, save.camera.y, save.camera.zoom);
+    } else if (this.sim.deploying) {
+      const defaultAnchor = this.sim.findValidBaseAnchor(-2, -2);
+      this.deployAnchor = defaultAnchor ?? { x: -2, y: -2 };
+      const deployZoom = window.innerWidth < 900 ? 0.5 : 0.78;
+      // Frame the base preview in the clear strip above the deployment card.
+      this.renderer.setCameraState(0, window.innerWidth < 900 ? -6.5 : -3.2, deployZoom);
+    } else {
+      const base = this.sim.getBase();
+      this.renderer.setCameraState(base.x + base.w / 2, base.y + base.h / 2, window.innerWidth < 900 ? 0.85 : 1);
+    }
+
+    this.boundHandlers = {
+      down: (e) => this.onPointerDown(e),
+      move: (e) => this.onPointerMove(e),
+      up: (e) => this.onPointerUp(e, 'pointerup'),
+      cancel: (e) => this.onPointerUp(e, 'pointercancel'),
+      leave: (e) => this.onPointerLeave(e),
+      wheel: (e) => this.onWheel(e),
+      context: (e) => e.preventDefault(),
+      keydown: (e) => this.onKeyDown(e),
+      keyup: (e) => this.onKeyUp(e),
+      blur: () => this.keysDown.clear(),
+      visibility: () => {
+        if (document.hidden && this.sim.status === 'playing' && !this.sim.deploying && this.modal === 'none') this.paused = true;
+      },
+    };
+    const c = this.renderer.canvas;
+    c.addEventListener('pointerdown', this.boundHandlers.down);
+    c.addEventListener('pointermove', this.boundHandlers.move);
+    c.addEventListener('pointerup', this.boundHandlers.up);
+    c.addEventListener('pointercancel', this.boundHandlers.cancel);
+    c.addEventListener('pointerleave', this.boundHandlers.leave);
+    c.addEventListener('wheel', this.boundHandlers.wheel, { passive: false });
+    c.addEventListener('contextmenu', this.boundHandlers.context);
+    window.addEventListener('keydown', this.boundHandlers.keydown);
+    window.addEventListener('keyup', this.boundHandlers.keyup);
+    window.addEventListener('blur', this.boundHandlers.blur);
+    document.addEventListener('visibilitychange', this.boundHandlers.visibility);
+
+    this.lastFrame = performance.now();
+    this.raf = requestAnimationFrame(this.frame);
+  }
+
+  // -------------------------------------------------------------------------
+  // Subscription / lifecycle
+  // -------------------------------------------------------------------------
+
+  subscribe(fn: (s: Snapshot) => void): () => void {
+    this.listeners.add(fn);
+    fn(this.buildSnapshot());
+    return () => this.listeners.delete(fn);
+  }
+
+  private emit(): void {
+    this.lastEmit = performance.now();
+    this.revision++;
+    if (this.listeners.size === 0) return;
+    const snap = this.buildSnapshot();
+    for (const fn of this.listeners) fn(snap);
+  }
+
+  private emitNow(): void {
+    this.emit();
+  }
+
+  private frame = (now: number): void => {
+    if (this.disposed) return;
+    this.raf = requestAnimationFrame(this.frame);
+    const rawDt = (now - this.lastFrame) / 1000;
+    this.lastFrame = now;
+    const dt = Math.max(0, Math.min(0.1, rawDt));
+
+    this.handleCameraKeys(dt);
+
+    if (this.sim.status === 'playing' && !this.sim.deploying && !this.isPaused()) {
+      this.accumulator += dt * this.speed;
+      let steps = 0;
+      while (this.accumulator >= FIXED_DT && steps < 12) {
+        this.sim.update(FIXED_DT);
+        this.accumulator -= FIXED_DT;
+        steps++;
+        if (this.sim.status !== 'playing') break;
+      }
+      if (steps >= 12) this.accumulator = 0;
+    }
+
+    const events = this.sim.drainEvents();
+    if (events.length > 0) this.processEvents(events);
+
+    if (this.sim.status !== 'playing' && !this.finalized) this.finalizeGameOver();
+
+    this.validateSelectionState();
+    this.recomputeGhost();
+
+    const renderState: RenderState = {
+      ghost: this.modal === 'none' ? this.ghost : null,
+      selection: this.selection as RenderSelection | null,
+      focus: this.sim.focus,
+      warningHoverId: this.hoverWarningId,
+    };
+    this.renderer.render(this.sim, renderState, dt, now / 1000, this.sim.status);
+
+    const dirty = this.sim.status !== 'playing' || events.length > 0;
+    if (dirty || now - this.lastEmit > 110) this.emit();
+  };
+
+  destroy(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    cancelAnimationFrame(this.raf);
+    const c = this.renderer.canvas;
+    c.removeEventListener('pointerdown', this.boundHandlers.down);
+    c.removeEventListener('pointermove', this.boundHandlers.move);
+    c.removeEventListener('pointerup', this.boundHandlers.up);
+    c.removeEventListener('pointercancel', this.boundHandlers.cancel);
+    c.removeEventListener('pointerleave', this.boundHandlers.leave);
+    c.removeEventListener('wheel', this.boundHandlers.wheel);
+    c.removeEventListener('contextmenu', this.boundHandlers.context);
+    window.removeEventListener('keydown', this.boundHandlers.keydown);
+    window.removeEventListener('keyup', this.boundHandlers.keyup);
+    window.removeEventListener('blur', this.boundHandlers.blur);
+    document.removeEventListener('visibilitychange', this.boundHandlers.visibility);
+    this.renderer.dispose();
+    this.listeners.clear();
+  }
+
+  isPaused(): boolean {
+    return this.paused || this.modal === 'tower' || this.modal === 'menu';
+  }
+
+  private handleCameraKeys(dt: number): void {
+    if (this.modal !== 'none' || this.keysDown.size === 0) return;
+    const dist = 560 * dt;
+    let dx = 0;
+    let dy = 0;
+    if (this.keysDown.has('KeyW') || this.keysDown.has('ArrowUp')) dy += dist;
+    if (this.keysDown.has('KeyS') || this.keysDown.has('ArrowDown')) dy -= dist;
+    if (this.keysDown.has('KeyA') || this.keysDown.has('ArrowLeft')) dx += dist;
+    if (this.keysDown.has('KeyD') || this.keysDown.has('ArrowRight')) dx -= dist;
+    if (dx !== 0 || dy !== 0) {
+      this.renderer.panByScreen(dx, dy);
+      this.refreshHoverAfterCamera();
+    }
+  }
+
+  private refreshHoverAfterCamera(): void {
+    if (this.hasLastPointer) this.updateHoverAt(this.lastPointer.x, this.lastPointer.y);
+  }
+
+  // -------------------------------------------------------------------------
+  // Events, toasts, game over
+  // -------------------------------------------------------------------------
+
+  private processEvents(events: SimEvent[]): void {
+    for (const ev of events) {
+      this.renderer.handleEvent(ev);
+      switch (ev.type) {
+        case 'shot':
+          if (ev.family === 'kinetic') this.audio.play('shot_kinetic');
+          else if (ev.family === 'laser') this.audio.play('shot_laser');
+          else this.audio.play('shot_plasma');
+          break;
+        case 'impact':
+          if (ev.kind === 'plasma' || ev.kind === 'explosion') this.audio.play('explosion');
+          break;
+        case 'bomb':
+        case 'kill':
+          this.audio.play('explosion');
+          break;
+        case 'obstacleHit':
+          this.audio.play('wall');
+          break;
+        case 'obstacleDestroyed':
+          this.audio.play('explosion');
+          this.pushToast(`${ev.name} cleared — new ground opened`, 'good');
+          break;
+        case 'baseHit':
+          this.baseFlash++;
+          this.audio.play('alarm');
+          break;
+        case 'wallHit':
+          this.audio.play('wall');
+          break;
+        case 'wallDestroyed':
+          this.audio.play('explosion');
+          this.pushToast(`Wall breached by ${ev.by === 'saboteur' ? 'a Null Saboteur' : 'an enemy bomber'}`, 'bad');
+          break;
+        case 'structureHit':
+          this.audio.play('wall');
+          break;
+        case 'structureDestroyed':
+          this.audio.play('explosion');
+          this.pushToast(`Saboteur destroyed your ${ev.name}`, 'bad');
+          break;
+        case 'componentDestroyed':
+          this.pushToast(`Component destroyed: ${ev.name}`, 'good');
+          break;
+        case 'spawn':
+          if (ev.boss) {
+            this.pushToast('SIEGE COLOSSUS inbound — select it to inspect components', 'bad');
+            this.audio.play('wave');
+          }
+          break;
+        case 'waveStart':
+          this.waveFlash++;
+          this.audio.play('wave');
+          break;
+        case 'waveClear':
+          this.pushToast(`Wave ${ev.wave} cleared · +£${ev.bonus} bonus · territory expanded`, 'good');
+          this.audio.play('upgrade');
+          void this.autoSave();
+          break;
+        case 'explore': {
+          const span = this.sim.exploredSpan();
+          this.pushToast(`Explored further — ${span}×${span} cells revealed (free)`, 'good');
+          break;
+        }
+        case 'basePlaced':
+          break;
+        case 'focus':
+        case 'damage':
+        case 'toast':
+        default:
+          break;
+      }
+    }
+  }
+
+  pushToast(text: string, tone: ToastItem['tone'] = 'info'): void {
+    const now = performance.now();
+    if ((tone === 'warn' || tone === 'bad') && this.lastDeny.text === text && now - this.lastDeny.at < 900) return;
+    if (tone === 'warn' || tone === 'bad') this.lastDeny = { text, at: now };
+    const last = this.toasts[this.toasts.length - 1];
+    if (last && last.text === text && now - (last.expires - 4200) < 700) {
+      last.expires = now + 4200;
+      return;
+    }
+    this.toasts.push({ id: this.toastSeq++, text, tone, expires: now + 4200 });
+    if (this.toasts.length > 5) this.toasts.shift();
+    this.emitNow();
+  }
+
+  private deny(text: string, sound = true): void {
+    const now = performance.now();
+    if (this.lastDeny.text === text && now - this.lastDeny.at < 900) return;
+    this.lastDeny = { text, at: now };
+    this.pushToast(text, 'warn');
+    if (sound) this.audio.play('deny');
+  }
+
+  private finalizeGameOver(): void {
+    if (this.finalized) return;
+    this.finalized = true;
+    const victory = this.sim.status === 'victory';
+    this.summary = {
+      victory,
+      rules: this.sim.rules,
+      stats: { ...this.sim.stats, damageBySource: { ...this.sim.stats.damageBySource }, killsByType: { ...this.sim.stats.killsByType } },
+      waveHistory: this.sim.waveHistory.map((w) => ({ ...w })),
+      baseHp: Math.max(0, Math.round(this.sim.baseHp())),
+      credits: Math.round(this.sim.credits),
+      wavesCleared: this.sim.stats.wavesCleared,
+      totalWaves: this.sim.rules.totalWaves,
+    };
+    this.modal = 'summary';
+    this.buildTool = null;
+    this.ghost = null;
+    this.paintingWalls = false;
+    this.pointers.clear();
+    this.pinch = null;
+    this.audio.play(victory ? 'victory' : 'defeat');
+    void deleteSaveFromDb();
+    this.emitNow();
+  }
+
+  private validateSelectionState(): void {
+    const sel = this.selection;
+    if (!sel) {
+      this.lastSelectionSig = '';
+      return;
+    }
+    if (sel.kind === 'enemy') {
+      const e = this.sim.enemies.get(sel.id);
+      if (!e || !e.alive) {
+        this.selection = null;
+        this.lastSelectionSig = '';
+        return;
+      }
+      if (sel.componentId) {
+        const c = e.boss?.components.find((x) => x.id === sel.componentId);
+        if (!c || c.destroyed) sel.componentId = null;
+      }
+      const sig = `${sel.id}:${sel.componentId ?? ''}:${e.hp.toFixed(0)}:${this.sim.focus?.enemyId ?? ''}:${this.sim.focus?.componentId ?? ''}:${this.sim.focus?.mode ?? ''}`;
+      if (sig !== this.lastSelectionSig) this.lastSelectionSig = sig;
+    } else if (sel.kind === 'structure') {
+      if (!this.sim.structures.has(sel.id)) this.selection = null;
+    } else if (sel.kind === 'obstacle') {
+      if (!this.sim.world.obstacles.has(sel.id)) this.selection = null;
+    } else if (sel.kind === 'deposit') {
+      if (!this.sim.world.deposits.has(sel.id)) this.selection = null;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Pointer input
+  // -------------------------------------------------------------------------
+
+  private onPointerDown(e: PointerEvent): void {
+    if (this.modal !== 'none') return;
+    this.audio.unlock();
+    this.lastPointer = { x: e.clientX, y: e.clientY };
+    this.hasLastPointer = true;
+    const rec: PointerRec = { x: e.clientX, y: e.clientY, startX: e.clientX, startY: e.clientY, button: e.button, type: e.pointerType };
+    this.pointers.set(e.pointerId, rec);
+    try {
+      this.renderer.canvas.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    if (this.pointers.size >= 2) {
+      this.suppressTap = true;
+      this.paintingWalls = false;
+      this.panning = false;
+      const pts = Array.from(this.pointers.values());
+      const a = pts[0];
+      const b = pts[1];
+      this.pinch = { dist: Math.hypot(a.x - b.x, a.y - b.y) || 1, midX: (a.x + b.x) / 2, midY: (a.y + b.y) / 2 };
+      return;
+    }
+    if (e.button === 2) {
+      this.suppressTap = true;
+      this.handleRightClick();
+      return;
+    }
+    if (this.sim.deploying) return;
+    if (this.buildTool && this.buildTool.kind === 'wall' && e.pointerType === 'mouse' && e.button === 0) {
+      this.paintingWalls = true;
+      this.suppressTap = true;
+      this.tryPlaceAtClient(e.clientX, e.clientY, true);
+      this.lastPaintCell = this.cellKeyAtClient(e.clientX, e.clientY);
+    }
+  }
+
+  private onPointerMove(e: PointerEvent): void {
+    if (this.modal !== 'none') return;
+    this.lastPointer = { x: e.clientX, y: e.clientY };
+    this.hasLastPointer = true;
+    const rec = this.pointers.get(e.pointerId);
+    const prevX = rec?.x ?? e.clientX;
+    const prevY = rec?.y ?? e.clientY;
+    if (rec) {
+      rec.x = e.clientX;
+      rec.y = e.clientY;
+    }
+    if (this.pointers.size === 2 && this.pinch) {
+      const pts = Array.from(this.pointers.values());
+      const a = pts[0];
+      const b = pts[1];
+      const dist = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+      const midX = (a.x + b.x) / 2;
+      const midY = (a.y + b.y) / 2;
+      this.renderer.zoomAt(midX, midY, dist / this.pinch.dist);
+      this.renderer.panByScreen(midX - this.pinch.midX, midY - this.pinch.midY);
+      this.panning = true;
+      this.suppressTap = true;
+      this.pinch = { dist, midX, midY };
+      this.updateHoverAt(e.clientX, e.clientY);
+      return;
+    }
+    if (rec && this.pointers.size === 1) {
+      if (this.paintingWalls && this.buildTool?.kind === 'wall') {
+        const key = this.cellKeyAtClient(e.clientX, e.clientY);
+        if (key !== this.lastPaintCell) {
+          this.lastPaintCell = key;
+          this.tryPlaceAtClient(e.clientX, e.clientY, true);
+        }
+      } else {
+        const dist = Math.hypot(e.clientX - rec.startX, e.clientY - rec.startY);
+        const threshold = rec.type === 'mouse' ? 5 : 12;
+        if (this.panning || dist > threshold) {
+          // A drag pans the camera; it must never count as a click/tap (e.g. placing the base).
+          this.panning = true;
+          this.suppressTap = true;
+          this.renderer.panByScreen(e.clientX - prevX, e.clientY - prevY);
+        }
+      }
+    }
+    this.updateHoverAt(e.clientX, e.clientY);
+  }
+
+  private onPointerUp(e: PointerEvent, kind: 'pointerup' | 'pointercancel'): void {
+    const rec = this.pointers.get(e.pointerId);
+    this.pointers.delete(e.pointerId);
+    try {
+      this.renderer.canvas.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    if (this.pointers.size < 2) this.pinch = null;
+    if (this.pointers.size === 1) {
+      const remaining = Array.from(this.pointers.values())[0];
+      remaining.startX = remaining.x;
+      remaining.startY = remaining.y;
+      this.suppressTap = true;
+      this.panning = false;
+      return;
+    }
+    if (this.pointers.size === 0) {
+      this.paintingWalls = false;
+      this.panning = false;
+      const suppress = this.suppressTap;
+      this.suppressTap = false;
+      if (kind === 'pointerup' && rec && !suppress && rec.button === 0 && this.modal === 'none') this.handleTap(e.clientX, e.clientY);
+      if (e.pointerType === 'mouse') this.updateHoverAt(e.clientX, e.clientY);
+    }
+  }
+
+  private onPointerLeave(e: PointerEvent): void {
+    if (e.pointerType !== 'mouse') return;
+    if (this.pointers.size > 0) return;
+    this.hasLastPointer = false;
+    this.hoverWarningId = null;
+    if (this.sim.deploying) return;
+    this.hoverCell = null;
+    this.ghost = null;
+    this.hoverInfo = null;
+  }
+
+  private onWheel(e: WheelEvent): void {
+    if (this.modal !== 'none') return;
+    e.preventDefault();
+    const factor = Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.04 : 0.0013));
+    this.renderer.zoomAt(e.clientX, e.clientY, Math.max(0.7, Math.min(1.4, factor)));
+    this.lastPointer = { x: e.clientX, y: e.clientY };
+    this.hasLastPointer = true;
+    this.updateHoverAt(e.clientX, e.clientY);
+  }
+
+  private cellKeyAtClient(clientX: number, clientY: number): string {
+    const w = this.renderer.screenToWorld(clientX, clientY);
+    return cellKey(Math.floor(w.x), Math.floor(w.y));
+  }
+
+  private handleRightClick(): void {
+    if (this.modal !== 'none') return;
+    if (this.sim.deploying) return;
+    if (this.buildTool) {
+      this.cancelBuild();
+      this.audio.play('ui');
+    } else if (this.selection) {
+      this.clearSelection();
+    }
+  }
+
+  private handleTap(clientX: number, clientY: number): void {
+    if (this.modal !== 'none') return;
+    if (this.sim.deploying) {
+      // Clicking a valid cell in the base-position grid establishes the base there immediately.
+      this.setDeployAnchorFromClient(clientX, clientY);
+      const chk = this.sim.canFoundBase(this.deployAnchor.x, this.deployAnchor.y);
+      if (chk.ok) this.confirmDeployment();
+      else {
+        this.audio.play('deny');
+        this.deny(chk.reason ?? 'Cannot establish the base there');
+      }
+      return;
+    }
+    if (this.buildTool) {
+      this.tryPlaceAtClient(clientX, clientY, false);
+      return;
+    }
+    const world = this.renderer.screenToWorld(clientX, clientY);
+    const warningId = this.renderer.pickWarning(world.x, world.y, this.sim);
+    if (warningId !== null) {
+      this.selectStructure(warningId, true);
+      this.audio.play('select');
+      return;
+    }
+    const picked = this.renderer.pick(world.x, world.y, this.sim);
+    if (picked) {
+      if (picked.kind === 'enemy') this.selectEnemy(Number(picked.id), picked.componentId ?? null, true);
+      else if (picked.kind === 'structure') this.selectStructure(Number(picked.id), true);
+      else if (picked.kind === 'deposit') this.selectDeposit(String(picked.id), true);
+      else this.selectObstacle(String(picked.id), true);
+      this.audio.play('select');
+    } else {
+      this.clearSelection();
+    }
+  }
+
+  private clampDeployAnchor(x: number, y: number): { x: number; y: number } {
+    return {
+      x: Math.max(DEPLOY_ANCHOR_MIN, Math.min(DEPLOY_ANCHOR_MAX_X, x)),
+      y: Math.max(DEPLOY_ANCHOR_MIN, Math.min(DEPLOY_ANCHOR_MAX_Y, y)),
+    };
+  }
+
+  private setDeployAnchorFromClient(clientX: number, clientY: number): void {
+    const w = this.renderer.screenToWorld(clientX, clientY);
+    this.deployAnchor = this.clampDeployAnchor(Math.floor(w.x) - 2, Math.floor(w.y) - 2);
+    this.recomputeGhost();
+    this.audio.play('select');
+    this.emitNow();
+  }
+
+  private updateHoverAt(clientX: number, clientY: number): void {
+    if (this.modal !== 'none') {
+      this.ghost = null;
+      this.hoverInfo = null;
+      this.hoverWarningId = null;
+      return;
+    }
+    const world = this.renderer.screenToWorld(clientX, clientY);
+    const cx = Math.floor(world.x);
+    const cy = Math.floor(world.y);
+    if (this.sim.deploying) {
+      this.deployAnchor = this.clampDeployAnchor(cx - 2, cy - 2);
+      this.hoverCell = { x: cx, y: cy };
+      this.hoverWarningId = null;
+      this.recomputeGhost();
+      return;
+    }
+    this.hoverCell = { x: cx, y: cy };
+    if (!this.buildTool) {
+      this.hoverWarningId = this.renderer.pickWarning(world.x, world.y, this.sim);
+    } else {
+      this.hoverWarningId = null;
+    }
+    this.recomputeGhost();
+  }
+
+  private recomputeGhost(): void {
+    if (this.modal !== 'none') {
+      this.ghost = null;
+      this.hoverInfo = null;
+      return;
+    }
+    if (this.sim.deploying) {
+      const chk = this.sim.canFoundBase(this.deployAnchor.x, this.deployAnchor.y);
+      this.ghost = {
+        tool: 'base',
+        x: this.deployAnchor.x,
+        y: this.deployAnchor.y,
+        w: BASE_W,
+        h: BASE_H,
+        valid: chk.ok,
+        range: 0,
+        cx: this.deployAnchor.x + 2,
+        cy: this.deployAnchor.y + 2,
+      };
+      this.hoverInfo = null;
+      return;
+    }
+    if (!this.buildTool || !this.hoverCell) {
+      this.ghost = null;
+      this.hoverInfo = null;
+      return;
+    }
+    const tool = this.buildTool;
+    const config = tool.kind === 'turret' ? tool.config : undefined;
+    const chk = this.sim.canPlace(tool.kind, this.hoverCell.x, this.hoverCell.y, config);
+    let range = 0;
+    let cx = this.hoverCell.x + 0.5;
+    let cy = this.hoverCell.y + 0.5;
+    if (tool.kind === 'turret') {
+      range = computeTurretStats(tool.config, emptyUpgrades()).range;
+    } else if (tool.kind === 'airbase') {
+      cx = chk.footprint.x + chk.footprint.w / 2;
+      cy = chk.footprint.y + chk.footprint.h / 2;
+    }
+    this.ghost = { tool: tool.kind, x: chk.footprint.x, y: chk.footprint.y, w: chk.footprint.w, h: chk.footprint.h, valid: chk.ok, range, cx, cy };
+    this.hoverInfo = { x: this.hoverCell.x, y: this.hoverCell.y, valid: chk.ok, reason: chk.reason, cost: chk.cost };
+  }
+
+  private tryPlaceAtClient(clientX: number, clientY: number, painting: boolean): boolean {
+    if (!this.buildTool || this.modal !== 'none' || this.sim.deploying) return false;
+    const world = this.renderer.screenToWorld(clientX, clientY);
+    return this.placeAtCell(Math.floor(world.x), Math.floor(world.y), painting);
+  }
+
+  private placeAtCell(cx: number, cy: number, painting: boolean): boolean {
+    const tool = this.buildTool;
+    if (!tool) return false;
+    const config = tool.kind === 'turret' ? tool.config : undefined;
+    const res = this.sim.placeStructure(tool.kind, cx, cy, config);
+    if (res.ok) {
+      this.audio.play('place');
+      if (tool.kind === 'airbase') {
+        this.buildTool = null;
+        this.ghost = null;
+        this.hoverInfo = null;
+        this.emitNow();
+        return true;
+      }
+      this.recomputeGhost();
+      this.emitNow();
+      return true;
+    }
+    if (res.reason) {
+      if (painting && res.reason === 'Cell occupied') this.audio.play('deny');
+      else this.deny(res.reason);
+    }
+    return false;
+  }
+
+  // -------------------------------------------------------------------------
+  // Keyboard
+  // -------------------------------------------------------------------------
+
+  private onKeyDown(e: KeyboardEvent): void {
+    const target = e.target as HTMLElement | null;
+    if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) return;
+    if ((e.code === 'Space' || e.code === 'Enter') && target && typeof target.closest === 'function' && target.closest('button, a, [role="button"], summary')) return;
+    if (this.modal === 'tower' || this.modal === 'menu' || this.modal === 'summary') {
+      if (e.code === 'Escape') {
+        e.preventDefault();
+        if (this.modal === 'tower' || this.modal === 'menu') this.closeModal();
+      }
+      return;
+    }
+    if (this.sim.deploying) {
+      if (e.code === 'Enter') {
+        e.preventDefault();
+        this.confirmDeployment();
+      }
+      return;
+    }
+    this.keysDown.add(e.code);
+    switch (e.code) {
+      case 'Space':
+        e.preventDefault();
+        this.togglePause();
+        break;
+      case 'Escape':
+        if (this.buildTool) this.cancelBuild();
+        else if (this.selection) this.clearSelection();
+        break;
+      case 'Digit1':
+      case 'Numpad1':
+        this.setSpeed(1);
+        break;
+      case 'Digit2':
+      case 'Numpad2':
+        this.setSpeed(2);
+        break;
+      case 'Digit3':
+      case 'Numpad3':
+        this.setSpeed(3);
+        break;
+      case 'KeyF':
+        this.issueFocus('priority');
+        break;
+      case 'KeyX':
+        this.clearFocus();
+        break;
+      case 'Enter': {
+        const active = document.activeElement as HTMLElement | null;
+        if (active && active !== document.body && typeof active.closest === 'function' && active.closest('button, a, [role="button"], summary')) return;
+        if (!this.sim.waveActive && this.sim.status === 'playing') this.startWave();
+        break;
+      }
+      case 'Equal':
+      case 'NumpadAdd':
+      case 'Minus':
+      case 'NumpadSubtract': {
+        const rect = this.renderer.canvas.getBoundingClientRect();
+        const cx = rect.left + rect.width / 2;
+        const cy = rect.top + rect.height / 2;
+        this.renderer.zoomAt(cx, cy, e.code === 'Minus' || e.code === 'NumpadSubtract' ? 1 / 1.12 : 1.12);
+        this.refreshHoverAfterCamera();
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  private onKeyUp(e: KeyboardEvent): void {
+    this.keysDown.delete(e.code);
+  }
+
+  // -------------------------------------------------------------------------
+  // Player actions
+  // -------------------------------------------------------------------------
+
+  togglePause(): void {
+    if (this.sim.status !== 'playing' || this.sim.deploying || this.modal === 'summary') return;
+    this.paused = !this.paused;
+    this.audio.play('ui');
+    this.emitNow();
+  }
+
+  setSpeed(speed: number): void {
+    if (this.sim.status !== 'playing' || this.sim.deploying) return;
+    this.speed = Math.max(1, Math.min(3, speed));
+    this.paused = false;
+    this.audio.play('ui');
+    this.emitNow();
+  }
+
+  toggleAudio(): void {
+    this.audio.setEnabled(!this.audio.enabled);
+    this.emitNow();
+  }
+
+  toggleDamageNumbers(): void {
+    this.damageNumbersEnabled = !this.damageNumbersEnabled;
+    this.renderer.setDamageNumbers(this.damageNumbersEnabled);
+    try {
+      localStorage.setItem(DMG_PREF_KEY, this.damageNumbersEnabled ? '1' : '0');
+    } catch {
+      // ignore
+    }
+    this.audio.play('ui');
+    this.emitNow();
+  }
+
+  // -------------------------------------------------------------------------
+  // Base deployment
+  // -------------------------------------------------------------------------
+
+  centerDeployment(): void {
+    if (!this.sim.deploying) return;
+    const anchor = this.sim.findValidBaseAnchor(-2, -2) ?? { x: -2, y: -2 };
+    this.deployAnchor = anchor;
+    this.renderer.setCameraState(0, window.innerWidth < 900 ? -6.5 : -3.2, window.innerWidth < 900 ? 0.5 : 0.78);
+    this.recomputeGhost();
+    this.emitNow();
+  }
+
+  confirmDeployment(): void {
+    if (!this.sim.deploying) return;
+    const res = this.sim.foundBase(this.deployAnchor.x, this.deployAnchor.y);
+    if (!res.ok) {
+      this.deny(res.reason ?? 'Cannot establish the base there');
+      return;
+    }
+    this.audio.play('place');
+    const base = this.sim.getBase();
+    this.paused = false;
+    this.renderer.setCameraState(base.x + base.w / 2, base.y + base.h / 2, window.innerWidth < 900 ? 0.85 : 1);
+    this.hoverCell = null;
+    this.ghost = null;
+    this.hoverInfo = null;
+    this.recomputeGhost();
+    this.pushToast('Command base established. Build your defences, then start the first wave.', 'good');
+    this.emitNow();
+  }
+
+  // -------------------------------------------------------------------------
+  // Build / selection actions
+  // -------------------------------------------------------------------------
+
+  selectBuildWall(): void {
+    if (this.modal === 'summary' || this.sim.status !== 'playing' || this.sim.deploying) return;
+    if (this.modal !== 'none') this.modal = 'none';
+    if (this.buildTool?.kind === 'wall') this.buildTool = null;
+    else {
+      this.buildTool = { kind: 'wall' };
+      this.selection = null;
+    }
+    this.audio.play('ui');
+    this.refreshHoverAfterCamera();
+    this.emitNow();
+  }
+
+  selectBuildAirbase(): void {
+    if (this.modal === 'summary' || this.sim.status !== 'playing' || this.sim.deploying) return;
+    if (!this.sim.rules.aircraftEnabled) {
+      this.deny('Aircraft system is disabled in these rules');
+      return;
+    }
+    if (this.modal !== 'none') this.modal = 'none';
+    if (this.buildTool?.kind === 'airbase') this.buildTool = null;
+    else {
+      this.buildTool = { kind: 'airbase' };
+      this.selection = null;
+    }
+    this.audio.play('ui');
+    this.refreshHoverAfterCamera();
+    this.emitNow();
+  }
+
+  /** Selects a predefined or custom turret loadout for immediate placement. */
+  beginTurretPlacement(config: TurretConfig): void {
+    if (this.sim.status !== 'playing' || this.sim.deploying) return;
+    this.towerDraft = { ...config };
+    this.buildTool = { kind: 'turret', config: { ...config } };
+    this.modal = 'none';
+    this.selection = null;
+    this.ghost = null;
+    this.audio.play('ui');
+    if (this.hasLastPointer) this.updateHoverAt(this.lastPointer.x, this.lastPointer.y);
+    this.emitNow();
+  }
+
+  private refreshDraftForRules(): void {
+    if (this.sim.rules.aircraftEnabled) return;
+    if (WEAPONS[this.towerDraft.weaponId].airSpecialist) this.towerDraft = { ...this.towerDraft, weaponId: GROUND_DRAFT_WEAPON };
+  }
+
+  openTowerCreator(): void {
+    if (this.modal === 'summary' || this.sim.status !== 'playing' || this.sim.deploying) return;
+    this.refreshDraftForRules();
+    if (this.modal === 'tower') {
+      this.modal = 'none';
+    } else {
+      this.modal = 'tower';
+      this.buildTool = null;
+      this.ghost = null;
+    }
+    this.audio.play('ui');
+    this.emitNow();
+  }
+
+  closeModal(): void {
+    if (this.modal === 'tower' || this.modal === 'menu') {
+      this.modal = 'none';
+      this.audio.play('ui');
+      if (this.hasLastPointer && !this.sim.deploying) this.updateHoverAt(this.lastPointer.x, this.lastPointer.y);
+      this.emitNow();
+    }
+  }
+
+  openMenu(): void {
+    if (this.modal === 'summary' || this.sim.status !== 'playing' || this.sim.deploying) return;
+    this.modal = 'menu';
+    this.buildTool = null;
+    this.ghost = null;
+    this.audio.play('ui');
+    this.emitNow();
+  }
+
+  setTowerDraft(patch: Partial<TurretConfig>): void {
+    const next = { ...this.towerDraft, ...patch };
+    if (next.frameId !== this.towerDraft.frameId && !TOWER_FRAMES.includes(next.frameId)) next.frameId = this.towerDraft.frameId;
+    if (next.weaponId !== this.towerDraft.weaponId && (!TOWER_WEAPONS.includes(next.weaponId) || (!this.sim.rules.aircraftEnabled && WEAPONS[next.weaponId].airSpecialist))) {
+      next.weaponId = this.towerDraft.weaponId;
+    }
+    if (next.modifierId !== this.towerDraft.modifierId && !TOWER_MODIFIERS.includes(next.modifierId)) next.modifierId = this.towerDraft.modifierId;
+    if (next.policy !== this.towerDraft.policy && !POLICIES.includes(next.policy)) next.policy = this.towerDraft.policy;
+    this.towerDraft = next;
+    if (this.buildTool?.kind === 'turret') this.buildTool = { kind: 'turret', config: { ...next } };
+    this.audio.play('select');
+    this.emitNow();
+  }
+
+  confirmTowerDraft(): void {
+    this.buildTool = { kind: 'turret', config: { ...this.towerDraft } };
+    this.modal = 'none';
+    this.selection = null;
+    this.audio.play('ui');
+    this.refreshHoverAfterCamera();
+    this.emitNow();
+  }
+
+  cancelBuild(): void {
+    if (this.buildTool) {
+      this.buildTool = null;
+      this.ghost = null;
+      this.hoverInfo = null;
+      this.paintingWalls = false;
+      this.emitNow();
+    }
+  }
+
+  clearSelection(): void {
+    if (this.selection) {
+      this.selection = null;
+      this.emitNow();
+    }
+  }
+
+  private selectEnemy(id: number, componentId: string | null, fromPointer: boolean): void {
+    if (this.buildTool) this.buildTool = null;
+    const e = this.sim.enemies.get(id);
+    if (!e) return;
+    this.selection = { kind: 'enemy', id, componentId };
+    if (!fromPointer) this.audio.play('select');
+    this.emitNow();
+  }
+
+  private selectStructure(id: number, fromPointer: boolean): void {
+    if (this.buildTool) this.buildTool = null;
+    this.selection = { kind: 'structure', id };
+    if (!fromPointer) this.audio.play('select');
+    this.emitNow();
+  }
+
+  private selectDeposit(id: string, fromPointer: boolean): void {
+    if (this.buildTool) this.buildTool = null;
+    if (!this.sim.world.deposits.has(id)) return;
+    this.selection = { kind: 'deposit', id };
+    if (!fromPointer) this.audio.play('select');
+    this.emitNow();
+  }
+
+  private selectObstacle(id: string, fromPointer: boolean): void {
+    if (this.buildTool) this.buildTool = null;
+    if (!this.sim.world.obstacles.has(id)) return;
+    this.selection = { kind: 'obstacle', id };
+    if (!fromPointer) this.audio.play('select');
+    this.emitNow();
+  }
+
+  selectEnemyById(id: number): void {
+    this.selectEnemy(id, null, false);
+  }
+
+  selectStructureById(id: number): void {
+    this.selectStructure(id, false);
+  }
+
+  selectDepositById(id: string): void {
+    this.selectDeposit(id, false);
+  }
+
+  selectBossComponent(enemyId: number, componentId: string): void {
+    this.selectComponent(enemyId, componentId);
+  }
+
+  selectComponent(enemyId: number, componentId: string | null): void {
+    const e = this.sim.enemies.get(enemyId);
+    if (!e) return;
+    if (componentId) {
+      const c = e.boss?.components.find((x) => x.id === componentId);
+      if (!c || c.destroyed) return;
+    }
+    this.selection = { kind: 'enemy', id: enemyId, componentId };
+    this.audio.play('select');
+    this.emitNow();
+  }
+
+  issueFocus(mode: 'priority' | 'exclusive'): void {
+    const sel = this.selection;
+    if (!sel || sel.kind !== 'enemy') {
+      this.deny('Select an enemy first');
+      return;
+    }
+    const comp = sel.componentId ?? null;
+    const ok = this.sim.setFocus(sel.id, mode, comp);
+    if (!ok) {
+      this.deny('Target is no longer available');
+      return;
+    }
+    this.audio.play('ui');
+    this.emitNow();
+  }
+
+  clearFocus(): void {
+    if (!this.sim.focus) return;
+    this.sim.clearFocus();
+    this.audio.play('ui');
+    this.emitNow();
+  }
+
+  setTurretPolicy(id: number, policy: Policy): void {
+    if (this.sim.setTurretPolicy(id, policy)) {
+      this.audio.play('ui');
+      this.emitNow();
+    }
+  }
+
+  upgradeTurret(id: number, stat: UpgradeStat): void {
+    const res = this.sim.upgradeTurret(id, stat);
+    if (res.ok) {
+      this.audio.play('upgrade');
+      this.emitNow();
+    } else if (res.reason) this.deny(res.reason);
+  }
+
+  repairStructure(id: number): void {
+    const res = this.sim.repairStructure(id);
+    if (res.ok) {
+      this.audio.play('upgrade');
+      this.emitNow();
+    } else if (res.reason) this.deny(res.reason);
+  }
+
+  repairBase(): void {
+    const res = this.sim.repairBase();
+    if (res.ok) {
+      this.audio.play('upgrade');
+      this.pushToast(`Base repaired for £${res.cost}`, 'good');
+    } else if (res.reason) this.deny(res.reason);
+  }
+
+  sellStructure(id: number): void {
+    const s = this.sim.structures.get(id);
+    if (!s || s.kind === 'base') return;
+    const res = this.sim.sellStructure(id);
+    if (res.ok) {
+      this.selection = null;
+      this.audio.play('sell');
+      this.pushToast(`Structure sold · +£${res.refund}`, 'info');
+      this.emitNow();
+    } else if (res.reason) this.deny(res.reason);
+  }
+
+  exploreExpansion(): void {
+    const res = this.sim.exploreFurther();
+    if (res.ok) {
+      this.audio.play('upgrade');
+      this.emitNow();
+    } else if (res.reason) this.deny(res.reason);
+  }
+
+  buildAircraft(): void {
+    const res = this.sim.buildAircraft();
+    if (res.ok) {
+      this.audio.play('aircraft');
+      this.emitNow();
+    } else if (res.reason) this.deny(res.reason);
+  }
+
+  startWave(): void {
+    if (this.sim.deploying) {
+      this.deny('Choose a base location and establish the base first');
+      return;
+    }
+    if (this.sim.status !== 'playing') return;
+    if (this.modal === 'tower' || this.modal === 'menu') this.modal = 'none';
+    const res = this.sim.startWave();
+    if (res.ok) this.emitNow();
+    else if (res.reason) this.deny(res.reason);
+  }
+
+  // -------------------------------------------------------------------------
+  // Persistence
+  // -------------------------------------------------------------------------
+
+  private buildSave(): SaveGame {
+    return {
+      version: 2,
+      savedAt: Date.now(),
+      rules: this.sim.rules,
+      sim: this.sim.serialize(),
+      camera: this.renderer.cameraState(),
+    };
+  }
+
+  async saveNow(): Promise<boolean> {
+    if (this.sim.status !== 'playing' || this.sim.deploying) return false;
+    const ok = await saveGameToDb(this.buildSave());
+    if (ok) this.pushToast('Installation saved locally', 'good');
+    else this.pushToast('Could not save — browser storage unavailable', 'bad');
+    return ok;
+  }
+
+  private async autoSave(): Promise<void> {
+    if (this.sim.status !== 'playing' || this.sim.deploying) return;
+    await saveGameToDb(this.buildSave());
+  }
+
+  async quitToMenu(save = true): Promise<void> {
+    if (save && this.sim.status === 'playing' && !this.sim.deploying) await saveGameToDb(this.buildSave());
+    this.callbacks.onExit();
+  }
+
+  restartWithRules(): void {
+    const rules = this.sim.rules;
+    const seed = (Math.floor(Math.random() * 0xffffffff) ^ Date.now()) >>> 0;
+    this.callbacks.onRestart(rules, seed);
+  }
+
+  // -------------------------------------------------------------------------
+  // Snapshot building
+  // -------------------------------------------------------------------------
+
+  private buildDepositPanel(dep: Deposit): DepositPanelInfo {
+    const info = RESOURCE_INFO[dep.resource];
+    const cx = dep.cells.reduce((s, c) => s + c.x, 0) / dep.cells.length + 0.5;
+    const cy = dep.cells.reduce((s, c) => s + c.y, 0) / dep.cells.length + 0.5;
+    return {
+      id: dep.id,
+      resource: dep.resource,
+      resourceName: info.name,
+      colorCss: info.css,
+      colorHex: info.color,
+      quantity: dep.quantity,
+      cells: dep.cells.length,
+      biomeName: BIOME_NAMES[dep.biome],
+      starter: dep.starter,
+      status: 'Unclaimed deposit',
+      requirements: 'Mining Facility and a transport route',
+      note: 'Resource deposits need a mining facility, and extracted resources must be transported back to the base. Extraction and logistics are not available in this build yet — treat deposits as future expansion sites and plan your base nearby.',
+      x: cx,
+      y: cy,
+    };
+  }
+
+  private buildObstaclePanel(obs: Obstacle): ObstaclePanelInfo {
+    const cx = obs.cells.reduce((s, c) => s + c.x, 0) / obs.cells.length + 0.5;
+    const cy = obs.cells.reduce((s, c) => s + c.y, 0) / obs.cells.length + 0.5;
+    const descriptions: Record<string, string> = {
+      rock: 'A natural rock formation occupying several grid cells. It blocks movement, construction and line of sight.',
+      ice: 'A thick ice shelf. It blocks ground movement and construction; siege vehicles can smash through weaker shelves.',
+      crater_rock: 'Hard lunar rock thrown up around ancient craters. It blocks movement, construction and line of sight.',
+      obsidian: 'A jagged volcanic spire. It blocks movement, construction and line of sight.',
+      vegetation: 'A dense mass of roots and thicket. It blocks movement and construction, and can be cleared by siege vehicles.',
+    };
+    const isBreachable = obs.destructible;
+    return {
+      id: obs.id,
+      name: obs.name,
+      kind: obs.kind,
+      biomeName: BIOME_NAMES[obs.biome],
+      cells: obs.cells.length,
+      destructible: obs.destructible,
+      hp: Math.max(0, obs.hp),
+      maxHp: obs.maxHp,
+      armour: obs.armour,
+      description: descriptions[obs.kind] ?? 'A natural formation blocking the grid.',
+      note: isBreachable
+        ? 'Destructible: Manticore Siege vehicles and Siege Colossi can smash through this formation when it blocks their route.'
+        : 'Indestructible natural formation — route around it or use it as a choke point.',
+      x: cx,
+      y: cy,
+    };
+  }
+
+  private buildSelectionPanels(): {
+    enemy: EnemyPanelInfo | null;
+    structure: StructurePanelInfo | null;
+    deposit: DepositPanelInfo | null;
+    obstacle: ObstaclePanelInfo | null;
+  } {
+    const empty = { enemy: null, structure: null, deposit: null, obstacle: null };
+    const sel = this.selection;
+    if (!sel) return empty;
+    if (sel.kind === 'deposit') {
+      const dep = this.sim.world.deposits.get(sel.id);
+      return dep ? { ...empty, deposit: this.buildDepositPanel(dep) } : empty;
+    }
+    if (sel.kind === 'obstacle') {
+      const obs = this.sim.world.obstacles.get(sel.id);
+      return obs ? { ...empty, obstacle: this.buildObstaclePanel(obs) } : empty;
+    }
+    if (sel.kind === 'enemy') {
+      const e = this.sim.enemies.get(sel.id);
+      if (!e || !e.alive) return empty;
+      const def = ENEMIES[e.type];
+      const effects: string[] = [];
+      if (this.sim.time < e.slowUntil) effects.push('Chilled');
+      if (this.sim.time < e.burnUntil) effects.push('Burning');
+      if (e.boss?.shieldActive) effects.push('Shielded');
+      const components: BossComponentInfo[] = [];
+      if (e.boss && def.boss) {
+        for (const c of e.boss.components) {
+          const cdef = def.boss.components.find((d) => d.id === c.id);
+          if (!cdef) continue;
+          components.push({
+            id: c.id,
+            name: cdef.name,
+            hp: Math.max(0, c.hp),
+            maxHp: c.maxHp,
+            destroyed: c.destroyed,
+            effectLabel: cdef.effectLabel,
+            description: cdef.description,
+            selected: sel.componentId === c.id,
+            radius: cdef.radius,
+            ox: cdef.ox,
+            oy: cdef.oy,
+          });
+        }
+      }
+      const selectedComp = sel.componentId && components.some((c) => c.id === sel.componentId && !c.destroyed) ? sel.componentId : null;
+      const focusMode = this.sim.focus && this.sim.focus.enemyId === e.id ? this.sim.focus.mode : null;
+      const report = this.sim.focus && this.sim.focus.enemyId === e.id ? this.sim.focusReport(e.id, this.sim.focus.componentId) : null;
+      return {
+        ...empty,
+        enemy: {
+          id: e.id,
+          type: e.type,
+          name: def.name,
+          role: def.role,
+          description: def.description,
+          hp: Math.max(0, e.hp),
+          maxHp: e.maxHp,
+          armor: e.armor,
+          speed: e.speed * (this.sim.time < e.slowUntil ? e.slowFactor : 1),
+          reward: e.reward,
+          threat: def.threat,
+          ability: def.ability,
+          vulnerabilities: def.vulnerabilities,
+          air: e.air,
+          boss: !!e.boss,
+          effects,
+          components,
+          selectedComponentId: selectedComp,
+          focusMode,
+          report,
+        },
+      };
+    }
+    const s = this.sim.structures.get(sel.id);
+    if (!s) return empty;
+    const repairCost = this.sim.repairCostFor(s);
+    const panel: StructurePanelInfo = {
+      id: s.id,
+      kind: s.kind,
+      x: s.x,
+      y: s.y,
+      w: s.w,
+      h: s.h,
+      hp: Math.max(0, s.hp),
+      maxHp: s.maxHp,
+      sellValue: s.kind === 'base' ? 0 : this.sim.sellValue(s),
+      repairCost,
+      canRepair: repairCost > 0 && this.sim.credits >= repairCost,
+    };
+    if (s.kind === 'turret') {
+      const stats = computeTurretStats(s.config, s.upgrades);
+      const weapon = WEAPONS[s.config.weaponId];
+      const modifier = MODIFIERS[s.config.modifierId];
+      const upgradeCosts: Record<UpgradeStat, number | null> = {
+        damage: s.upgrades.damage >= 3 ? null : upgradeCost(s.totalCost, s.upgrades.damage),
+        rate: s.upgrades.rate >= 3 ? null : upgradeCost(s.totalCost, s.upgrades.rate),
+        range: s.upgrades.range >= 3 ? null : upgradeCost(s.totalCost, s.upgrades.range),
+      };
+      panel.turret = {
+        id: s.id,
+        config: { ...s.config },
+        stats,
+        frameName: FRAMES[s.config.frameId].name,
+        weaponName: weapon.name,
+        modifierName: modifier.name,
+        techBand: weapon.techBand,
+        weaponDescription: weapon.description,
+        modifierDescription: modifier.description,
+        upgrades: { ...s.upgrades },
+        upgradeCosts,
+        policy: s.config.policy,
+        status: this.sim.turretStatus(s),
+        totalCost: s.totalCost,
+        sellValue: Math.floor(s.totalCost * SELL_REFUND),
+        repairCost,
+        warning: this.sim.getTurretWarning(s),
+        damageDealt: Math.round(s.damageDealt),
+        waveDamage: Math.round(s.waveDamage),
+        lastWaveDamage: Math.round(s.lastWaveDamage),
+        kills: s.kills,
+        shotsFired: s.shotsFired,
+        shotsHit: s.shotsHit,
+        accuracy: accuracyLabel(s.shotsFired, s.shotsHit),
+      };
+    } else if (s.kind === 'airbase') {
+      panel.airbase = { aircraftCount: this.sim.aircraftCount(), capacity: AIRCRAFT_CAPACITY, aircraftCost: AIRCRAFT_COST };
+    }
+    return { ...empty, structure: panel };
+  }
+
+  private buildFocusInfo(): Snapshot['focus'] {
+    const f = this.sim.focus;
+    if (!f) return null;
+    const e = this.sim.enemies.get(f.enemyId);
+    if (!e || !e.alive) return null;
+    let componentName: string | null = null;
+    if (f.componentId) {
+      const c = e.boss?.components.find((x) => x.id === f.componentId);
+      if (c && !c.destroyed) componentName = this.sim.componentDef(e, f.componentId)?.name ?? null;
+    }
+    return { enemyId: f.enemyId, name: ENEMIES[e.type].name, componentId: f.componentId && componentName ? f.componentId : null, componentName, mode: f.mode };
+  }
+
+  private buildDeployInfo(): DeployInfo {
+    const world = this.sim.world;
+    if (!this.sim.deploying) {
+      return { active: false, candidate: null, zoneRadius: DEPLOY_ZONE_RADIUS, revealRadius: DEPLOY_REVEAL_RADIUS, nearbyDeposits: [], biomeName: '' };
+    }
+    const chk = this.sim.canFoundBase(this.deployAnchor.x, this.deployAnchor.y);
+    const cx = this.deployAnchor.x + 2;
+    const cy = this.deployAnchor.y + 2;
+    const deposits = this.sim.deploymentDeposits();
+    const nearby = deposits
+      .map(({ deposit }) => {
+        const dist = Math.min(...deposit.cells.map((c) => Math.hypot(c.x + 0.5 - cx, c.y + 0.5 - cy)));
+        const info = RESOURCE_INFO[deposit.resource];
+        return {
+          id: deposit.id,
+          resource: deposit.resource,
+          name: info.name,
+          colorCss: info.css,
+          distance: Math.round(dist * 10) / 10,
+          quantity: deposit.quantity,
+          cells: deposit.cells.length,
+        };
+      })
+      .filter((d) => d.distance <= DEPLOY_REVEAL_RADIUS)
+      .sort((a, b) => a.distance - b.distance);
+    const biome = world.biomeAt(cx, cy);
+    return {
+      active: true,
+      candidate: { x: this.deployAnchor.x, y: this.deployAnchor.y, valid: chk.ok, reason: chk.reason, buildableNear: chk.buildableNear },
+      zoneRadius: DEPLOY_ZONE_RADIUS,
+      revealRadius: DEPLOY_REVEAL_RADIUS,
+      nearbyDeposits: nearby,
+      biomeName: BIOME_NAMES[biome],
+    };
+  }
+
+  private buildCombatSnapshot(turrets: TurretSummary[]): CombatSnapshot {
+    const sim = this.sim;
+    const active = sim.waveActive;
+    const combat: WaveCombatStats = active ? sim.waveCombat : sim.lastWaveCombat;
+    const scored = turrets.map((t) => ({ ...t, scoredDamage: active ? t.waveDamage : t.lastWaveDamage }));
+    const most = scored.filter((t) => t.scoredDamage > 0).sort((a, b) => b.scoredDamage - a.scoredDamage)[0] ?? null;
+    const struggling = turrets.filter((t) => t.warning !== null);
+    return {
+      waveActive: active,
+      damage: Math.round(combat.damage),
+      kills: combat.kills,
+      enemiesRemaining: sim.waveRemaining(),
+      bySource: { ...combat.bySource },
+      byEnemyType: { ...combat.byEnemyType },
+      towers: turrets,
+      mostEffective: most ? turrets.find((t) => t.id === most.id) ?? null : null,
+      struggling,
+      hasWaveData: combat.damage > 0 || combat.kills > 0 || sim.waveActive,
+    };
+  }
+
+  private buildSnapshot(): Snapshot {
+    const sim = this.sim;
+    const world = sim.world;
+    const now = performance.now();
+    const activeToasts: ToastItem[] = this.toasts.filter((t) => t.expires > now).map((t) => ({ id: t.id, text: t.text, tone: t.tone }));
+    const panels = this.modal === 'none' || this.modal === 'tower' ? this.buildSelectionPanels() : { enemy: null, structure: null, deposit: null, obstacle: null };
+    const base = sim.structures.get(sim.baseId);
+    const baseHp = base ? Math.max(0, Math.round(base.hp)) : sim.rules.baseHealth;
+    const baseMax = base ? base.maxHp : sim.rules.baseHealth;
+    const repairBaseCost = base ? sim.repairCostFor(base) : 0;
+
+    let turretCount = 0;
+    let wallCount = 0;
+    let upgradesBought = 0;
+    const turrets: TurretSummary[] = [];
+    for (const st of sim.structures.values()) {
+      if (st.kind === 'wall') wallCount++;
+      else if (st.kind === 'turret') {
+        turretCount++;
+        upgradesBought += st.upgrades.damage + st.upgrades.rate + st.upgrades.range;
+        turrets.push({
+          id: st.id,
+          weaponId: st.config.weaponId,
+          weaponName: WEAPONS[st.config.weaponId].name,
+          frameId: st.config.frameId,
+          frameName: FRAMES[st.config.frameId].name,
+          upgrades: { ...st.upgrades },
+          totalCost: st.totalCost,
+          damageDealt: Math.round(st.damageDealt),
+          waveDamage: Math.round(st.waveDamage),
+          lastWaveDamage: Math.round(st.lastWaveDamage),
+          kills: st.kills,
+          shotsFired: st.shotsFired,
+          shotsHit: st.shotsHit,
+          accuracy: accuracyLabel(st.shotsFired, st.shotsHit),
+          warning: sim.getTurretWarning(st),
+        });
+      }
+    }
+
+    const exploreSpan = world.deploying ? DEPLOY_REVEAL_RADIUS * 2 + 1 : world.exploreSpan();
+    const exploration: ExplorationInfo = {
+      radius: world.deploying ? DEPLOY_REVEAL_RADIUS : world.exploreRadius,
+      tier: world.exploreTier,
+      span: exploreSpan,
+      label: `${exploreSpan}×${exploreSpan} cells`,
+    };
+    const draftStats = computeTurretStats(this.towerDraft, emptyUpgrades());
+    const draftCost = turretCost(this.towerDraft);
+
+    return {
+      revision: this.revision,
+      startingCredits: sim.rules.startingCredits,
+      credits: Math.round(sim.credits),
+      turretCount,
+      wallCount,
+      upgradesBought,
+      turrets,
+      baseHp,
+      baseMaxHp: baseMax,
+      wave: sim.wave,
+      totalWaves: sim.rules.totalWaves,
+      waveActive: sim.waveActive,
+      waveRemaining: sim.waveRemaining(),
+      enemiesAlive: sim.enemies.size,
+      status: sim.status,
+      rules: sim.rules,
+      paused: sim.deploying ? false : this.isPaused(),
+      speed: this.speed,
+      buildTool: this.buildTool ? (this.buildTool.kind === 'turret' ? { kind: 'turret', config: { ...this.buildTool.config } } : { kind: this.buildTool.kind }) : null,
+      towerDraft: { ...this.towerDraft },
+      towerDraftStats: draftStats,
+      towerDraftCost: draftCost,
+      hover: this.hoverInfo,
+      selection: this.selection,
+      selectedEnemy: panels.enemy,
+      selectedStructure: panels.structure,
+      selectedDeposit: panels.deposit,
+      selectedObstacle: panels.obstacle,
+      focus: this.buildFocusInfo(),
+      exploration,
+      deploy: this.buildDeployInfo(),
+      repairBaseCost,
+      canRepairBase: repairBaseCost > 0 && sim.credits >= repairBaseCost,
+      aircraftEnabled: sim.rules.aircraftEnabled,
+      hasAirbase: sim.firstAirbase() !== null,
+      aircraftCount: sim.aircraftCount(),
+      aircraftCapacity: AIRCRAFT_CAPACITY,
+      aircraftCost: AIRCRAFT_COST,
+      preview: planWave(sim.wave, sim.rules),
+      waveEnemyCount: waveEnemyCount(sim.wave, sim.rules),
+      toasts: activeToasts,
+      modal: this.modal,
+      summary: this.summary,
+      stats: sim.stats,
+      waveHistory: sim.waveHistory,
+      audioEnabled: this.audio.enabled,
+      damageNumbersEnabled: this.damageNumbersEnabled,
+      baseFlash: this.baseFlash,
+      waveFlash: this.waveFlash,
+      policyOptions: POLICY_OPTIONS,
+      sellRefundPct: SELL_REFUND,
+      wallCost: WALL_COST,
+      combat: this.buildCombatSnapshot(turrets),
+    };
+  }
+}
+
+export { UPGRADE_INFO, computeTurretStats, emptyUpgrades };
+export type { SoundName, WaveCombatStats };

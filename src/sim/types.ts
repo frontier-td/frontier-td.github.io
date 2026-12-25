@@ -1,0 +1,551 @@
+// Core data types shared by the simulation, renderer and UI.
+// Nothing in src/sim imports React or Three.js.
+
+export interface Vec2 {
+  x: number;
+  y: number;
+}
+
+export type SimStatus = 'playing' | 'victory' | 'defeat';
+
+// ---------------------------------------------------------------------------
+// Rules
+// ---------------------------------------------------------------------------
+
+export interface GameRules {
+  presetId: string;
+  presetName: string;
+  startingCredits: number;
+  baseHealth: number;
+  /** 0 means endless. */
+  totalWaves: number;
+  /** Aircraft are strictly opt-in. Enables the Airbase and enemy air raids. */
+  aircraftEnabled: boolean;
+  /** Enemy health/damage scaling multiplier (0.7 - 1.5). */
+  enemyScaling: number;
+  seed: number;
+}
+
+// ---------------------------------------------------------------------------
+// World / biomes / resources
+// ---------------------------------------------------------------------------
+
+export type BiomeId = 0 | 1 | 2 | 3 | 4 | 5 | 6;
+export type TerrainKind = 0 | 1 | 2; // 0 = ground, 1 = rough, 2 = hazard
+
+export type ResourceType =
+  | 'iron'
+  | 'copper'
+  | 'titanium'
+  | 'tungsten'
+  | 'rare_earth'
+  | 'energy_crystal'
+  | 'fuel'
+  | 'quantum'
+  | 'advanced_alloy';
+
+export interface Coord {
+  x: number;
+  y: number;
+}
+
+export type ObstacleKind = 'rock' | 'ice' | 'obsidian' | 'vegetation' | 'crater_rock';
+
+export interface Obstacle {
+  id: string;
+  kind: ObstacleKind;
+  biome: BiomeId;
+  name: string;
+  cells: Coord[];
+  destructible: boolean;
+  hp: number;
+  maxHp: number;
+  armour: number;
+}
+
+export interface Deposit {
+  id: string;
+  resource: ResourceType;
+  biome: BiomeId;
+  name: string;
+  cells: Coord[];
+  quantity: number;
+  starter: boolean;
+}
+
+export interface SerializedWorld {
+  seed: number;
+  baseX: number | null;
+  baseY: number | null;
+  exploreCenterX: number;
+  exploreCenterY: number;
+  exploreRadius: number;
+  exploreTier: number;
+  /** Obstacle id -> remaining hp for any obstacle that has been damaged or destroyed. */
+  obstacleMods: Record<string, number>;
+}
+
+// ---------------------------------------------------------------------------
+// Towers
+// ---------------------------------------------------------------------------
+
+export type Policy = 'closest' | 'strongest' | 'weakest' | 'fastest' | 'siege_first';
+export type TargetingMode = 'autonomous' | 'priority' | 'exclusive';
+export type FrameId = 'sentry' | 'bastion' | 'aegis';
+export type WeaponId =
+  | 'autocannon'
+  | 'railcannon'
+  | 'pulse_laser'
+  | 'plasma_mortar'
+  | 'flamethrower'
+  | 'cryo_emitter'
+  | 'saw_blades'
+  | 'tesla_coil'
+  | 'rocket_battery'
+  | 'ray_gun'
+  | 'tornado_tower';
+export type ModifierId = 'none' | 'incendiary' | 'cryo';
+export type WeaponFamily = 'kinetic' | 'laser' | 'plasma' | 'flame' | 'cryo' | 'saw' | 'wind';
+export type UpgradeStat = 'damage' | 'rate' | 'range';
+
+export interface TurretConfig {
+  frameId: FrameId;
+  weaponId: WeaponId;
+  modifierId: ModifierId;
+  policy: Policy;
+}
+
+export interface TurretUpgrades {
+  damage: number;
+  rate: number;
+  range: number;
+}
+
+export interface FrameDef {
+  id: FrameId;
+  name: string;
+  cost: number;
+  hp: number;
+  damageMult: number;
+  rateMult: number;
+  rangeMult: number;
+  turnRate: number;
+  description: string;
+}
+
+export interface WeaponDef {
+  id: WeaponId;
+  name: string;
+  family: WeaponFamily;
+  techBand: string;
+  cost: number;
+  damage: number;
+  fireRate: number;
+  range: number;
+  projectileSpeed: number;
+  splash: number;
+  armorPen: number;
+  critChance: number;
+  critMult: number;
+  canHitAir: boolean;
+  requiresLos: boolean;
+  homing: boolean;
+  description: string;
+  color: string;
+  /** Built-in elemental effect that overrides the selected payload (e.g. flamethrower always ignites). */
+  innateModifier?: ModifierId;
+  /** Specialist anti-air tower: hidden from menus when the optional aircraft system is disabled. */
+  airSpecialist?: boolean;
+}
+
+export interface ModifierDef {
+  id: ModifierId;
+  name: string;
+  cost: number;
+  damageMult: number;
+  burnDps: number;
+  burnDuration: number;
+  slowFactor: number;
+  slowDuration: number;
+  description: string;
+}
+
+export interface TurretStats {
+  damage: number;
+  fireRate: number;
+  range: number;
+  projectileSpeed: number;
+  splash: number;
+  armorPen: number;
+  critChance: number;
+  critMult: number;
+  canHitAir: boolean;
+  requiresLos: boolean;
+  homing: boolean;
+  burnDps: number;
+  burnDuration: number;
+  slowFactor: number;
+  slowDuration: number;
+  turnRate: number;
+  /** Nominal single-target damage per second, before armour and crits. */
+  dps: number;
+}
+
+export interface TurretMetrics {
+  /** Seconds of relevant opportunity observed. */
+  time: number;
+  eligibleTime: number;
+  blockedTime: number;
+  incompatibleTime: number;
+  shots: number;
+  hits: number;
+  damage: number;
+  /** Raw damage lost to armour/shields on direct hits. */
+  mitigated: number;
+}
+
+export interface TowerWarning {
+  code: 'armour' | 'blocked' | 'incompatible' | 'low_damage';
+  title: string;
+  detail: string;
+  suggestion: string;
+  critical: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// Structures
+// ---------------------------------------------------------------------------
+
+export type StructureKind = 'base' | 'wall' | 'turret' | 'airbase';
+
+export interface StructureCommon {
+  id: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  hp: number;
+  maxHp: number;
+}
+
+export interface BaseStructure extends StructureCommon {
+  kind: 'base';
+}
+
+export interface WallStructure extends StructureCommon {
+  kind: 'wall';
+}
+
+export interface TurretStructure extends StructureCommon {
+  kind: 'turret';
+  config: TurretConfig;
+  upgrades: TurretUpgrades;
+  totalCost: number;
+  cooldown: number;
+  angle: number;
+  targetId: number | null;
+  thinkTimer: number;
+  shotsFired: number;
+  shotsHit: number;
+  kills: number;
+  damageDealt: number;
+  waveDamage: number;
+  lastWaveDamage: number;
+  metrics: TurretMetrics;
+  lastMetrics: TurretMetrics;
+}
+
+export interface AirbaseStructure extends StructureCommon {
+  kind: 'airbase';
+  totalCost: number;
+}
+
+export type Structure = BaseStructure | WallStructure | TurretStructure | AirbaseStructure;
+
+// ---------------------------------------------------------------------------
+// Enemies
+// ---------------------------------------------------------------------------
+
+export type EnemyType = 'scout' | 'swarm' | 'tank' | 'siege' | 'saboteur' | 'bomber' | 'colossus';
+export type BossEffect = 'engine' | 'shield' | 'cannon' | 'core';
+
+export interface BossComponentDef {
+  id: string;
+  name: string;
+  /** Offset in cells from the boss centre, un-rotated. */
+  ox: number;
+  oy: number;
+  radius: number;
+  hp: number;
+  effect: BossEffect;
+  description: string;
+  effectLabel: string;
+}
+
+export interface BossDef {
+  name: string;
+  title: string;
+  components: BossComponentDef[];
+}
+
+export interface EnemyDef {
+  type: EnemyType;
+  name: string;
+  role: string;
+  hp: number;
+  speed: number;
+  armor: number;
+  reward: number;
+  baseDamage: number;
+  attackInterval: number;
+  attackRange: number;
+  size: number;
+  air: boolean;
+  saboteur: boolean;
+  threat: number;
+  description: string;
+  ability: string;
+  vulnerabilities: string;
+  /** Damage a saboteur deals to a wall per sabotage tick. */
+  wallDamage: number;
+  wallInterval: number;
+  /** Bomber payload against walls. */
+  bombDamage: number;
+  bombInterval: number;
+  bombRadius: number;
+  boss?: BossDef;
+}
+
+export interface BossComponentState {
+  id: string;
+  hp: number;
+  maxHp: number;
+  destroyed: boolean;
+}
+
+export interface BossState {
+  components: BossComponentState[];
+  shieldActive: boolean;
+  speedDebuff: number;
+  damageDebuff: number;
+  coreDetonated: boolean;
+}
+
+export interface Enemy {
+  id: number;
+  type: EnemyType;
+  wave: number;
+  x: number;
+  y: number;
+  hp: number;
+  maxHp: number;
+  armor: number;
+  /** Effective movement speed in cells/sec (includes permanent boss debuffs). */
+  speed: number;
+  baseSpeed: number;
+  air: boolean;
+  size: number;
+  angle: number;
+  reward: number;
+  baseDamage: number;
+  attackInterval: number;
+  attackRange: number;
+  attackTimer: number;
+  gate: number;
+  path: Vec2[] | null;
+  pathVersion: number;
+  pathIndex: number;
+  pathCost: number;
+  thinkTimer: number;
+  blockedTime: number;
+  wallAttackTimer: number;
+  obstacleAttackTimer: number;
+  bombTimer: number;
+  slowUntil: number;
+  slowFactor: number;
+  burnUntil: number;
+  burnDps: number;
+  burnTick: number;
+  burnSourceId: number | null;
+  lastHitSourceId: number | null;
+  reachedBase: boolean;
+  alive: boolean;
+  boss?: BossState;
+}
+
+export interface PlayerAircraft {
+  id: number;
+  x: number;
+  y: number;
+  angle: number;
+  cooldown: number;
+  targetId: number | null;
+  orbitAngle: number;
+  airbaseId: number;
+}
+
+// ---------------------------------------------------------------------------
+// Projectiles, focus orders, events, stats
+// ---------------------------------------------------------------------------
+
+export interface Projectile {
+  id: number;
+  x: number;
+  y: number;
+  tx: number;
+  ty: number;
+  targetId: number;
+  componentId: string | null;
+  speed: number;
+  splash: number;
+  damage: number;
+  armorPen: number;
+  modifierId: ModifierId;
+  family: WeaponFamily;
+  weaponId: WeaponId;
+  homing: boolean;
+  crit: boolean;
+  sourceId: number;
+  life: number;
+  /** Enemies already cut by a spinning saw blade (so each blade hits each target once). */
+  hitIds?: number[];
+}
+
+export interface FocusOrder {
+  enemyId: number;
+  componentId: string | null;
+  mode: Exclude<TargetingMode, 'autonomous'>;
+}
+
+export type EligibilityReason = 'ok' | 'incompatible' | 'out_of_range' | 'blocked' | 'component_destroyed';
+
+export interface Eligibility {
+  eligible: boolean;
+  reason: EligibilityReason;
+  distance: number;
+}
+
+export type DamageKind = 'kinetic' | 'laser' | 'plasma' | 'flame' | 'cryo' | 'saw' | 'wind';
+export type ImpactKind = DamageKind | 'explosion';
+
+export type SimEvent =
+  | { type: 'shot'; family: WeaponFamily; beam: boolean; fromX: number; fromY: number; toX: number; toY: number; color: string }
+  | { type: 'impact'; x: number; y: number; radius: number; kind: ImpactKind }
+  | { type: 'bomb'; x: number; y: number; radius: number }
+  | { type: 'kill'; enemyType: EnemyType; x: number; y: number; reward: number; boss: boolean }
+  | { type: 'damage'; x: number; y: number; amount: number; sourceId: number; kind: DamageKind; crit: boolean }
+  | { type: 'baseHit'; damage: number; x: number; y: number }
+  | { type: 'wallHit'; x: number; y: number; by: 'saboteur' | 'aircraft' }
+  | { type: 'wallDestroyed'; x: number; y: number; by: 'saboteur' | 'aircraft' }
+  | { type: 'structureHit'; x: number; y: number; by: 'saboteur' }
+  | { type: 'structureDestroyed'; id: number; kind: StructureKind; x: number; y: number; by: 'saboteur'; name: string }
+  | { type: 'obstacleHit'; x: number; y: number; by: 'siege' | 'colossus' }
+  | { type: 'obstacleDestroyed'; id: string; x: number; y: number; name: string }
+  | { type: 'componentDestroyed'; enemyId: number; componentId: string; name: string; x: number; y: number }
+  | { type: 'componentHit'; enemyId: number; componentId: string }
+  | { type: 'place'; kind: StructureKind; x: number; y: number }
+  | { type: 'sell'; x: number; y: number }
+  | { type: 'upgrade'; x: number; y: number }
+  | { type: 'spawn'; x: number; y: number; boss: boolean }
+  | { type: 'focus'; enemyId: number | null; mode: TargetingMode }
+  | { type: 'waveStart'; wave: number }
+  | { type: 'waveClear'; wave: number; bonus: number }
+  | { type: 'gameOver'; victory: boolean }
+  | { type: 'basePlaced'; x: number; y: number }
+  | { type: 'explore'; radius: number }
+  | { type: 'toast'; text: string; tone: 'info' | 'warn' | 'good' };
+
+export interface SimStats {
+  damageDealt: number;
+  damageBySource: Record<string, number>;
+  kills: number;
+  killsByType: Record<string, number>;
+  creditsEarned: number;
+  creditsSpent: number;
+  killCredits: number;
+  baseDamageTaken: number;
+  enemiesReachedBase: number;
+  wallsBuilt: number;
+  wallsLost: number;
+  wallsLostToSaboteur: number;
+  wallsLostToAircraft: number;
+  obstaclesDestroyed: number;
+  wavesCleared: number;
+  shotsFired: number;
+  componentKills: number;
+  timePlayed: number;
+}
+
+export interface WaveRecord {
+  wave: number;
+  duration: number;
+  kills: number;
+  baseDamage: number;
+  creditsEarned: number;
+  bonus: number;
+}
+
+export interface WaveCombatStats {
+  damage: number;
+  kills: number;
+  bySource: Record<string, number>;
+  byEnemyType: Record<string, number>;
+}
+
+export interface WavePreview {
+  wave: number;
+  entries: { type: EnemyType; name: string; count: number }[];
+  boss: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// Serialization shapes
+// ---------------------------------------------------------------------------
+
+export interface SpawnEntry {
+  time: number;
+  type: EnemyType;
+  gate: number;
+}
+
+export interface SerializedSim {
+  version: 2;
+  rules: GameRules;
+  rngState: number;
+  time: number;
+  tick: number;
+  credits: number;
+  nextId: number;
+  gridVersion: number;
+  world: SerializedWorld;
+  structures: Structure[];
+  enemies: Enemy[];
+  projectiles: Projectile[];
+  playerAircraft: PlayerAircraft[];
+  focus: FocusOrder | null;
+  status: SimStatus;
+  wave: number;
+  waveActive: boolean;
+  spawnQueue: SpawnEntry[];
+  spawnCursor: number;
+  waveClock: number;
+  waveTotal: number;
+  waveSpawned: number;
+  waveKilled: number;
+  waveLeaked: number;
+  waveStartTime: number;
+  waveStartBaseDamage: number;
+  waveRewardCredits: number;
+  waveCombat: WaveCombatStats;
+  lastWaveCombat: WaveCombatStats;
+  stats: SimStats;
+  waveHistory: WaveRecord[];
+}
+
+export interface SaveGame {
+  version: 2;
+  savedAt: number;
+  rules: GameRules;
+  sim: SerializedSim;
+  camera?: { x: number; y: number; zoom: number };
+}

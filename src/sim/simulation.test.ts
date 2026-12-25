@@ -1,0 +1,1261 @@
+import { describe, expect, it } from 'vitest';
+import { Simulation, FIXED_DT, bossComponentWorldPos } from './simulation';
+import {
+  AUTO_EXPLORE_PER_WAVE,
+  CHUNK_SIZE,
+  CLEARING_RADIUS,
+  DEPLOY_ANCHOR_MAX_X,
+  DEPLOY_ANCHOR_MAX_Y,
+  DEPLOY_ANCHOR_MIN,
+  EXPLORE_STEP,
+  INITIAL_EXPLORE_RADIUS,
+  RESOURCE_INFO,
+  RESOURCE_ORDER,
+  biomeAt,
+  cellKey,
+  localCoord,
+} from './world';
+import {
+  ENEMIES,
+  ENEMY_MOVEMENT,
+  FRAMES,
+  MODIFIERS,
+  WALL_COST,
+  WEAPONS,
+  buildSpawnQueue,
+  computeTurretStats,
+  emptyUpgrades,
+  planWave,
+  terrainMoveCost,
+  terrainSpeedFactor,
+  upgradeDisplayName,
+  waveBonus,
+  waveScaling,
+} from './content';
+import type { GameRules, Obstacle, TurretConfig, TurretStructure } from './types';
+import { findPath, findPathOnGrid } from './pathfinding';
+import { migrateSave } from '../save/db';
+import { PRESETS, buildRules, sanitizeDraft } from './rules';
+
+function makeRules(over: Partial<GameRules> = {}): GameRules {
+  return {
+    presetId: 'test',
+    presetName: 'Test Rules',
+    startingCredits: 100000,
+    baseHealth: 50000,
+    totalWaves: 0,
+    aircraftEnabled: false,
+    enemyScaling: 1,
+    seed: 424242,
+    ...over,
+  };
+}
+
+/** Creates a simulation with the command base already founded at (-2,-2), centred on the origin. */
+function createSim(over: Partial<GameRules> = {}, anchor = { x: -2, y: -2 }): Simulation {
+  const sim = new Simulation(makeRules(over));
+  const res = sim.foundBase(anchor.x, anchor.y);
+  expect(res.ok, res.reason).toBe(true);
+  return sim;
+}
+
+const DEFAULT_TURRET: TurretConfig = { frameId: 'sentry', weaponId: 'autocannon', modifierId: 'none', policy: 'closest' };
+
+function step(sim: Simulation, seconds: number): void {
+  const n = Math.round(seconds / FIXED_DT);
+  for (let i = 0; i < n; i++) {
+    if (sim.status !== 'playing') break;
+    sim.drainEvents();
+    sim.update(FIXED_DT);
+  }
+}
+
+function startEmptyWave(sim: Simulation): void {
+  const res = sim.startWave();
+  expect(res.ok, res.reason).toBe(true);
+  sim.spawnQueue = [];
+  sim.waveTotal = 0;
+  sim.spawnCursor = 0;
+  sim.waveClock = 0;
+}
+
+function mustPlace(sim: Simulation, kind: 'wall' | 'turret' | 'airbase', x: number, y: number, config?: TurretConfig): number {
+  const res = sim.placeStructure(kind, x, y, config);
+  expect(res.ok, `${kind}@${x},${y}: ${res.reason}`).toBe(true);
+  return res.id as number;
+}
+
+function addTestObstacle(sim: Simulation, x: number, y: number, hp: number, destructible = true, armour = 0.2): Obstacle {
+  const chunk = sim.world.chunkAtCell(x, y);
+  const id = `test-obs-${x},${y}`;
+  const obs: Obstacle = {
+    id,
+    kind: 'rock',
+    biome: sim.world.biomeAt(x, y),
+    name: 'Test Formation',
+    cells: [{ x, y }],
+    destructible,
+    hp,
+    maxHp: hp,
+    armour,
+  };
+  sim.world.obstacles.set(id, obs);
+  chunk.obstacleCells.set(localCoord(y) * CHUNK_SIZE + localCoord(x), id);
+  chunk.version++;
+  sim.world.worldVersion++;
+  return obs;
+}
+
+function routeKey(path: { x: number; y: number }[]): string {
+  return path.map((c) => `${c.x},${c.y}`).join('|');
+}
+
+function findTerrainCell(sim: Simulation, biome: number, terrain: number, exploredOnly = true): { x: number; y: number } | null {
+  const world = sim.world;
+  for (let cy = -8; cy <= 8; cy++) {
+    for (let cx = -8; cx <= 8; cx++) {
+      const chunk = world.getChunk(cx, cy);
+      for (let i = 0; i < CHUNK_SIZE * CHUNK_SIZE; i++) {
+        if (chunk.biome[i] !== biome || chunk.terrain[i] !== terrain) continue;
+        if (chunk.obstacleCells.has(i) || chunk.depositCells.has(i)) continue;
+        const x = cx * CHUNK_SIZE + (i % CHUNK_SIZE);
+        const y = cy * CHUNK_SIZE + Math.floor(i / CHUNK_SIZE);
+        if (exploredOnly && !world.isExplored(x, y)) continue;
+        return { x, y };
+      }
+    }
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Deployment & world
+// ---------------------------------------------------------------------------
+
+describe('base deployment and the endless chunked world', () => {
+  it('starts in deployment mode, lets the player pick a base site and validates it', () => {
+    const sim = new Simulation(makeRules());
+    expect(sim.deploying).toBe(true);
+    expect(sim.hasBase()).toBe(false);
+    const tickBefore = sim.tick;
+    sim.update(FIXED_DT);
+    expect(sim.tick).toBe(tickBefore); // simulation waits during deployment
+    expect(sim.startWave().ok).toBe(false);
+
+    expect(sim.canFoundBase(-2, -2).ok).toBe(true);
+    expect(sim.canFoundBase(40, 40).ok).toBe(false); // far outside the starting area
+    expect(sim.canFoundBase(40, 40).reason).toMatch(/deployment zone/i);
+    expect(sim.canFoundBase(DEPLOY_ANCHOR_MAX_X + 1, -2).ok).toBe(false); // one cell past the 2-cell inset
+    expect(sim.canFoundBase(DEPLOY_ANCHOR_MIN - 1, -2).ok).toBe(false);
+    expect(sim.canFoundBase(-2, DEPLOY_ANCHOR_MAX_Y + 1).ok).toBe(false);
+    expect(sim.canFoundBase(-2, DEPLOY_ANCHOR_MIN - 1).ok).toBe(false);
+    // Corners at the inset edge are allowed by the bounds; terrain, deposits or hazards may still block them.
+    expect(sim.canFoundBase(DEPLOY_ANCHOR_MAX_X + 1, DEPLOY_ANCHOR_MAX_Y + 1).reason).toMatch(/deployment zone/i);
+    const corner = sim.canFoundBase(DEPLOY_ANCHOR_MAX_X, DEPLOY_ANCHOR_MIN);
+    if (!corner.ok) expect(corner.reason).not.toMatch(/deployment zone/i);
+
+    // Valid anchors span the full starting bounds inset by 2 cells, not just the old central zone.
+    const anchors: { x: number; y: number }[] = [];
+    for (let ay = DEPLOY_ANCHOR_MIN; ay <= DEPLOY_ANCHOR_MAX_Y; ay++) {
+      for (let ax = DEPLOY_ANCHOR_MIN; ax <= DEPLOY_ANCHOR_MAX_X; ax++) {
+        if (sim.canFoundBase(ax, ay).ok) anchors.push({ x: ax, y: ay });
+      }
+    }
+    expect(anchors.length).toBeGreaterThan(180);
+    expect(anchors.some((a) => a.x <= DEPLOY_ANCHOR_MIN + 2 || a.x >= DEPLOY_ANCHOR_MAX_X - 2)).toBe(true);
+    expect(anchors.some((a) => a.y <= DEPLOY_ANCHOR_MIN + 2 || a.y >= DEPLOY_ANCHOR_MAX_Y - 2)).toBe(true);
+
+    expect(sim.canFoundBase(7, 4).ok).toBe(false); // overlaps a starter resource deposit / rough ground
+    const fallback = sim.findValidBaseAnchor(-2, -2);
+    expect(fallback).not.toBeNull();
+    expect(sim.canFoundBase(fallback!.x, fallback!.y).ok).toBe(true);
+
+    // The base can be founded at an outer valid anchor across the starting area.
+    const outer = anchors.find((a) => a.x >= DEPLOY_ANCHOR_MAX_X - 2 && a.y <= DEPLOY_ANCHOR_MIN + 2) ?? anchors[anchors.length - 1];
+    const farSim = new Simulation(makeRules());
+    const farRes = farSim.foundBase(outer.x, outer.y);
+    expect(farRes.ok, farRes.reason).toBe(true);
+    expect(farSim.getBase().x).toBe(outer.x);
+    expect(farSim.getBase().y).toBe(outer.y);
+    expect(farSim.canPlace('wall', outer.x + 4, outer.y + 1).ok || farSim.canPlace('wall', outer.x + 4, outer.y + 2).ok).toBe(true);
+
+    const res = sim.foundBase(-2, -2);
+    expect(res.ok).toBe(true);
+    expect(sim.deploying).toBe(false);
+    const base = sim.getBase();
+    expect(base.x).toBe(-2);
+    expect(base.y).toBe(-2);
+    expect(base.hp).toBe(sim.rules.baseHealth);
+    expect(sim.world.exploreRadius).toBe(INITIAL_EXPLORE_RADIUS);
+    expect(sim.world.exploreCenterX).toBe(0);
+    expect(sim.world.exploreCenterY).toBe(0);
+    expect(sim.world.isExplored(20, 0)).toBe(true);
+    expect(sim.world.isExplored(21, 0)).toBe(false);
+    expect(sim.foundBase(0, 0).ok).toBe(false);
+  });
+
+  it('generates chunks lazily, deterministically and far beyond any fixed board size', () => {
+    const sim = createSim();
+    const world = sim.world;
+    const far = world.getChunk(120, -80);
+    expect(far.cx).toBe(120);
+    expect(far.cy).toBe(-80);
+    expect(world.getChunk(120, -80)).toBe(far); // cached instance
+    expect(Number.isFinite(world.terrainAt(120 * CHUNK_SIZE + 5, -80 * CHUNK_SIZE + 7))).toBe(true);
+
+    const a = new Simulation(makeRules({ seed: 777 }));
+    const b = new Simulation(makeRules({ seed: 777 }));
+    for (const [cx, cy] of [
+      [2, -1],
+      [-3, 4],
+      [9, 9],
+    ]) {
+      const ca = a.world.getChunk(cx, cy);
+      const cb = b.world.getChunk(cx, cy);
+      expect(Array.from(ca.biome)).toEqual(Array.from(cb.biome));
+      expect(Array.from(ca.terrain)).toEqual(Array.from(cb.terrain));
+      expect(Array.from(ca.obstacleCells.entries())).toEqual(Array.from(cb.obstacleCells.entries()));
+      expect(Array.from(ca.depositCells.entries())).toEqual(Array.from(cb.depositCells.entries()));
+    }
+    const c = new Simulation(makeRules({ seed: 778 }));
+    const ca = a.world.getChunk(4, 3);
+    const cc = c.world.getChunk(4, 3);
+    const differs = ca.biome.some((v, i) => v !== cc.biome[i]) || ca.terrain.some((v, i) => v !== cc.terrain[i]) || Array.from(ca.obstacleCells.keys()).join() !== Array.from(cc.obstacleCells.keys()).join();
+    expect(differs).toBe(true);
+  });
+
+  it('keeps a safe clearing around the origin and generates all seven biomes', () => {
+    const sim = createSim();
+    const world = sim.world;
+    for (let y = -CLEARING_RADIUS; y <= CLEARING_RADIUS; y++) {
+      for (let x = -CLEARING_RADIUS; x <= CLEARING_RADIUS; x++) {
+        expect(world.terrainAt(x, y), `terrain ${x},${y}`).toBe(0);
+        expect(world.obstacleAt(x, y)).toBeNull();
+        expect(world.depositAt(x, y)).toBeNull();
+      }
+    }
+    const seen = new Set<number>();
+    for (let y = -1000; y <= 1000; y += 17) {
+      for (let x = -1000; x <= 1000; x += 17) seen.add(biomeAt(sim.rules.seed, x, y));
+    }
+    expect(Array.from(seen).sort()).toEqual([0, 1, 2, 3, 4, 5, 6]);
+  });
+
+  it('creates irregular multi-cell formations that block construction and release cells when destroyed', () => {
+    const sim = createSim();
+    const world = sim.world;
+    const obstacles: Obstacle[] = [];
+    for (let cy = -4; cy <= 4; cy++) {
+      for (let cx = -4; cx <= 4; cx++) {
+        world.getChunk(cx, cy);
+      }
+    }
+    for (const obs of world.obstacles.values()) obstacles.push(obs);
+    expect(obstacles.length).toBeGreaterThan(5);
+    const large = obstacles.filter((o) => o.cells.length >= 4);
+    expect(large.length).toBeGreaterThan(0);
+    const destructible = obstacles.find((o) => o.destructible);
+    const indestructible = obstacles.find((o) => !o.destructible);
+    expect(destructible).toBeDefined();
+    expect(indestructible).toBeDefined();
+    expect(indestructible!.hp).toBeGreaterThan(0);
+
+    const obs = destructible!;
+    // Multi-cell formation cells are unique and contained within one chunk.
+    const keys = new Set(obs.cells.map((c) => cellKey(c.x, c.y)));
+    expect(keys.size).toBe(obs.cells.length);
+    const first = obs.cells[0];
+    // Explore until the formation is reachable, then confirm it blocks construction.
+    let guard = 0;
+    while (!world.isExplored(first.x, first.y) && guard++ < 200) sim.exploreFurther();
+    const check = sim.canPlace('wall', first.x, first.y);
+    expect(check.ok).toBe(false);
+    expect(check.reason).toMatch(/natural obstacle/i);
+    expect(sim.canFoundBase(first.x - 2, first.y - 2).ok).toBe(false);
+
+    const before = world.damageObstacle(obs.id, 999999, 1);
+    expect(before.destroyed).toBe(true);
+    expect(world.obstacles.has(obs.id)).toBe(false);
+    for (const c of obs.cells) {
+      expect(world.obstacleAt(c.x, c.y)).toBeNull();
+      expect(world.isPassableTerrain(c.x, c.y)).toBe(true);
+      expect(world.terrainAt(c.x, c.y)).toBe(0);
+    }
+    // Persisted modification: a fresh world treats the formation as destroyed.
+    const restored = new Simulation(makeRules({ seed: 424242 }), world.serialize());
+    restored.world.getChunk(Math.floor(first.x / CHUNK_SIZE), Math.floor(first.y / CHUNK_SIZE));
+    expect(restored.world.obstacleAt(first.x, first.y)).toBeNull();
+  });
+
+  it('gives each biome and unit class distinct terrain behaviour, and respects it in A*', () => {
+    expect(terrainMoveCost('tank', 0, 0)).toBe(1);
+    expect(terrainMoveCost('tank', 6, 1)!).toBeGreaterThan(terrainMoveCost('scout', 6, 1)!);
+    expect(terrainMoveCost('scout', 6, 1)!).toBeGreaterThan(terrainMoveCost('swarm', 6, 1)!);
+    expect(terrainMoveCost('tank', 1, 1)!).toBeGreaterThan(terrainMoveCost('scout', 1, 1)!);
+    expect(terrainMoveCost('siege', 2, 1)!).toBeGreaterThan(terrainMoveCost('swarm', 2, 1)!);
+    expect(terrainMoveCost('swarm', 6, 1)!).toBeLessThan(1.15); // hovering swarm ignores most mud penalties
+    for (const type of ['scout', 'swarm', 'tank', 'siege', 'saboteur', 'colossus'] as const) {
+      expect(terrainMoveCost(type, 5, 2)).toBeNull(); // lava is impassable
+      expect(terrainMoveCost(type, 6, 2)).toBeNull(); // deep swamp pools are impassable
+    }
+    expect(terrainSpeedFactor('tank', 6, 1)).toBeLessThan(1);
+    expect(terrainSpeedFactor('swarm', 6, 1)).toBeGreaterThan(0.9);
+    expect(ENEMY_MOVEMENT.scout.congestion).toBeGreaterThan(ENEMY_MOVEMENT.tank.congestion);
+    expect(ENEMY_MOVEMENT.scout.evaluatePeriod).toBeLessThan(ENEMY_MOVEMENT.tank.evaluatePeriod);
+
+    // Unbounded A* prefers cheaper terrain when a longer detour is faster than a costly shortcut.
+    const res = findPath({
+      start: { x: 0, y: 0 },
+      isGoal: (x, y) => x === 4 && y === 0,
+      heuristic: (x, y) => Math.abs(x - 4) + Math.abs(y),
+      cost: (x, y) => (x >= 1 && x <= 3 && y === 0 ? 9 : 1),
+    });
+    expect(res).not.toBeNull();
+    expect(res!.path.some((c) => c.y === 0 && c.x >= 1 && c.x <= 3)).toBe(false);
+    expect(res!.cost).toBeLessThan(9);
+    expect(findPathOnGrid(6, new Set(['2,1', '2,2', '2,3']), { x: 1, y: 2 }, { x: 4, y: 2 })!.length).toBeGreaterThan(4);
+  });
+
+  it('allows construction on rough terrain while still blocking hazards with clear feedback', () => {
+    const sim = createSim();
+    sim.credits = 100000;
+    // Find a rough cell inside the explored area for the base's biome.
+    let roughCell: { x: number; y: number } | null = null;
+    for (let cy = -1; cy <= 1 && !roughCell; cy++) {
+      for (let cx = -1; cx <= 1 && !roughCell; cx++) {
+        const chunk = sim.world.getChunk(cx, cy);
+        for (let i = 0; i < CHUNK_SIZE * CHUNK_SIZE; i++) {
+          if (chunk.terrain[i] !== 1) continue;
+          const x = cx * CHUNK_SIZE + (i % CHUNK_SIZE);
+          const y = cy * CHUNK_SIZE + Math.floor(i / CHUNK_SIZE);
+          if (!chunk.obstacleCells.has(i) && !chunk.depositCells.has(i) && sim.world.isExplored(x, y)) {
+            roughCell = { x, y };
+            break;
+          }
+        }
+      }
+    }
+    expect(roughCell, 'a rough cell should exist in the explored start area').not.toBeNull();
+    const roughCheck = sim.canPlace('wall', roughCell!.x, roughCell!.y);
+    expect(roughCheck.ok, roughCheck.reason).toBe(true);
+    const placed = sim.placeStructure('wall', roughCell!.x, roughCell!.y);
+    expect(placed.ok, placed.reason).toBe(true);
+    expect(sim.structureAtCell(roughCell!.x, roughCell!.y)?.kind).toBe('wall');
+    expect(sim.world.terrainAt(roughCell!.x, roughCell!.y)).toBe(1); // rough ground stays beneath the structure
+    const turretCheck = sim.canPlace('turret', roughCell!.x, roughCell!.y + 1, DEFAULT_TURRET);
+    expect(turretCheck.ok || /occupied|deposit|obstacle|explored/i.test(turretCheck.reason ?? ''), turretCheck.reason).toBe(true);
+
+    // Deployment footprints may also include rough ground; only hazards/deposits/obstacles forbid a site.
+    const deploySim = new Simulation(makeRules());
+    let roughAnchor: { x: number; y: number } | null = null;
+    for (let ay = DEPLOY_ANCHOR_MIN; ay <= DEPLOY_ANCHOR_MAX_Y && !roughAnchor; ay++) {
+      for (let ax = DEPLOY_ANCHOR_MIN; ax <= DEPLOY_ANCHOR_MAX_X && !roughAnchor; ax++) {
+        if (!deploySim.canFoundBase(ax, ay).ok) continue;
+        let hasRough = false;
+        for (let y = ay; y < ay + 4; y++) for (let x = ax; x < ax + 4; x++) if (deploySim.world.terrainAt(x, y) === 1) hasRough = true;
+        if (hasRough) roughAnchor = { x: ax, y: ay };
+      }
+    }
+    expect(roughAnchor, 'a valid base site including rough ground should exist').not.toBeNull();
+    expect(deploySim.canFoundBase(roughAnchor!.x, roughAnchor!.y).ok).toBe(true);
+    expect(deploySim.foundBase(roughAnchor!.x, roughAnchor!.y).ok).toBe(true);
+
+    // Hazard terrain (lava or deep swamp pool) may be farther away; explore for free until one is reachable.
+    let hazard: { x: number; y: number } | null = findTerrainCell(sim, 5, 2, false) ?? findTerrainCell(sim, 6, 2, false);
+    let guard = 0;
+    while (hazard && !sim.world.isExplored(hazard.x, hazard.y) && guard++ < 400) sim.exploreFurther();
+    if (hazard) {
+      const hazardCheck = sim.canPlace('wall', hazard.x, hazard.y);
+      expect(hazardCheck.ok).toBe(false);
+      expect(hazardCheck.reason).toMatch(/hazardous terrain/i);
+      expect(sim.world.isPassableTerrain(hazard.x, hazard.y)).toBe(false);
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Resource deposits
+// ---------------------------------------------------------------------------
+
+describe('resource deposits', () => {
+  it('places colour-coded starter deposits that block construction and can be inspected', () => {
+    const sim = createSim();
+    const world = sim.world;
+    const near = sim.deploymentDeposits();
+    const starter = near.filter((d) => d.deposit.starter);
+    expect(starter.length).toBe(4);
+    expect(new Set(starter.map((d) => d.deposit.resource))).toEqual(new Set(['iron', 'copper', 'energy_crystal', 'tungsten']));
+    for (const { deposit } of starter) {
+      expect(deposit.cells.length).toBeGreaterThanOrEqual(2);
+      expect(deposit.quantity).toBeGreaterThan(0);
+      for (const c of deposit.cells) {
+        expect(world.depositAt(c.x, c.y)?.id).toBe(deposit.id);
+        expect(world.isExplored(c.x, c.y)).toBe(true);
+        expect(world.isPassableTerrain(c.x, c.y)).toBe(false);
+      }
+    }
+    // Every resource type has a unique, consistent colour identity.
+    expect(RESOURCE_ORDER.length).toBe(9);
+    const colors = new Set(RESOURCE_ORDER.map((r) => RESOURCE_INFO[r].color));
+    expect(colors.size).toBe(RESOURCE_ORDER.length);
+    expect(RESOURCE_INFO.energy_crystal.css).toBe('#45e8ff');
+    expect(RESOURCE_INFO.quantum.css).toBe('#ff5ce1');
+
+    const iron = starter.find((d) => d.deposit.resource === 'iron')!.deposit;
+    const c = iron.cells[0];
+    const check = sim.canPlace('wall', c.x, c.y);
+    expect(check.ok).toBe(false);
+    expect(check.reason).toMatch(/deposit/i);
+    expect(world.discoveredDeposit(c.x, c.y)?.id).toBe(iron.id);
+    // An unexplored deposit is not discovered yet.
+    const randomDep = [...world.deposits.values()].find((d) => !d.starter && !world.isExplored(d.cells[0].x, d.cells[0].y));
+    if (randomDep) expect(world.discoveredDeposit(randomDep.cells[0].x, randomDep.cells[0].y)).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Economy
+// ---------------------------------------------------------------------------
+
+describe('wave economy: free waves, no upkeep', () => {
+  it('never charges credits to start or advance a wave and deducts no upkeep', () => {
+    const sim = createSim();
+    mustPlace(sim, 'turret', 2, 0, DEFAULT_TURRET);
+    mustPlace(sim, 'wall', 4, -2);
+    expect(sim.totalUpkeep()).toBe(0);
+
+    const beforeWave1 = sim.credits;
+    const radiusBefore = sim.world.exploreRadius;
+    const res1 = sim.startWave();
+    expect(res1.ok).toBe(true);
+    expect(res1.upkeep).toBe(0);
+    expect(sim.credits).toBe(beforeWave1); // no entry fee, no upkeep
+
+    // Finish the wave immediately and collect the clear bonus.
+    sim.spawnQueue = [];
+    sim.waveTotal = 0;
+    sim.spawnCursor = 0;
+    step(sim, 0.05);
+    expect(sim.waveActive).toBe(false);
+    expect(sim.wave).toBe(2);
+    expect(sim.credits).toBe(beforeWave1 + waveBonus(1));
+    expect(sim.world.exploreRadius).toBe(radiusBefore + AUTO_EXPLORE_PER_WAVE);
+
+    // Advancing to wave 2 is also free — even with zero credits.
+    sim.credits = 0;
+    const res2 = sim.startWave();
+    expect(res2.ok, res2.reason).toBe(true);
+    expect(sim.credits).toBe(0);
+    expect(sim.stats.creditsSpent).toBe(FRAMES.sentry.cost + WEAPONS.autocannon.cost + WALL_COST); // only construction was ever charged
+  });
+
+  it('pays model-specific bounties when enemies are destroyed', () => {
+    const sim = createSim();
+    const credits0 = sim.credits;
+    const scout = sim.spawnEnemyAt('scout', 6, 0);
+    expect(scout).not.toBeNull();
+    sim.applyDamage(scout!, 99999, { armorPen: 1, modifierId: 'none', sourceName: 'Test' });
+    expect(sim.stats.killCredits).toBe(ENEMIES.scout.reward);
+    expect(sim.credits).toBe(credits0 + ENEMIES.scout.reward);
+
+    const tank = sim.spawnEnemyAt('tank', 6, 0);
+    expect(tank).not.toBeNull();
+    const beforeTank = sim.credits;
+    sim.applyDamage(tank!, 99999, { armorPen: 1, modifierId: 'none', sourceName: 'Test' });
+    expect(sim.credits).toBe(beforeTank + ENEMIES.tank.reward);
+    expect(ENEMIES.tank.reward).toBeGreaterThan(ENEMIES.scout.reward * 3);
+    expect(sim.stats.kills).toBe(2);
+  });
+
+  it('clears waves with a bonus, victory on the final wave and terrain expansion', () => {
+    const sim = createSim({ totalWaves: 1 });
+    const before = sim.credits;
+    startEmptyWave(sim);
+    step(sim, 0.05);
+    expect(sim.status).toBe('victory');
+    expect(sim.credits).toBe(before + waveBonus(1));
+    expect(sim.stats.wavesCleared).toBe(1);
+    expect(sim.waveHistory.length).toBe(1);
+    expect(sim.events.some((e) => e.type === 'gameOver' && e.victory)).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Enemy movement intelligence
+// ---------------------------------------------------------------------------
+
+describe('intelligent enemy movement', () => {
+  it('gives individual enemies independent route choices and avoids congested cells when worthwhile', () => {
+    const sim = createSim();
+    const start = { x: 7, y: 4 };
+    const baseRoute = sim.computeEnemyRoute('scout', start, 1, null);
+    expect(baseRoute).not.toBeNull();
+    // Different unit IDs have their own tie-breaking preference.
+    const variants = new Set<string>();
+    for (let id = 1; id <= 8; id++) {
+      const r = sim.computeEnemyRoute('scout', start, id, null);
+      if (r) variants.add(routeKey(r.path));
+    }
+    expect(variants.size).toBeGreaterThan(1);
+
+    // Mark the cells of the first route as heavily congested (3 enemies each).
+    const congestion = new Map<string, number>();
+    for (const c of baseRoute!.path.slice(0, -2)) congestion.set(cellKey(c.x, c.y), 3);
+    const congestedRoute = sim.computeEnemyRoute('scout', start, 1, congestion);
+    expect(congestedRoute).not.toBeNull();
+    const baseSet = new Set(baseRoute!.path.map((c) => cellKey(c.x, c.y)));
+    const overlap = congestedRoute!.path.filter((c) => baseSet.has(cellKey(c.x, c.y)) && congestion.has(cellKey(c.x, c.y))).length;
+    expect(overlap).toBeLessThan(baseRoute!.path.length - 2);
+    expect(congestedRoute!.path.length).toBeGreaterThan(0);
+    expect(sim.isBaseAdjacent(congestedRoute!.path[congestedRoute!.path.length - 1].x, congestedRoute!.path[congestedRoute!.path.length - 1].y)).toBe(true);
+    // Heavy units weight congestion less than light units do.
+    expect(ENEMY_MOVEMENT.tank.congestion).toBeLessThan(ENEMY_MOVEMENT.scout.congestion);
+  });
+
+  it('re-evaluates routes every tick, sees new walls immediately and never gets stuck behind a wall line', () => {
+    const sim = createSim({ baseHealth: 50000 });
+    const e = sim.spawnEnemyAt('scout', 6, 0)!;
+    step(sim, 0.2);
+    const target = e.path!.find((c) => Math.max(Math.abs(c.x - Math.floor(e.x)), Math.abs(c.y - Math.floor(e.y))) >= 2);
+    expect(target).toBeDefined();
+    const placed = sim.placeStructure('wall', target!.x, target!.y);
+    expect(placed.ok, placed.reason).toBe(true);
+    // A single simulation tick is enough for the unit to re-evaluate its route.
+    sim.update(FIXED_DT);
+    expect(e.path!.some((c) => c.x === target!.x && c.y === target!.y)).toBe(false);
+
+    // A wall line with one gap: three units must find the gap and reach the base, never sitting inside a wall.
+    const sim2 = createSim({ baseHealth: 50000 });
+    for (let y = -8; y <= 8; y++) {
+      if (y === -6) continue;
+      mustPlace(sim2, 'wall', 4, y);
+    }
+    const scouts = [
+      sim2.spawnEnemyAt('scout', 7, 0)!,
+      sim2.spawnEnemyAt('scout', 7, 2)!,
+      sim2.spawnEnemyAt('scout', 7, -2)!,
+    ];
+    const starts = scouts.map((s) => ({ x: s.x, y: s.y }));
+    step(sim2, 14);
+    for (let i = 0; i < scouts.length; i++) {
+      const s = scouts[i];
+      if (!s.alive) continue;
+      // Nobody is stuck at their spawn point and no living unit stands inside a wall cell.
+      expect(Math.hypot(s.x - starts[i].x, s.y - starts[i].y)).toBeGreaterThan(3);
+      expect(sim2.structureAtCell(Math.floor(s.x), Math.floor(s.y))?.kind).not.toBe('wall');
+      expect(s.path).not.toBeNull();
+    }
+    expect(sim2.stats.enemiesReachedBase).toBeGreaterThanOrEqual(1);
+  });
+
+  it('blocks structure placement where any enemy exists, including partial body overlap', () => {
+    const sim = createSim({ baseHealth: 50000, aircraftEnabled: true });
+    sim.credits = 100000;
+    const scout = sim.spawnEnemyAt('scout', 5, 2)!;
+    scout.x = 5.72;
+    scout.y = 2.5;
+    // Centre is in (5,2), but the body overlaps (6,2) as well.
+    expect(sim.canPlace('wall', 5, 2).ok).toBe(false);
+    expect(sim.canPlace('wall', 6, 2).reason).toMatch(/enemy/i);
+    expect(sim.canPlace('turret', 5, 2, DEFAULT_TURRET).reason).toMatch(/enemy/i);
+    expect(sim.placeStructure('wall', 5, 2).ok).toBe(false);
+    expect(sim.placeStructure('wall', 6, 2).ok).toBe(false);
+    expect(sim.structures.size).toBe(1);
+    expect(sim.credits).toBe(100000);
+
+    // Air enemies also prevent structures being dropped onto them.
+    const bomber = sim.spawnEnemyAt('bomber', 8, 2)!;
+    bomber.x = 8.5;
+    bomber.y = 2.5;
+    expect(sim.canPlace('wall', 8, 2).ok).toBe(false);
+    expect(sim.canPlace('turret', 8, 2, DEFAULT_TURRET).reason).toMatch(/enemy/i);
+
+    // Once the scouts and bombers have moved on, the same cells can be built on.
+    scout.x = 20.5;
+    scout.y = 20.5;
+    bomber.x = 24.5;
+    bomber.y = 24.5;
+    const placed = sim.placeStructure('wall', 5, 2);
+    expect(placed.ok, placed.reason).toBe(true);
+  });
+
+  it('spawns ground enemies beyond the explored edge with their own valid routes', () => {
+    const sim = createSim();
+    const res = sim.startWave();
+    expect(res.ok).toBe(true);
+    step(sim, 0.78);
+    expect(sim.enemies.size).toBeGreaterThan(0);
+    for (const e of sim.enemies.values()) {
+      expect(e.path).not.toBeNull();
+      expect(e.path!.length).toBeGreaterThan(5);
+      expect(e.pathVersion).toBe(sim.gridVersion);
+      // Spawn point lies just outside the explored region.
+      expect(sim.world.isExplored(Math.floor(e.x), Math.floor(e.y))).toBe(false);
+    }
+    const positions = new Map<number, { x: number; y: number }>();
+    for (const e of sim.enemies.values()) positions.set(e.id, { x: e.x, y: e.y });
+    step(sim, 2);
+    let moved = 0;
+    for (const e of sim.enemies.values()) {
+      const prev = positions.get(e.id);
+      if (prev && Math.hypot(e.x - prev.x, e.y - prev.y) > 0.2) moved++;
+    }
+    expect(moved).toBeGreaterThan(0);
+  });
+
+  it('lets Null Saboteurs breach walls while other ground enemies must route around them', () => {
+    const sim = createSim({ baseHealth: 50000 });
+    mustPlace(sim, 'wall', 3, -1);
+    mustPlace(sim, 'wall', 3, 0);
+    mustPlace(sim, 'wall', 3, 1);
+    const wallsBefore = Array.from(sim.structures.values()).filter((s) => s.kind === 'wall').map((s) => s.id);
+
+    const sab = sim.spawnEnemyAt('saboteur', 6, 0);
+    expect(sab).not.toBeNull();
+    expect(sab!.path!.some((c) => c.x === 3 && (c.y === -1 || c.y === 0 || c.y === 1))).toBe(true);
+    step(sim, 10);
+    expect(sim.stats.wallsLostToSaboteur).toBeGreaterThanOrEqual(1);
+    expect(sim.stats.wallsLost).toBeGreaterThanOrEqual(1);
+    const remaining = Array.from(sim.structures.values()).filter((s) => s.kind === 'wall');
+    expect(remaining.length).toBeLessThan(wallsBefore.length);
+
+    // A scout cannot damage walls and must path around the intact ones.
+    const sim2 = createSim({ baseHealth: 50000 });
+    const wallId = mustPlace(sim2, 'wall', 3, 0);
+    const wall = sim2.structures.get(wallId)!;
+    const scout = sim2.spawnEnemyAt('scout', 6, 0);
+    expect(scout).not.toBeNull();
+    expect(scout!.path!.some((c) => c.x === 3 && c.y === 0)).toBe(false);
+    step(sim2, 14);
+    expect(sim2.structures.get(wallId)).toBeDefined();
+    expect(wall.hp).toBe(wall.maxHp);
+    expect(sim2.stats.wallsLost).toBe(0);
+    expect(sim2.stats.baseDamageTaken).toBeGreaterThan(0);
+  });
+
+  it('lets siege vehicles smash destructible obstacles blocking their corridor, releasing the cells', () => {
+    const sim = createSim({ baseHealth: 50000 });
+    // Build a one-cell-high walled lane along y=0 from x=6 to the base ring.
+    for (let x = 3; x <= 6; x++) {
+      mustPlace(sim, 'wall', x, -1);
+      mustPlace(sim, 'wall', x, 1);
+    }
+    const rock = addTestObstacle(sim, 4, 0, 40, true, 0.2);
+    const siege = sim.spawnEnemyAt('siege', 6, 0);
+    expect(siege).not.toBeNull();
+    expect(siege!.path).not.toBeNull();
+    expect(siege!.path!.some((c) => c.x === 4 && c.y === 0)).toBe(true);
+
+    step(sim, 8);
+    expect(sim.world.obstacles.has(rock.id)).toBe(false);
+    expect(sim.stats.obstaclesDestroyed).toBe(1);
+    expect(sim.world.isPassableTerrain(4, 0)).toBe(true);
+    expect(sim.world.terrainAt(4, 0)).toBe(0);
+  });
+
+  it('reroutes dynamically when a new wall closes the chosen path', () => {
+    const sim = createSim({ baseHealth: 50000 });
+    const enemy = sim.spawnEnemyAt('tank', 6, 0);
+    expect(enemy).not.toBeNull();
+    const firstPath = routeKey(enemy!.path!);
+    // Block a cell a little way ahead of the tank (outside the enemy's clearance).
+    const ahead = enemy!.path!.find((c) => Math.max(Math.abs(c.x + 0.5 - enemy!.x), Math.abs(c.y + 0.5 - enemy!.y)) >= 1.6);
+    expect(ahead).toBeDefined();
+    const placed = sim.placeStructure('wall', ahead!.x, ahead!.y);
+    expect(placed.ok, placed.reason).toBe(true);
+    step(sim, 2.5);
+    expect(enemy!.alive).toBe(true);
+    const secondPath = routeKey(enemy!.path!);
+    expect(secondPath).not.toBe(firstPath);
+    expect(enemy!.path!.some((c) => c.x === ahead!.x && c.y === ahead!.y)).toBe(false);
+    // Still progressing toward the base.
+    expect(sim.distanceToBase(enemy!.x, enemy!.y)).toBeLessThan(8);
+  });
+
+  it('supports enemy aircraft that fly straight to the base and are gated by the opt-in rule', () => {
+    const simOff = createSim();
+    expect(simOff.canPlace('airbase', 5, 0).ok).toBe(false);
+    expect(simOff.canPlace('airbase', 5, 0).reason).toMatch(/disabled/i);
+
+    const sim = createSim({ aircraftEnabled: true, baseHealth: 50000 });
+    const check = sim.canPlace('airbase', 5, 0);
+    expect(check.ok, check.reason).toBe(true);
+    expect(check.footprint).toEqual({ x: 3, y: -1, w: 4, h: 3 });
+    const id = mustPlace(sim, 'airbase', 5, 0);
+    expect(sim.structures.get(id)!.w).toBe(4);
+    expect(sim.structures.get(id)!.h).toBe(3);
+    expect(sim.placeStructure('airbase', -5, -1).ok).toBe(false);
+    expect(sim.buildAircraft().ok).toBe(true);
+    expect(sim.buildAircraft().ok).toBe(true);
+    expect(sim.buildAircraft().ok).toBe(true);
+    expect(sim.buildAircraft().ok).toBe(false);
+    expect(sim.aircraftCount()).toBe(3);
+
+    const simAir = createSim({ aircraftEnabled: true, baseHealth: 50000 });
+    const bomber = simAir.spawnEnemyAt('bomber', 8, 0);
+    expect(bomber).not.toBeNull();
+    expect(bomber!.air).toBe(true);
+    expect(bomber!.path).toBeNull();
+    step(simAir, 6);
+    expect(simAir.stats.baseDamageTaken).toBeGreaterThan(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Targeting, bosses, telemetry and warnings
+// ---------------------------------------------------------------------------
+
+describe('focus targeting, bosses and combat feedback', () => {
+  it('applies global Focus Target to compatible turrets and reports eligibility for each', () => {
+    const sim = createSim({ aircraftEnabled: true });
+    const autocannonId = mustPlace(sim, 'turret', 2, 0, DEFAULT_TURRET);
+    const railId = mustPlace(sim, 'turret', 0, 2, { frameId: 'sentry', weaponId: 'railcannon', modifierId: 'none', policy: 'closest' });
+    startEmptyWave(sim);
+    const bomber = sim.spawnEnemyAt('bomber', 6, 0);
+    expect(bomber).not.toBeNull();
+    expect(sim.setFocus(bomber!.id, 'priority')).toBe(true);
+
+    for (let i = 0; i < 60 * 10 && bomber!.alive; i++) {
+      sim.update(FIXED_DT);
+      if (bomber!.hp < bomber!.maxHp) break;
+    }
+    expect(bomber!.alive).toBe(true);
+    expect(bomber!.hp).toBeLessThan(bomber!.maxHp);
+    const auto = sim.structures.get(autocannonId) as TurretStructure;
+    const rail = sim.structures.get(railId) as TurretStructure;
+    expect(auto.targetId).toBe(bomber!.id);
+    expect(auto.shotsFired).toBeGreaterThan(0);
+    expect(rail.shotsFired).toBe(0); // ground-only rail cannon cannot engage aircraft
+    expect(rail.targetId).toBeNull();
+
+    const report = sim.focusReport(bomber!.id, null);
+    expect(report.total).toBe(2);
+    expect(report.incompatible).toBe(1);
+    expect(report.engaging + report.preparing).toBe(1);
+
+    // Target lifecycle: destroying the focus target clears the global order.
+    sim.applyDamage(bomber!, 99999, { armorPen: 1, modifierId: 'none', sourceName: 'Test' });
+    expect(sim.focus).toBeNull();
+  });
+
+  it('holds exclusive focus fire for an out-of-range target and resumes when released', () => {
+    const sim = createSim();
+    const turretId = mustPlace(sim, 'turret', 2, 0, DEFAULT_TURRET);
+    const turret = sim.structures.get(turretId) as TurretStructure;
+    startEmptyWave(sim);
+    const far = sim.spawnEnemyAt('colossus', -7, 6);
+    const near = sim.spawnEnemyAt('scout', 4, 0);
+    expect(far).not.toBeNull();
+    expect(near).not.toBeNull();
+    expect(sim.setFocus(far!.id, 'exclusive')).toBe(true);
+    step(sim, 2);
+    expect(turret.shotsFired).toBe(0);
+    expect(turret.targetId).toBeNull();
+    expect(sim.turretStatus(turret).code).toBe('waiting');
+    expect(sim.focusReport(far!.id, null).outOfRange).toBe(1);
+
+    sim.clearFocus();
+    step(sim, 2.5);
+    expect(turret.shotsFired).toBeGreaterThan(0);
+    expect(near!.hp).toBeLessThan(near!.maxHp);
+  });
+
+  it('destroys boss components individually and applies their effects', () => {
+    const sim = createSim();
+    const boss = sim.spawnEnemyAt('colossus', 6, 0);
+    expect(boss).not.toBeNull();
+    expect(boss!.boss!.shieldActive).toBe(true);
+    const comps = boss!.boss!.components;
+    expect(comps.length).toBe(4);
+    const shield = comps.find((c) => c.id === 'shield')!;
+    sim.applyDamage(boss!, shield.hp, { armorPen: 1, modifierId: 'none', sourceName: 'Test', componentId: 'shield' });
+    expect(shield.destroyed).toBe(true);
+    expect(boss!.boss!.shieldActive).toBe(false);
+    expect(boss!.hp).toBe(boss!.maxHp);
+    const engine = comps.find((c) => c.id === 'engine')!;
+    sim.applyDamage(boss!, engine.hp, { armorPen: 1, modifierId: 'none', sourceName: 'Test', componentId: 'engine' });
+    expect(engine.destroyed).toBe(true);
+    expect(boss!.speed).toBeCloseTo(boss!.baseSpeed * 0.5, 5);
+    const cannon = comps.find((c) => c.id === 'cannon')!;
+    const dmgBefore = boss!.baseDamage;
+    sim.applyDamage(boss!, cannon.hp, { armorPen: 1, modifierId: 'none', sourceName: 'Test', componentId: 'cannon' });
+    expect(cannon.destroyed).toBe(true);
+    expect(boss!.baseDamage).toBeCloseTo(dmgBefore * 0.5, 5);
+    const core = comps.find((c) => c.id === 'core')!;
+    const hpBefore = boss!.hp;
+    sim.applyDamage(boss!, core.hp, { armorPen: 1, modifierId: 'none', sourceName: 'Test', componentId: 'core' });
+    expect(core.destroyed).toBe(true);
+    expect(boss!.hp).toBeCloseTo(hpBefore - boss!.maxHp * 0.25, 3);
+    expect(sim.stats.componentKills).toBe(4);
+    expect(sim.setFocus(boss!.id, 'exclusive', 'core')).toBe(true);
+    expect(sim.focus!.componentId).toBeNull(); // destroyed component falls back to the hull
+    sim.clearFocus();
+    sim.applyDamage(boss!, 999999, { armorPen: 1, modifierId: 'none', sourceName: 'Test' });
+    expect(sim.stats.killsByType.colossus).toBe(1);
+    expect(sim.stats.killCredits).toBeGreaterThanOrEqual(ENEMIES.colossus.reward);
+
+    // Component world positions follow the boss heading.
+    const probe = sim.spawnEnemyAt('colossus', 4, 4)!;
+    probe.x = 20;
+    probe.y = 20;
+    probe.angle = 0;
+    expect(bossComponentWorldPos(probe, 'engine')!.x).toBeCloseTo(20 - 0.58, 5);
+    probe.angle = Math.PI / 2;
+    const rotated = bossComponentWorldPos(probe, 'engine')!;
+    expect(rotated.x).toBeCloseTo(20 - 0.52, 5);
+    expect(rotated.y).toBeCloseTo(20 - 0.58, 5);
+  });
+
+  it('tracks per-tower wave damage, kills and accuracy, and emits live damage events', () => {
+    const sim = createSim();
+    const turretId = mustPlace(sim, 'turret', 2, 0, { ...DEFAULT_TURRET, weaponId: 'pulse_laser' });
+    const turret = sim.structures.get(turretId) as TurretStructure;
+    startEmptyWave(sim);
+    const scout = sim.spawnEnemyAt('scout', 5, 0);
+    expect(scout).not.toBeNull();
+    step(sim, 2.5);
+    expect(turret.shotsFired).toBeGreaterThan(0);
+    expect(turret.shotsHit).toBeGreaterThan(0);
+    expect(turret.shotsHit).toBeLessThanOrEqual(turret.shotsFired);
+    expect(turret.kills).toBe(1);
+    expect(turret.waveDamage).toBeGreaterThan(0);
+    expect(turret.lastWaveDamage).toBe(turret.waveDamage);
+    expect(turret.damageDealt).toBeGreaterThan(0);
+    expect(sim.focus).toBeNull();
+    expect(sim.lastWaveCombat.kills).toBe(1);
+    expect(sim.lastWaveCombat.damage).toBeGreaterThan(0);
+    expect(sim.lastWaveCombat.bySource['Pulse Laser']).toBeGreaterThan(0);
+    expect(sim.lastWaveCombat.byEnemyType.scout).toBeGreaterThan(0);
+    // Short successful engagements must not produce a warning.
+    expect(sim.getTurretWarning(turret)).toBeNull();
+    expect(sim.wave).toBe(2);
+  });
+
+  it('emits damage events for damage numbers and never flags an idle tower', () => {
+    const sim = createSim();
+    const turretId = mustPlace(sim, 'turret', 2, 0, DEFAULT_TURRET);
+    const turret = sim.structures.get(turretId) as TurretStructure;
+    sim.drainEvents();
+    expect(sim.getTurretWarning(turret)).toBeNull();
+    startEmptyWave(sim);
+    const scout = sim.spawnEnemyAt('scout', 4, 0)!;
+    let sawDamage = false;
+    for (let i = 0; i < 90; i++) {
+      sim.update(FIXED_DT);
+      for (const ev of sim.drainEvents()) {
+        if (ev.type === 'damage' && ev.sourceId === turretId && ev.amount > 0) sawDamage = true;
+      }
+      if (!scout.alive) break;
+    }
+    expect(sawDamage).toBe(true);
+  });
+
+  it('flags a turret struggling against armour and clears the warning when upgraded', () => {
+    const sim = createSim({ baseHealth: 50000 });
+    const turretId = mustPlace(sim, 'turret', 2, 0, DEFAULT_TURRET);
+    const turret = sim.structures.get(turretId) as TurretStructure;
+    startEmptyWave(sim);
+    const siege = sim.spawnEnemyAt('siege', 6, 0);
+    expect(siege).not.toBeNull();
+    step(sim, 5);
+    expect(turret.metrics.eligibleTime).toBeGreaterThanOrEqual(3.5);
+    expect(turret.metrics.hits).toBeGreaterThanOrEqual(4);
+    const warning = sim.getTurretWarning(turret);
+    expect(warning).not.toBeNull();
+    expect(warning!.code).toBe('armour');
+    expect(warning!.title).toMatch(/underperforming/i);
+    expect(warning!.detail).toMatch(/armour/i);
+    expect(warning!.suggestion).toMatch(/penetration|armour/i);
+
+    const up = sim.upgradeTurret(turretId, 'damage');
+    expect(up.ok).toBe(true);
+    expect(sim.getTurretWarning(turret)).toBeNull();
+  });
+
+  it('flags line-of-sight problems when walls box a turret in', () => {
+    const sim = createSim({ baseHealth: 50000 });
+    const turretId = mustPlace(sim, 'turret', 5, 0, { ...DEFAULT_TURRET, weaponId: 'pulse_laser' });
+    const turret = sim.structures.get(turretId) as TurretStructure;
+    for (let y = -1; y <= 1; y++) {
+      for (let x = 4; x <= 6; x++) {
+        if (x === 5 && y === 0) continue;
+        mustPlace(sim, 'wall', x, y);
+      }
+    }
+    startEmptyWave(sim);
+    const tank = sim.spawnEnemyAt('tank', 8, 0);
+    expect(tank).not.toBeNull();
+    step(sim, 4.5);
+    expect(turret.shotsFired).toBe(0);
+    expect(turret.metrics.blockedTime).toBeGreaterThanOrEqual(3.5);
+    const warning = sim.getTurretWarning(turret);
+    expect(warning).not.toBeNull();
+    expect(warning!.code).toBe('blocked');
+    expect(warning!.suggestion).toMatch(/firing lane|reposition/i);
+  });
+
+  it('flags incompatible weapons when only aircraft pass through their range', () => {
+    const sim = createSim({ aircraftEnabled: true, baseHealth: 50000 });
+    const railId = mustPlace(sim, 'turret', 2, 0, { frameId: 'sentry', weaponId: 'railcannon', modifierId: 'none', policy: 'closest' });
+    const rail = sim.structures.get(railId) as TurretStructure;
+    startEmptyWave(sim);
+    const bomber = sim.spawnEnemyAt('bomber', 6, 0);
+    expect(bomber).not.toBeNull();
+    step(sim, 7);
+    expect(rail.shotsFired).toBe(0);
+    expect(rail.metrics.incompatibleTime).toBeGreaterThanOrEqual(3.5);
+    const warning = sim.getTurretWarning(rail);
+    expect(warning).not.toBeNull();
+    expect(warning!.code).toBe('incompatible');
+    expect(warning!.detail).toMatch(/cannot be engaged/i);
+    expect(warning!.suggestion).toMatch(/Autocannon|Pulse Laser|anti-air/i);
+    expect(warning!.critical).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Expanded arsenal: new tower families and sabotage targets
+// ---------------------------------------------------------------------------
+
+describe('expanded arsenal: flamethrower, ice, laser, saw, tesla, rocket, ray gun and tornado towers', () => {
+  it('flamethrower washes clusters in burning fuel', () => {
+    const sim = createSim({ baseHealth: 50000 });
+    const id = mustPlace(sim, 'turret', 2, 0, { frameId: 'sentry', weaponId: 'flamethrower', modifierId: 'none', policy: 'closest' });
+    startEmptyWave(sim);
+    const a = sim.spawnEnemyAt('scout', 4, 0)!;
+    const b = sim.spawnEnemyAt('scout', 4, 1)!;
+    step(sim, 0.3);
+    expect((sim.structures.get(id) as TurretStructure).shotsFired).toBeGreaterThan(0);
+    expect(sim.stats.damageBySource['Flamethrower'] ?? 0).toBeGreaterThan(0);
+    expect(a.hp).toBeLessThan(a.maxHp);
+    expect(b.hp).toBeLessThan(b.maxHp);
+    expect([a, b].some((e) => e.alive && e.burnUntil > sim.time && e.burnDps > 0)).toBe(true);
+    expect(WEAPONS.flamethrower.innateModifier).toBe('incendiary');
+  });
+
+  it('ice tower chills targets and can hit aircraft', () => {
+    const sim = createSim({ baseHealth: 50000, aircraftEnabled: true });
+    const id = mustPlace(sim, 'turret', 2, 0, { frameId: 'sentry', weaponId: 'cryo_emitter', modifierId: 'none', policy: 'closest' });
+    startEmptyWave(sim);
+    const bomber = sim.spawnEnemyAt('bomber', 5, 0)!;
+    step(sim, 1.2);
+    expect((sim.structures.get(id) as TurretStructure).shotsFired).toBeGreaterThan(0);
+    expect(bomber.hp).toBeLessThan(bomber.maxHp);
+    expect(sim.time).toBeLessThan(bomber.slowUntil);
+    expect(bomber.slowFactor).toBeLessThanOrEqual(MODIFIERS.cryo.slowFactor + 1e-9);
+    expect(WEAPONS.cryo_emitter.innateModifier).toBe('cryo');
+  });
+
+  it('saw blade launcher slices every enemy in its lane and gains diamond-tipped blades', () => {
+    const sim = createSim({ baseHealth: 50000 });
+    mustPlace(sim, 'turret', 2, 2, { frameId: 'sentry', weaponId: 'saw_blades', modifierId: 'none', policy: 'closest' });
+    startEmptyWave(sim);
+    const scouts = [sim.spawnEnemyAt('scout', 4, 2)!, sim.spawnEnemyAt('scout', 5, 2)!, sim.spawnEnemyAt('scout', 6, 2)!];
+    step(sim, 0.8);
+    expect(sim.stats.damageBySource['Saw Blade Launcher'] ?? 0).toBeGreaterThan(0);
+    expect(scouts.filter((e) => !e.alive || e.hp < e.maxHp).length).toBeGreaterThanOrEqual(2);
+
+    const cfg = { frameId: 'sentry' as const, weaponId: 'saw_blades' as const, modifierId: 'none' as const, policy: 'closest' as const };
+    const baseStats = computeTurretStats(cfg, emptyUpgrades());
+    const maxed = computeTurretStats(cfg, { damage: 3, rate: 0, range: 0 });
+    expect(maxed.damage).toBeGreaterThan(baseStats.damage * 1.5);
+    expect(maxed.armorPen).toBeCloseTo(baseStats.armorPen + 0.3, 5);
+    expect(upgradeDisplayName('saw_blades', 'damage', 0)).toBe('Damage · Serrated Teeth');
+    expect(upgradeDisplayName('saw_blades', 'damage', 1)).toBe('Hardened Blades');
+    expect(upgradeDisplayName('saw_blades', 'damage', 2)).toBe('Diamond-Tipped Blades');
+  });
+
+  it('tesla coil chains lightning across clustered enemies', () => {
+    const sim = createSim({ baseHealth: 50000 });
+    mustPlace(sim, 'turret', 2, 0, { frameId: 'sentry', weaponId: 'tesla_coil', modifierId: 'none', policy: 'closest' });
+    startEmptyWave(sim);
+    const targets = [sim.spawnEnemyAt('scout', 4, 0)!, sim.spawnEnemyAt('scout', 4, 1)!, sim.spawnEnemyAt('scout', 5, 1)!];
+    step(sim, 0.6);
+    expect(sim.stats.damageBySource['Tesla Coil'] ?? 0).toBeGreaterThan(0);
+    expect(targets.filter((e) => !e.alive || e.hp < e.maxHp).length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('rocket battery lobs homing splash rockets over walls, and the ray gun pierces lanes', () => {
+    const rocketSim = createSim({ baseHealth: 50000 });
+    mustPlace(rocketSim, 'turret', 2, 0, { frameId: 'sentry', weaponId: 'rocket_battery', modifierId: 'none', policy: 'closest' });
+    startEmptyWave(rocketSim);
+    const ra = rocketSim.spawnEnemyAt('scout', 5, 0)!;
+    const rb = rocketSim.spawnEnemyAt('scout', 5, 1)!;
+    step(rocketSim, 1.3);
+    expect(rocketSim.stats.damageBySource['Rocket Battery'] ?? 0).toBeGreaterThan(0);
+    expect(ra.hp).toBeLessThan(ra.maxHp);
+    expect(rb.hp).toBeLessThan(rb.maxHp);
+    expect(WEAPONS.rocket_battery.requiresLos).toBe(false);
+
+    const raySim = createSim({ baseHealth: 50000 });
+    mustPlace(raySim, 'turret', 2, 0, { frameId: 'sentry', weaponId: 'ray_gun', modifierId: 'none', policy: 'closest' });
+    startEmptyWave(raySim);
+    const rays = [raySim.spawnEnemyAt('scout', 4, 0)!, raySim.spawnEnemyAt('scout', 5, 0)!, raySim.spawnEnemyAt('scout', 6, 0)!];
+    step(raySim, 0.5);
+    expect(raySim.stats.damageBySource['Ray Gun'] ?? 0).toBeGreaterThan(0);
+    expect(rays.filter((e) => !e.alive || e.hp < e.maxHp).length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('tornado tower picks up ground vehicles and carries them back away from the base; bosses resist', () => {
+    const sim = createSim({ baseHealth: 50000 });
+    const tId = mustPlace(sim, 'turret', 2, 0, { frameId: 'sentry', weaponId: 'tornado_tower', modifierId: 'none', policy: 'closest' });
+    startEmptyWave(sim);
+    const scout = sim.spawnEnemyAt('scout', 4, 0)!;
+    const before = sim.distanceToBase(scout.x, scout.y);
+    for (let i = 0; i < 120 && (sim.structures.get(tId) as TurretStructure).shotsFired === 0; i++) sim.update(FIXED_DT);
+    expect((sim.structures.get(tId) as TurretStructure).shotsFired).toBeGreaterThan(0);
+    expect(scout.alive).toBe(true);
+    expect(sim.distanceToBase(scout.x, scout.y)).toBeGreaterThan(before + 0.8);
+    expect(scout.x).toBeGreaterThan(5.5);
+    expect(sim.stats.damageBySource['Tornado Tower'] ?? 0).toBeGreaterThan(0);
+
+    // The Colossus is too heavy to lift: it can be damaged but never pushed back.
+    const bossSim = createSim({ baseHealth: 50000 });
+    mustPlace(bossSim, 'turret', 2, 0, { frameId: 'sentry', weaponId: 'tornado_tower', modifierId: 'none', policy: 'closest' });
+    startEmptyWave(bossSim);
+    const boss = bossSim.spawnEnemyAt('colossus', 4, 0)!;
+    const beforeBoss = bossSim.distanceToBase(boss.x, boss.y);
+    let maxBossDist = beforeBoss;
+    for (let i = 0; i < 150; i++) {
+      bossSim.update(FIXED_DT);
+      maxBossDist = Math.max(maxBossDist, bossSim.distanceToBase(boss.x, boss.y));
+    }
+    expect(bossSim.stats.damageBySource['Tornado Tower'] ?? 0).toBeGreaterThan(0);
+    expect(maxBossDist).toBeLessThan(beforeBoss + 0.25);
+  });
+
+  it('marks only dedicated anti-air weapons as hidden when aircraft are disabled', () => {
+    expect(WEAPONS.autocannon.airSpecialist).toBeFalsy(); // core tower stays available
+    expect(WEAPONS.flamethrower.airSpecialist).toBeFalsy();
+    expect(WEAPONS.ray_gun.airSpecialist).toBeFalsy();
+    expect(WEAPONS.pulse_laser.airSpecialist).toBe(true);
+    expect(WEAPONS.cryo_emitter.airSpecialist).toBe(true);
+    expect(WEAPONS.tesla_coil.airSpecialist).toBe(true);
+  });
+});
+
+describe('saboteur targets and boss/economy rebalance', () => {
+  it('lets Null Saboteurs wreck long-range emplacements like Rocket Batteries', () => {
+    const sim = createSim({ baseHealth: 50000 });
+    sim.credits = 100000;
+    const rocketId = mustPlace(sim, 'turret', 4, 0, { frameId: 'sentry', weaponId: 'rocket_battery', modifierId: 'none', policy: 'closest' });
+    const rocket = sim.structures.get(rocketId)!;
+    expect(sim.isSabotageTarget(rocket)).toBe(true);
+    expect(sim.isSabotageTarget(sim.getBase())).toBe(false);
+
+    const other = createSim({ baseHealth: 50000 });
+    other.credits = 100000;
+    const plainId = mustPlace(other, 'turret', -5, 3, DEFAULT_TURRET);
+    expect(other.isSabotageTarget(other.structures.get(plainId)!)).toBe(false);
+    const railId = mustPlace(other, 'turret', 4, 3, { frameId: 'sentry', weaponId: 'railcannon', modifierId: 'none', policy: 'closest' });
+    expect(other.isSabotageTarget(other.structures.get(railId)!)).toBe(true);
+
+    const sab = sim.spawnEnemyAt('saboteur', 6, 0)!;
+    expect(sab).not.toBeNull();
+    // The saboteur routes through the Rocket Battery position instead of merely walking around it.
+    expect(sab.path!.some((c) => c.x === 4 && c.y === 0)).toBe(true);
+    sim.drainEvents();
+    step(sim, 9);
+    expect(sim.structures.has(rocketId)).toBe(false);
+    const events = sim.drainEvents();
+    expect(events.some((e) => e.type === 'structureDestroyed' && e.name === 'Rocket Battery' && e.kind === 'turret')).toBe(true);
+  });
+
+  it('keeps bosses every fifth wave but with a reduced escort, gentler scaling and toned-down Colossus stats', () => {
+    const rules = makeRules({ enemyScaling: 1 });
+    for (let w = 1; w <= 15; w++) expect(planWave(w, rules).boss).toBe(w % 5 === 0);
+    const bossWave = planWave(5, rules);
+    const nextWave = planWave(6, rules);
+    const escorts = (p: ReturnType<typeof planWave>) => p.entries.filter((e) => e.type !== 'colossus').reduce((n, e) => n + e.count, 0);
+    expect(bossWave.entries.find((e) => e.type === 'colossus')?.count).toBe(1);
+    expect(escorts(bossWave)).toBeLessThan(escorts(nextWave));
+    const queue = buildSpawnQueue(5, rules);
+    const bossTime = queue.find((e) => e.type === 'colossus')!.time;
+    const lastEscort = Math.max(...queue.filter((e) => e.type !== 'colossus').map((e) => e.time));
+    expect(bossTime - lastEscort).toBeGreaterThanOrEqual(3.9);
+
+    const s5 = waveScaling(5, rules);
+    const s15 = waveScaling(15, rules);
+    expect(s5.bossHp).toBeLessThan(s5.hp);
+    expect(s15.hp).toBeCloseTo(2.4, 5);
+    expect(s15.bossHp).toBeCloseTo(2.05, 5);
+    expect(s15.damage).toBeCloseTo(1.63, 5);
+    expect(s15.reward).toBeGreaterThan(1.6);
+    expect(ENEMIES.colossus.hp).toBe(1900);
+    expect(ENEMIES.colossus.armor).toBeLessThanOrEqual(0.25);
+    expect(ENEMIES.colossus.baseDamage).toBeLessThanOrEqual(50);
+    expect(ENEMIES.colossus.boss!.components.reduce((n, c) => n + c.hp, 0)).toBeLessThan(1300);
+  });
+
+  it('spawns wave-5 bosses with boss-only scaling and 25% shield mitigation', () => {
+    const sim = createSim({ baseHealth: 50000 });
+    sim.wave = 5;
+    const boss = sim.spawnEnemyAt('colossus', 6, 0)!;
+    const s5 = waveScaling(5, sim.rules);
+    expect(boss.maxHp).toBe(Math.round(ENEMIES.colossus.hp * s5.bossHp));
+    expect(boss.maxHp).toBeLessThan(ENEMIES.colossus.hp * s5.hp);
+    const before = boss.hp;
+    sim.applyDamage(boss, 100, { armorPen: 0, modifierId: 'none', sourceName: 'Test' });
+    expect(before - boss.hp).toBeCloseTo(100 * 0.75 * (1 - ENEMIES.colossus.armor), 4);
+  });
+
+  it('offers cheaper walls, larger wave bonuses and stronger starting credits', () => {
+    expect(WALL_COST).toBeLessThanOrEqual(30);
+    expect(waveBonus(1)).toBeGreaterThan(80);
+    expect(waveBonus(5)).toBeGreaterThan(150);
+    const commander = PRESETS.find((p) => p.id === 'commander')!;
+    expect(commander.draft.startingCredits).toBeGreaterThanOrEqual(900);
+    expect(commander.draft.baseHealth).toBeGreaterThanOrEqual(2200);
+    expect(PRESETS.find((p) => p.id === 'recruit')!.draft.startingCredits).toBeGreaterThanOrEqual(1100);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Exploration & persistence
+// ---------------------------------------------------------------------------
+
+describe('exploration, modular towers, rules and persistence', () => {
+  it('explores freely, without cost or limits, in every direction', () => {
+    const sim = createSim();
+    const creditsBefore = sim.credits;
+    const startRadius = sim.world.exploreRadius;
+    for (let i = 0; i < 24; i++) {
+      const res = sim.exploreFurther();
+      expect(res.ok).toBe(true);
+      expect(res.cost).toBe(0);
+    }
+    expect(sim.credits).toBe(creditsBefore);
+    expect(sim.world.exploreRadius).toBe(startRadius + 24 * EXPLORE_STEP);
+    expect(sim.world.exploreTier).toBe(24);
+    expect(sim.world.isExplored(150, 0)).toBe(true);
+    expect(sim.world.isExplored(-150, 0)).toBe(true);
+    expect(sim.world.isExplored(0, 150)).toBe(true);
+    expect(sim.world.isExplored(0, -150)).toBe(true);
+    expect(sim.world.isExplored(165, 0)).toBe(false); // 24 steps reveal a 165-cell radius, nothing further
+    // Still unlimited: no cap.
+    expect(sim.exploreFurther().ok).toBe(true);
+  });
+
+  it('combines frame, weapon and payload stats, upgrades and sell refunds', () => {
+    const base = computeTurretStats(DEFAULT_TURRET, emptyUpgrades());
+    expect(base.damage).toBeCloseTo(WEAPONS.autocannon.damage, 5);
+    expect(base.canHitAir).toBe(true);
+    const bastion = computeTurretStats({ ...DEFAULT_TURRET, frameId: 'bastion' }, emptyUpgrades());
+    expect(bastion.damage).toBeCloseTo(base.damage * 1.2, 5);
+    expect(bastion.turnRate).toBeLessThan(base.turnRate);
+    const incend = computeTurretStats({ ...DEFAULT_TURRET, modifierId: 'incendiary' }, emptyUpgrades());
+    expect(incend.burnDps).toBe(MODIFIERS.incendiary.burnDps);
+    expect(incend.damage).toBeLessThan(base.damage);
+    const upgraded = computeTurretStats(DEFAULT_TURRET, { damage: 3, rate: 2, range: 1 });
+    expect(upgraded.damage).toBeCloseTo(base.damage * 1.54, 5);
+    const mortar = computeTurretStats({ frameId: 'aegis', weaponId: 'plasma_mortar', modifierId: 'none', policy: 'closest' }, emptyUpgrades());
+    expect(mortar.splash).toBeGreaterThan(0);
+    expect(mortar.canHitAir).toBe(false);
+    expect(mortar.requiresLos).toBe(false);
+
+    const sim = createSim();
+    const id = mustPlace(sim, 'turret', 2, 0, DEFAULT_TURRET);
+    const before = sim.credits;
+    const first = sim.upgradeTurret(id, 'damage');
+    expect(first.ok).toBe(true);
+    expect(sim.credits).toBe(before - (first.cost as number));
+    expect(sim.upgradeTurret(id, 'damage').ok).toBe(true);
+    expect(sim.upgradeTurret(id, 'damage').ok).toBe(true);
+    expect(sim.upgradeTurret(id, 'damage').ok).toBe(false);
+    const t = sim.structures.get(id) as TurretStructure;
+    const total = t.totalCost;
+    const beforeSell = sim.credits;
+    const sold = sim.sellStructure(id);
+    expect(sold.ok).toBe(true);
+    expect(sold.refund).toBe(Math.floor(total * 0.5));
+    expect(sim.credits).toBe(beforeSell + (sold.refund as number));
+  });
+
+  it('applies elemental payloads in combat: incendiary burns and cryo slows', () => {
+    const sim = createSim();
+    const tank = sim.spawnEnemyAt('tank', 6, 0)!;
+    sim.applyDamage(tank, 5, { armorPen: 1, modifierId: 'cryo', sourceName: 'Test' });
+    expect(sim.time < tank.slowUntil).toBe(true);
+    expect(tank.slowFactor).toBeLessThan(1);
+    sim.applyDamage(tank, 1, { armorPen: 1, modifierId: 'incendiary', sourceName: 'Test' });
+    const hpBefore = tank.hp;
+    step(sim, 1.0);
+    expect(tank.hp).toBeLessThan(hpBefore);
+    expect(tank.alive).toBe(true);
+  });
+
+  it('validates rule presets and custom rule clamping', () => {
+    expect(PRESETS.length).toBeGreaterThanOrEqual(4);
+    for (const p of PRESETS) {
+      const r = buildRules(p.id, p.name, p.draft, 7);
+      expect(r.startingCredits).toBe(p.draft.startingCredits);
+      expect(r.seed).toBe(7);
+    }
+    const clamped = sanitizeDraft({ startingCredits: -5, baseHealth: 99999999, totalWaves: 999, aircraftEnabled: true, enemyScaling: 9 });
+    expect(clamped.startingCredits).toBe(200);
+    expect(clamped.baseHealth).toBe(10000);
+    expect(clamped.totalWaves).toBe(50);
+    expect(clamped.enemyScaling).toBe(1.5);
+    expect(sanitizeDraft({ ...clamped, totalWaves: 0 }).totalWaves).toBe(0);
+  });
+
+  it('restores a version 2 save exactly, including world, exploration, telemetry and obstacle modifications', () => {
+    const sim = createSim({ aircraftEnabled: true, totalWaves: 5 });
+    mustPlace(sim, 'turret', 2, 0, DEFAULT_TURRET);
+    mustPlace(sim, 'wall', 4, 2);
+    sim.exploreFurther();
+    sim.exploreFurther();
+    const doomed = addTestObstacle(sim, -6, -6, 50, true, 0.2);
+    sim.world.damageObstacle(doomed.id, 100, 1);
+    startEmptyWave(sim);
+    const tank = sim.spawnEnemyAt('tank', 6, 0)!;
+    step(sim, 1.2);
+    expect(sim.enemies.size).toBeGreaterThan(0);
+    expect(sim.structures.size).toBeGreaterThanOrEqual(3);
+
+    const raw = JSON.parse(JSON.stringify(sim.serialize()));
+    expect(raw.version).toBe(2);
+    expect(raw.world.seed).toBe(sim.rules.seed);
+    const restored = Simulation.fromSerialized(raw);
+    expect(restored.credits).toBe(sim.credits);
+    expect(restored.structures.size).toBe(sim.structures.size);
+    expect(restored.enemies.size).toBe(sim.enemies.size);
+    expect(restored.wave).toBe(sim.wave);
+    expect(restored.waveActive).toBe(true);
+    expect(restored.world.baseX).toBe(-2);
+    expect(restored.world.baseY).toBe(-2);
+    expect(restored.world.exploreRadius).toBe(sim.world.exploreRadius);
+    expect(restored.world.exploreTier).toBe(sim.world.exploreTier);
+    expect(restored.world.obstacles.has(doomed.id)).toBe(false);
+    for (const [x, y] of [
+      [0, 0],
+      [9, -7],
+      [-14, 11],
+      [22, 5],
+    ]) {
+      expect(restored.world.biomeAt(x, y)).toBe(sim.world.biomeAt(x, y));
+      expect(restored.world.terrainAt(x, y)).toBe(sim.world.terrainAt(x, y));
+    }
+    const restoredTurret = Array.from(restored.structures.values()).find((s) => s.kind === 'turret') as TurretStructure;
+    expect(restoredTurret).toBeDefined();
+    expect(typeof restoredTurret.metrics.eligibleTime).toBe('number');
+    expect(restoredTurret.shotsFired).toBeGreaterThanOrEqual(0);
+    void tank;
+
+    step(sim, 0.4);
+    step(restored, 0.4);
+    expect(restored.baseHp()).toBe(sim.baseHp());
+    expect(restored.credits).toBe(sim.credits);
+  });
+
+  it('validates save schema versions through the migration entry point', () => {
+    expect(migrateSave(null)).toBeNull();
+    expect(migrateSave({ version: 1 })).toBeNull();
+    expect(migrateSave({ version: 2, rules: {}, sim: { version: 1 } })).toBeNull();
+    const sim = createSim();
+    const save = { version: 2, savedAt: Date.now(), rules: sim.rules, sim: sim.serialize() };
+    const migrated = migrateSave(JSON.parse(JSON.stringify(save)));
+    expect(migrated).not.toBeNull();
+    expect(Simulation.fromSerialized(migrated!.sim).credits).toBe(sim.credits);
+  });
+});
