@@ -1,0 +1,28 @@
+{
+  "id": "core:flamethrower",
+  "kind": "weapon",
+  "name": "Flamethrower",
+  "family": "flame",
+  "techBand": "Incendiary · Band I",
+  "cost": 90,
+  "damage": 6,
+  "fireRate": 7.5,
+  "range": 4,
+  "projectileSpeed": 15,
+  "splash": 0.85,
+  "armorPen": 0.15,
+  "critChance": 0.02,
+  "critMult": 1.3,
+  "canHitAir": false,
+  "requiresLos": true,
+  "homing": true,
+  "description": "Short-range cone of burning fuel. Washes groups in fire and leaves them burning. Ground only.",
+  "color": "#ff7a2f",
+  "innateModifier": "core:incendiary",
+  "projectileRef": "core:flame",
+  "abilityRefs": [
+    "core:splash",
+    "core:burn"
+  ],
+  "assets": {}
+}

@@ -1,0 +1,20 @@
+{
+  "id": "core:magnet_mine",
+  "kind": "trap",
+  "name": "Magnet Mine",
+  "cost": 55,
+  "hp": 120,
+  "short": "Blasts nearby ground vehicles and throws survivors back.",
+  "description": "Detonates when a ground vehicle passes, blasting nearby vehicles and throwing survivors back. Best on narrow approaches; bosses resist the throw.",
+  "tags": [
+    "Area blast",
+    "Knockback"
+  ],
+  "behaviour": "magnet",
+  "abilityRefs": [
+    "core:splash",
+    "core:knockback"
+  ],
+  "order": 3,
+  "assets": {}
+}

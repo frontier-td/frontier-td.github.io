@@ -1,0 +1,27 @@
+{
+  "id": "core:pulse_laser",
+  "kind": "weapon",
+  "name": "Pulse Laser",
+  "family": "laser",
+  "techBand": "Laser · Band II",
+  "cost": 140,
+  "damage": 8,
+  "fireRate": 7.5,
+  "range": 7,
+  "projectileSpeed": 0,
+  "splash": 0,
+  "armorPen": 0.3,
+  "critChance": 0.08,
+  "critMult": 1.7,
+  "canHitAir": true,
+  "requiresLos": true,
+  "homing": false,
+  "description": "Instant beam. Shreds shields and light armour; strong anti-air.",
+  "color": "#5fe3ff",
+  "airSpecialist": true,
+  "projectileRef": "core:laser_beam",
+  "abilityRefs": [
+    "core:beam"
+  ],
+  "assets": {}
+}

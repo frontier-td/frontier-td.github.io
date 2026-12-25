@@ -1,0 +1,14 @@
+{
+  "id": "core:airbase",
+  "kind": "airbase",
+  "name": "Airbase",
+  "cost": 500,
+  "hp": 650,
+  "w": 4,
+  "h": 3,
+  "aircraftCapacity": 3,
+  "aircraftCost": 160,
+  "aircraftUpkeep": 5,
+  "description": "Launches up to three autonomous interceptors. Requires the optional aircraft system.",
+  "assets": {}
+}

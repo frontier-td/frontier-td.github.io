@@ -1,0 +1,83 @@
+{
+  "id": "core:colossus",
+  "kind": "enemy",
+  "type": "colossus",
+  "name": "Siege Colossus",
+  "role": "BOSS · Mobile Fortress",
+  "hp": 1900,
+  "speed": 0.45,
+  "armor": 0.22,
+  "reward": 700,
+  "baseDamage": 50,
+  "attackInterval": 2.6,
+  "attackRange": 2.6,
+  "size": 2.4,
+  "air": false,
+  "saboteur": false,
+  "threat": 10,
+  "description": "A rolling fortress with independently targetable systems. Every five waves it leads the assault.",
+  "ability": "Shield Generator reduces incoming damage by 25%. The Siege Cannon bombards the base. The Drive Engine sets its pace.",
+  "vulnerabilities": "Select a component on the battlefield (or in this panel) and issue FOCUS FIRE. Destroying components strips its defences.",
+  "wallDamage": 0,
+  "wallInterval": 1,
+  "bombDamage": 0,
+  "bombInterval": 1,
+  "bombRadius": 0,
+  "movement": {
+    "cls": "boss",
+    "congestion": 0.18,
+    "evaluatePeriod": 3,
+    "jitter": 0.06,
+    "obstacleBreaker": true
+  },
+  "boss": {
+    "name": "Siege Colossus",
+    "title": "Mobile Fortress",
+    "components": [
+      {
+        "id": "engine",
+        "name": "Drive Engine",
+        "ox": -0.58,
+        "oy": 0.52,
+        "radius": 0.44,
+        "hp": 300,
+        "effect": "engine",
+        "effectLabel": "Destroyed: halves movement speed.",
+        "description": "Propulsion plant. A crippled engine leaves the Colossus crawling in kill zones."
+      },
+      {
+        "id": "shield",
+        "name": "Shield Generator",
+        "ox": 0.42,
+        "oy": -0.62,
+        "radius": 0.4,
+        "hp": 260,
+        "effect": "shield",
+        "effectLabel": "Active: −25% damage taken by the hull and other components. Destroy it to remove the shield.",
+        "description": "Projects a layered energy shield around the fortress."
+      },
+      {
+        "id": "cannon",
+        "name": "Siege Cannon",
+        "ox": 0.58,
+        "oy": 0.5,
+        "radius": 0.42,
+        "hp": 280,
+        "effect": "cannon",
+        "effectLabel": "Destroyed: −50% base damage.",
+        "description": "Main bombardment battery. Disabling it protects the base."
+      },
+      {
+        "id": "core",
+        "name": "Reactor Core",
+        "ox": 0,
+        "oy": 0,
+        "radius": 0.34,
+        "hp": 360,
+        "effect": "core",
+        "effectLabel": "Destroyed: detonates for 25% of the Colossus's maximum health and collapses the shield.",
+        "description": "Exposed power core at the heart of the hull."
+      }
+    ]
+  }
+}

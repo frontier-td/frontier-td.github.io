@@ -1,0 +1,16 @@
+{
+  "id": "core:cryo",
+  "kind": "modifier",
+  "name": "Cryogenic",
+  "cost": 45,
+  "damageMult": 0.85,
+  "burnDps": 0,
+  "burnDuration": 0,
+  "slowFactor": 0.55,
+  "slowDuration": 1.6,
+  "description": "−15% impact damage. Chills targets to 55% speed for 1.6s.",
+  "abilityRefs": [
+    "core:chill"
+  ],
+  "assets": {}
+}

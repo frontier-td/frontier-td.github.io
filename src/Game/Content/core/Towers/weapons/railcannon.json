@@ -1,0 +1,26 @@
+{
+  "id": "core:railcannon",
+  "kind": "weapon",
+  "name": "Rail Cannon",
+  "family": "kinetic",
+  "techBand": "Kinetic · Band III",
+  "cost": 160,
+  "damage": 78,
+  "fireRate": 0.5,
+  "range": 10.5,
+  "projectileSpeed": 38,
+  "splash": 0,
+  "armorPen": 0.5,
+  "critChance": 0.2,
+  "critMult": 2,
+  "canHitAir": false,
+  "requiresLos": true,
+  "homing": true,
+  "description": "Long-range armour piercer. Cannot track aircraft. Excels at siege and boss components.",
+  "color": "#ffb347",
+  "projectileRef": "core:rail_slug",
+  "abilityRefs": [
+    "core:pierce"
+  ],
+  "assets": {}
+}

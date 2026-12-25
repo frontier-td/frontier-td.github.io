@@ -1,0 +1,9 @@
+{
+  "id": "core:biome-ice",
+  "kind": "biome",
+  "index": 2,
+  "name": "Ice",
+  "roughLabel": "Frozen Crust",
+  "description": "Slippery rough ice; heavy units struggle while light units keep pace.",
+  "assets": {}
+}

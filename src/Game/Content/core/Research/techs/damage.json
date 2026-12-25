@@ -1,0 +1,14 @@
+{
+  "id": "core:damage",
+  "kind": "tech",
+  "name": "Damage",
+  "description": "Reinforced ammunition and power routing. Each level increases turret damage by 18%.",
+  "maxLevel": 3,
+  "effect": {
+    "stat": "damage",
+    "perLevel": 0.18,
+    "label": "+18% damage per level"
+  },
+  "tier": 1,
+  "assets": {}
+}

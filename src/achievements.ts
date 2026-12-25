@@ -28,6 +28,15 @@ export interface LifetimeStats {
   damageDealt: number;
   playTimeSec: number;
   updatedAt: number;
+  /** Unique custom (Mod Studio) tower ids the player has created. */
+  customTowersCreatedIds: string[];
+  customTowersPlacedIds: string[];
+  customTowersUpgradedIds: string[];
+  customTowersMatchedIds: string[];
+  /** Kills credited to custom towers. */
+  customTowerKills: number;
+  /** Unique community-origin towers the player has placed. */
+  communityTowersUsedIds: string[];
 }
 
 /** Incremental deltas handed to the profile from a live run. */
@@ -41,6 +50,13 @@ export interface LifetimeBatch {
   creditsEarned?: number;
   damageDealt?: number;
   playTimeSec?: number;
+  /** Custom tower ids newly created in the Mod Studio (never from installing mods). */
+  customTowersCreated?: string[];
+  customTowersPlaced?: string[];
+  customTowersUpgraded?: string[];
+  customTowerMatchesCompleted?: string[];
+  customTowerKills?: number;
+  communityTowersUsed?: string[];
 }
 
 export interface AchievementDef {
@@ -60,6 +76,28 @@ function nonNegFloat(v: unknown): number {
   return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0;
 }
 
+const MAX_TRACKED_IDS = 500;
+
+/** Merges string id lists with de-duplication, length and count bounds. */
+function mergeIds(existing: string[], incoming: unknown): string[] {
+  if (!Array.isArray(incoming)) return existing;
+  const out = [...existing];
+  const seen = new Set(out);
+  for (const raw of incoming) {
+    if (out.length >= MAX_TRACKED_IDS) break;
+    if (typeof raw !== 'string') continue;
+    const id = raw.trim().slice(0, 160);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
+function normalizeIds(raw: unknown): string[] {
+  return mergeIds([], raw);
+}
+
 export function createEmptyLifetimeStats(): LifetimeStats {
   const killsByType = {} as Record<EnemyType, number>;
   for (const type of ENEMY_TYPE_ORDER) killsByType[type] = 0;
@@ -76,6 +114,12 @@ export function createEmptyLifetimeStats(): LifetimeStats {
     damageDealt: 0,
     playTimeSec: 0,
     updatedAt: 0,
+    customTowersCreatedIds: [],
+    customTowersPlacedIds: [],
+    customTowersUpgradedIds: [],
+    customTowersMatchedIds: [],
+    customTowerKills: 0,
+    communityTowersUsedIds: [],
   };
 }
 
@@ -96,6 +140,12 @@ export function normalizeLifetimeStats(raw: unknown): LifetimeStats {
   out.damageDealt = nonNegFloat(r.damageDealt);
   out.playTimeSec = nonNegFloat(r.playTimeSec);
   out.updatedAt = nonNegInt(r.updatedAt);
+  out.customTowersCreatedIds = normalizeIds(r.customTowersCreatedIds);
+  out.customTowersPlacedIds = normalizeIds(r.customTowersPlacedIds);
+  out.customTowersUpgradedIds = normalizeIds(r.customTowersUpgradedIds);
+  out.customTowersMatchedIds = normalizeIds(r.customTowersMatchedIds);
+  out.customTowerKills = nonNegInt(r.customTowerKills);
+  out.communityTowersUsedIds = normalizeIds(r.communityTowersUsedIds);
   return out;
 }
 
@@ -118,6 +168,12 @@ export function applyLifetimeBatch(stats: LifetimeStats, batch: LifetimeBatch): 
   stats.creditsEarned += nonNegInt(batch.creditsEarned);
   stats.damageDealt += nonNegFloat(batch.damageDealt);
   stats.playTimeSec += nonNegFloat(batch.playTimeSec);
+  stats.customTowersCreatedIds = mergeIds(stats.customTowersCreatedIds, batch.customTowersCreated);
+  stats.customTowersPlacedIds = mergeIds(stats.customTowersPlacedIds, batch.customTowersPlaced);
+  stats.customTowersUpgradedIds = mergeIds(stats.customTowersUpgradedIds, batch.customTowersUpgraded);
+  stats.customTowersMatchedIds = mergeIds(stats.customTowersMatchedIds, batch.customTowerMatchesCompleted);
+  stats.customTowerKills += nonNegInt(batch.customTowerKills);
+  stats.communityTowersUsedIds = mergeIds(stats.communityTowersUsedIds, batch.communityTowersUsed);
   return stats;
 }
 
@@ -144,6 +200,55 @@ export const ACHIEVEMENTS: AchievementDef[] = [
   { id: 'war-chest', title: 'War Chest', description: 'Earn £10,000 in total.', goal: 10000, progress: (s) => s.creditsEarned },
   { id: 'heavy-hitter', title: 'Heavy Hitter', description: 'Deal 100,000 damage.', goal: 100000, progress: (s) => s.damageDealt },
   { id: 'marathon', title: 'Long Haul', description: 'Play for one hour.', goal: 3600, progress: (s) => s.playTimeSec },
+  {
+    id: 'first-custom-tower',
+    title: 'First Custom Tower',
+    description: 'Create a custom tower in the Mod Studio.',
+    goal: 1,
+    progress: (s) => s.customTowersCreatedIds.length,
+  },
+  {
+    id: 'custom-tower-placed',
+    title: 'Field Test',
+    description: 'Place a custom tower on the battlefield.',
+    goal: 1,
+    progress: (s) => s.customTowersPlacedIds.length,
+  },
+  {
+    id: 'custom-tower-upgraded',
+    title: 'Custom Calibration',
+    description: 'Upgrade a custom tower.',
+    goal: 1,
+    progress: (s) => s.customTowersUpgradedIds.length,
+  },
+  {
+    id: 'custom-tower-kill',
+    title: 'Bespoke Firepower',
+    description: 'Defeat an enemy with a custom tower.',
+    goal: 1,
+    progress: (s) => s.customTowerKills,
+  },
+  {
+    id: 'custom-tower-match',
+    title: 'Home-Grown Defence',
+    description: 'Complete a match with a custom tower in play.',
+    goal: 1,
+    progress: (s) => s.customTowersMatchedIds.length,
+  },
+  {
+    id: 'tower-architect',
+    title: 'Tower Architect',
+    description: 'Create 3 unique custom towers.',
+    goal: 3,
+    progress: (s) => s.customTowersCreatedIds.length,
+  },
+  {
+    id: 'community-defender',
+    title: 'Community Defender',
+    description: 'Use 3 different community towers in battle.',
+    goal: 3,
+    progress: (s) => s.communityTowersUsedIds.length,
+  },
 ];
 
 export interface AchievementStatus extends AchievementDef {

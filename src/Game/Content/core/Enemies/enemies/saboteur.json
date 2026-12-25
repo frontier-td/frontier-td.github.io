@@ -1,0 +1,33 @@
+{
+  "id": "core:saboteur",
+  "kind": "enemy",
+  "type": "saboteur",
+  "name": "Null Saboteur",
+  "role": "Wall Breacher",
+  "hp": 90,
+  "speed": 1.9,
+  "armor": 0.1,
+  "reward": 40,
+  "baseDamage": 12,
+  "attackInterval": 1.2,
+  "attackRange": 1.4,
+  "size": 0.72,
+  "air": false,
+  "saboteur": true,
+  "threat": 3,
+  "description": "Fast combat engineer carrying thermal cutting charges.",
+  "ability": "Paths straight through wall lines and cuts walls open. Walls are otherwise immune to ground forces.",
+  "vulnerabilities": "Focus fire, cryo, anything that stops it before it reaches the wall.",
+  "wallDamage": 26,
+  "wallInterval": 0.8,
+  "bombDamage": 0,
+  "bombInterval": 1,
+  "bombRadius": 0,
+  "movement": {
+    "cls": "engineer",
+    "congestion": 0.7,
+    "evaluatePeriod": 1.8,
+    "jitter": 0.14,
+    "obstacleBreaker": false
+  }
+}

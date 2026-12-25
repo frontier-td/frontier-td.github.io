@@ -1,0 +1,10 @@
+{
+  "id": "core:rocket",
+  "kind": "projectile",
+  "name": "Homing Rocket",
+  "visual": "rocket",
+  "color": "#ff9d5c",
+  "speed": 8.5,
+  "radius": 0.18,
+  "assets": {}
+}

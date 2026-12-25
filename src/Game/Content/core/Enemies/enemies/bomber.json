@@ -1,0 +1,33 @@
+{
+  "id": "core:bomber",
+  "kind": "enemy",
+  "type": "bomber",
+  "name": "Vulture Bomber",
+  "role": "Air Raider",
+  "hp": 150,
+  "speed": 1.75,
+  "armor": 0.15,
+  "reward": 65,
+  "baseDamage": 20,
+  "attackInterval": 1.5,
+  "attackRange": 2.2,
+  "size": 1,
+  "air": true,
+  "saboteur": false,
+  "threat": 4,
+  "description": "Ground-attack aircraft that ignores walls and terrain.",
+  "ability": "Flies straight to the base. Drops breaching bombs on nearby walls. Only appears when aircraft are enabled.",
+  "vulnerabilities": "Autocannon and Pulse Laser. Rail Cannon and Plasma Mortar cannot hit air.",
+  "wallDamage": 0,
+  "wallInterval": 1,
+  "bombDamage": 45,
+  "bombInterval": 3.5,
+  "bombRadius": 4.5,
+  "movement": {
+    "cls": "air",
+    "congestion": 0,
+    "evaluatePeriod": 99,
+    "jitter": 0,
+    "obstacleBreaker": false
+  }
+}

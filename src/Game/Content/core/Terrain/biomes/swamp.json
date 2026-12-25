@@ -1,0 +1,10 @@
+{
+  "id": "core:biome-swamp",
+  "kind": "biome",
+  "index": 6,
+  "name": "Swamp",
+  "roughLabel": "Mud",
+  "description": "Thick mud that bogs down vehicles around impassable deep pools.",
+  "assets": {},
+  "hazardLabel": "Deep Pool"
+}

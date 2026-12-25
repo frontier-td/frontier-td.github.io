@@ -1,0 +1,10 @@
+{
+  "id": "core:fx-arc",
+  "kind": "effect",
+  "name": "Lightning Arc",
+  "description": "Chained lightning arc.",
+  "visual": "arc",
+  "duration": 0.18,
+  "color": "#9fdcff",
+  "assets": {}
+}

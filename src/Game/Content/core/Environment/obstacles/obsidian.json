@@ -1,0 +1,10 @@
+{
+  "id": "core:obsidian",
+  "kind": "obstacle",
+  "name": "Obsidian Formation",
+  "destructible": true,
+  "hp": 150,
+  "armour": 0.2,
+  "description": "Dense volcanic glass formation.",
+  "assets": {}
+}

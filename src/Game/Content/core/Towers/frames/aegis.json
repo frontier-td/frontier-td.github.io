@@ -1,0 +1,13 @@
+{
+  "id": "core:aegis",
+  "kind": "frame",
+  "name": "Aegis Frame",
+  "cost": 110,
+  "hp": 250,
+  "damageMult": 0.9,
+  "rateMult": 1.15,
+  "rangeMult": 1.3,
+  "turnRate": 9.5,
+  "description": "Long-range fire-control mount. +30% range, +15% fire rate.",
+  "assets": {}
+}

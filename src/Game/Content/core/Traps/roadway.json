@@ -1,0 +1,20 @@
+{
+  "id": "core:roadway",
+  "kind": "trap",
+  "name": "Vanishing Roadway",
+  "cost": 40,
+  "hp": 120,
+  "short": "Snaps every 5th vehicle early on, slowing to every 10th later. Upgrades hold back the slowdown.",
+  "description": "A road plate that vanishes under the next vehicles and snaps them out of the convoy — every 5th vehicle at first, slowing to every 10th from wave 11. Even bosses count. Put it on a narrow path to catch whole columns; upgrades keep the snap rate higher for longer.",
+  "tags": [
+    "Snaps any vehicle",
+    "Upgrades reduce slowdown"
+  ],
+  "behaviour": "roadway",
+  "upgradeable": true,
+  "abilityRefs": [
+    "core:snap"
+  ],
+  "order": 0,
+  "assets": {}
+}

@@ -1,0 +1,10 @@
+{
+  "id": "core:plasma_shell",
+  "kind": "projectile",
+  "name": "Plasma Shell",
+  "visual": "shell",
+  "color": "#c77dff",
+  "speed": 9,
+  "radius": 0.28,
+  "assets": {}
+}

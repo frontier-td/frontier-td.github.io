@@ -1,0 +1,10 @@
+{
+  "id": "core:fx-impact",
+  "kind": "effect",
+  "name": "Impact",
+  "description": "Small hit spark.",
+  "visual": "spark",
+  "duration": 0.3,
+  "color": "#ffd166",
+  "assets": {}
+}

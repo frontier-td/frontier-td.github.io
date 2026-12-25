@@ -1,0 +1,11 @@
+{
+  "id": "core:quantum",
+  "kind": "resource",
+  "name": "Quantum materials",
+  "color": 16735457,
+  "css": "#ff5ce1",
+  "description": "Experimental components for advanced systems.",
+  "tier": 2,
+  "order": 7,
+  "assets": {}
+}

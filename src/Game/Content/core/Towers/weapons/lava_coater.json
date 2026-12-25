@@ -1,0 +1,28 @@
+{
+  "id": "core:lava_coater",
+  "kind": "weapon",
+  "name": "Lava Coater",
+  "family": "flame",
+  "techBand": "Magma · Band II",
+  "cost": 160,
+  "damage": 20,
+  "fireRate": 0.8,
+  "range": 7,
+  "projectileSpeed": 8.5,
+  "splash": 1.15,
+  "armorPen": 0.2,
+  "critChance": 0.03,
+  "critMult": 1.4,
+  "canHitAir": false,
+  "requiresLos": false,
+  "homing": false,
+  "description": "Lobs a glob of molten rock that splashes the target and nearby vehicles, coating them in lava for 16 damage/s over 5s on top of impact damage. Ground only.",
+  "color": "#ff5a1f",
+  "projectileRef": "core:lava_glob",
+  "abilityRefs": [
+    "core:splash",
+    "core:burn",
+    "core:lava_coat"
+  ],
+  "assets": {}
+}

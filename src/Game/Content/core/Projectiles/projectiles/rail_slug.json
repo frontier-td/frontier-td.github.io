@@ -1,0 +1,10 @@
+{
+  "id": "core:rail_slug",
+  "kind": "projectile",
+  "name": "Rail Slug",
+  "visual": "shell",
+  "color": "#ffb347",
+  "speed": 38,
+  "radius": 0.12,
+  "assets": {}
+}

@@ -1,0 +1,12 @@
+{
+  "id": "core:wall_breach",
+  "kind": "ability",
+  "name": "Wall Breach",
+  "category": "utility",
+  "description": "Damages walls and blocking formations.",
+  "parameters": {},
+  "effectRefs": [
+    "core:fx-impact"
+  ],
+  "assets": {}
+}

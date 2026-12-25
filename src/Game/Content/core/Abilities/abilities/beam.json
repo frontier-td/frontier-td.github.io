@@ -1,0 +1,12 @@
+{
+  "id": "core:beam",
+  "kind": "ability",
+  "name": "Beam",
+  "category": "damage",
+  "description": "Instant hit beam with no projectile travel.",
+  "parameters": {},
+  "effectRefs": [
+    "core:fx-beam"
+  ],
+  "assets": {}
+}

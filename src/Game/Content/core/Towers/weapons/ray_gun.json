@@ -1,0 +1,26 @@
+{
+  "id": "core:ray_gun",
+  "kind": "weapon",
+  "name": "Ray Gun",
+  "family": "laser",
+  "techBand": "Ray · Band II",
+  "cost": 130,
+  "damage": 24,
+  "fireRate": 2.4,
+  "range": 7.4,
+  "projectileSpeed": 0,
+  "splash": 0,
+  "armorPen": 0.3,
+  "critChance": 0.08,
+  "critMult": 1.6,
+  "canHitAir": true,
+  "requiresLos": true,
+  "homing": false,
+  "description": "Fires a piercing ray that scorches every enemy in a straight line, dealing 75% damage after the first. Can sweep aircraft.",
+  "color": "#7dffb2",
+  "projectileRef": "core:ray",
+  "abilityRefs": [
+    "core:pierce"
+  ],
+  "assets": {}
+}

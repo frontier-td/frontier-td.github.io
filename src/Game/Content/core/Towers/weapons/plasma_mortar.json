@@ -1,0 +1,26 @@
+{
+  "id": "core:plasma_mortar",
+  "kind": "weapon",
+  "name": "Plasma Mortar",
+  "family": "plasma",
+  "techBand": "Plasma · Band I",
+  "cost": 190,
+  "damage": 42,
+  "fireRate": 0.7,
+  "range": 8.5,
+  "projectileSpeed": 9,
+  "splash": 1.9,
+  "armorPen": 0.15,
+  "critChance": 0.03,
+  "critMult": 1.5,
+  "canHitAir": false,
+  "requiresLos": false,
+  "homing": false,
+  "description": "Lobbed plasma shell. Arcs over walls and explodes in an area. Ground targets only.",
+  "color": "#c77dff",
+  "projectileRef": "core:plasma_shell",
+  "abilityRefs": [
+    "core:splash"
+  ],
+  "assets": {}
+}

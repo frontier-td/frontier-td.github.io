@@ -1,0 +1,12 @@
+{
+  "id": "core:knockback",
+  "kind": "ability",
+  "name": "Knockback",
+  "category": "control",
+  "description": "Pushes survivors away from the base; bosses resist.",
+  "parameters": {},
+  "effectRefs": [
+    "core:fx-shockwave"
+  ],
+  "assets": {}
+}

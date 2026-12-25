@@ -1,0 +1,33 @@
+{
+  "id": "core:tank",
+  "kind": "enemy",
+  "type": "tank",
+  "name": "Bulwark Tank",
+  "role": "Heavy Assault",
+  "hp": 260,
+  "speed": 0.95,
+  "armor": 0.35,
+  "reward": 46,
+  "baseDamage": 26,
+  "attackInterval": 1.4,
+  "attackRange": 1.5,
+  "size": 0.95,
+  "air": false,
+  "saboteur": false,
+  "threat": 3,
+  "description": "Armoured main battle tank built to absorb fire and lead columns.",
+  "ability": "35% armour. Its slow speed creates queues behind it in narrow corridors.",
+  "vulnerabilities": "Rail Cannon, Pulse Laser, armour-piercing and plasma.",
+  "wallDamage": 0,
+  "wallInterval": 1,
+  "bombDamage": 0,
+  "bombInterval": 1,
+  "bombRadius": 0,
+  "movement": {
+    "cls": "heavy",
+    "congestion": 0.45,
+    "evaluatePeriod": 2.4,
+    "jitter": 0.1,
+    "obstacleBreaker": false
+  }
+}

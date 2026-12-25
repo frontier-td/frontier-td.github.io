@@ -1,0 +1,15 @@
+{
+  "id": "core:bomb",
+  "kind": "ability",
+  "name": "Bombing Run",
+  "category": "damage",
+  "description": "Drops breaching bombs near walls and the base.",
+  "parameters": {
+    "damage": 45,
+    "radius": 4.5
+  },
+  "effectRefs": [
+    "core:fx-explosion"
+  ],
+  "assets": {}
+}

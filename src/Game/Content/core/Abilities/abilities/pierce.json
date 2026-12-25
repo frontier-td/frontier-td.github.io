@@ -1,0 +1,12 @@
+{
+  "id": "core:pierce",
+  "kind": "ability",
+  "name": "Pierce",
+  "category": "damage",
+  "description": "Passes through targets with falloff or armour penetration.",
+  "parameters": {},
+  "effectRefs": [
+    "core:fx-impact"
+  ],
+  "assets": {}
+}

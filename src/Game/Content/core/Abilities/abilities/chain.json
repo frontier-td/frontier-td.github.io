@@ -1,0 +1,15 @@
+{
+  "id": "core:chain",
+  "kind": "ability",
+  "name": "Chain Lightning",
+  "category": "damage",
+  "description": "Arcs to nearby enemies with diminishing damage.",
+  "parameters": {
+    "jumps": 3,
+    "falloff": 0.25
+  },
+  "effectRefs": [
+    "core:fx-arc"
+  ],
+  "assets": {}
+}

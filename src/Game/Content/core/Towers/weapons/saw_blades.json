@@ -1,0 +1,31 @@
+{
+  "id": "core:saw_blades",
+  "kind": "weapon",
+  "name": "Saw Blade Launcher",
+  "family": "saw",
+  "techBand": "Saw · Band I",
+  "cost": 95,
+  "damage": 18,
+  "fireRate": 1.5,
+  "range": 5.8,
+  "projectileSpeed": 12,
+  "splash": 0,
+  "armorPen": 0.35,
+  "critChance": 0.1,
+  "critMult": 1.5,
+  "canHitAir": false,
+  "requiresLos": true,
+  "homing": false,
+  "description": "Spins out a serrated blade that slices through every enemy in its lane. Damage upgrades fit hardened and diamond-tipped teeth. Ground only.",
+  "color": "#e8f1f5",
+  "projectileRef": "core:saw_blade",
+  "abilityRefs": [
+    "core:pierce"
+  ],
+  "upgradePath": [
+    "Serrated Teeth",
+    "Hardened Blades",
+    "Diamond-Tipped Blades"
+  ],
+  "assets": {}
+}

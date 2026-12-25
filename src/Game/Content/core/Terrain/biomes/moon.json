@@ -1,0 +1,9 @@
+{
+  "id": "core:biome-moon",
+  "kind": "biome",
+  "index": 3,
+  "name": "Moon",
+  "roughLabel": "Crater Regolith",
+  "description": "Tough lunar dust and crater rock formations.",
+  "assets": {}
+}

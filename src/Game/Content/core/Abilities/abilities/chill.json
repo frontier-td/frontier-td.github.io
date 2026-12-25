@@ -1,0 +1,15 @@
+{
+  "id": "core:chill",
+  "kind": "ability",
+  "name": "Chill",
+  "category": "control",
+  "description": "Slows the target for a short duration.",
+  "parameters": {
+    "slowFactor": 0.55,
+    "slowDuration": 1.6
+  },
+  "effectRefs": [
+    "core:fx-chill"
+  ],
+  "assets": {}
+}

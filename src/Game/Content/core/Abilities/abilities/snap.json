@@ -1,0 +1,12 @@
+{
+  "id": "core:snap",
+  "kind": "ability",
+  "name": "Snap",
+  "category": "utility",
+  "description": "Removes qualifying vehicles from the convoy.",
+  "parameters": {},
+  "effectRefs": [
+    "core:fx-shockwave"
+  ],
+  "assets": {}
+}

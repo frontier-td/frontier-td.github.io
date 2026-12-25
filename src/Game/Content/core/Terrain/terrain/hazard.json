@@ -1,0 +1,9 @@
+{
+  "id": "core:hazard",
+  "kind": "terrain",
+  "name": "Hazard",
+  "buildable": false,
+  "passable": false,
+  "description": "Impassable lava or deep pools that forbid construction.",
+  "assets": {}
+}

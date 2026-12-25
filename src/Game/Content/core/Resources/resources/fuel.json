@@ -1,0 +1,11 @@
+{
+  "id": "core:fuel",
+  "kind": "resource",
+  "name": "Fuel deposits",
+  "color": 16760906,
+  "css": "#ffc04a",
+  "description": "Volatile propellant for rockets and incendiaries.",
+  "tier": 2,
+  "order": 6,
+  "assets": {}
+}

@@ -1,0 +1,10 @@
+{
+  "id": "core:ray",
+  "kind": "projectile",
+  "name": "Ray",
+  "visual": "ray",
+  "color": "#7dffb2",
+  "speed": 0,
+  "radius": 0,
+  "assets": {}
+}

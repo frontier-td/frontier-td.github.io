@@ -1,0 +1,10 @@
+{
+  "id": "core:saw_blade",
+  "kind": "projectile",
+  "name": "Saw Blade",
+  "visual": "blade",
+  "color": "#e8f1f5",
+  "speed": 12,
+  "radius": 0.32,
+  "assets": {}
+}

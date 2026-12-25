@@ -1,0 +1,11 @@
+{
+  "id": "core:energy_crystal",
+  "kind": "resource",
+  "name": "Energy crystals",
+  "color": 4581631,
+  "css": "#45e8ff",
+  "description": "Compact power cells for beam weapons.",
+  "tier": 1,
+  "order": 5,
+  "assets": {}
+}

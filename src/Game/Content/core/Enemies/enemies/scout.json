@@ -1,0 +1,33 @@
+{
+  "id": "core:scout",
+  "kind": "enemy",
+  "type": "scout",
+  "name": "Jackal Scout",
+  "role": "Light Recon",
+  "hp": 46,
+  "speed": 2.25,
+  "armor": 0,
+  "reward": 12,
+  "baseDamage": 7,
+  "attackInterval": 1,
+  "attackRange": 1.4,
+  "size": 0.72,
+  "air": false,
+  "saboteur": false,
+  "threat": 1,
+  "description": "Fast reconnaissance bike. Rushes the base in loose packs.",
+  "ability": "High speed. Slows down when queued behind heavier vehicles.",
+  "vulnerabilities": "All weapons. Crowd-control and area damage.",
+  "wallDamage": 0,
+  "wallInterval": 1,
+  "bombDamage": 0,
+  "bombInterval": 1,
+  "bombRadius": 0,
+  "movement": {
+    "cls": "light",
+    "congestion": 0.95,
+    "evaluatePeriod": 1.25,
+    "jitter": 0.2,
+    "obstacleBreaker": false
+  }
+}

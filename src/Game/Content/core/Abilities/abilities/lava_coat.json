@@ -1,0 +1,15 @@
+{
+  "id": "core:lava_coat",
+  "kind": "ability",
+  "name": "Lava Coat",
+  "category": "damage",
+  "description": "Coats vehicles in lava for 16 damage/s over 5s.",
+  "parameters": {
+    "dps": 16,
+    "duration": 5
+  },
+  "effectRefs": [
+    "core:fx-burning"
+  ],
+  "assets": {}
+}

@@ -1,0 +1,11 @@
+{
+  "id": "core:tungsten",
+  "kind": "resource",
+  "name": "Tungsten",
+  "color": 6066144,
+  "css": "#5c8fe0",
+  "description": "Penetrator cores and heavy barrels.",
+  "tier": 1,
+  "order": 3,
+  "assets": {}
+}

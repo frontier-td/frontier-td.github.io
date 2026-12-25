@@ -1,0 +1,10 @@
+{
+  "id": "core:ice",
+  "kind": "obstacle",
+  "name": "Ice Formation",
+  "destructible": true,
+  "hp": 150,
+  "armour": 0.2,
+  "description": "Frozen outcrop that blocks construction and routes until breached.",
+  "assets": {}
+}

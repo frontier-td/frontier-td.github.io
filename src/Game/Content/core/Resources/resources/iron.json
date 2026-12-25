@@ -1,0 +1,11 @@
+{
+  "id": "core:iron",
+  "kind": "resource",
+  "name": "Iron",
+  "color": 16753229,
+  "css": "#ffa24d",
+  "description": "Structural frames and basic plating.",
+  "tier": 0,
+  "order": 0,
+  "assets": {}
+}

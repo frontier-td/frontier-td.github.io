@@ -1,0 +1,33 @@
+{
+  "id": "core:swarm",
+  "kind": "enemy",
+  "type": "swarm",
+  "name": "Mite Drone",
+  "role": "Swarm",
+  "hp": 24,
+  "speed": 2.7,
+  "armor": 0,
+  "reward": 6,
+  "baseDamage": 4,
+  "attackInterval": 0.8,
+  "attackRange": 1.35,
+  "size": 0.5,
+  "air": false,
+  "saboteur": false,
+  "threat": 1,
+  "description": "Expendable drone that overwhelms defences through numbers and congestion.",
+  "ability": "Very fast, very fragile. Packs tightly in corridors.",
+  "vulnerabilities": "Autocannons, plasma splash, incendiary, cryo.",
+  "wallDamage": 0,
+  "wallInterval": 1,
+  "bombDamage": 0,
+  "bombInterval": 1,
+  "bombRadius": 0,
+  "movement": {
+    "cls": "swarm",
+    "congestion": 1.15,
+    "evaluatePeriod": 1.6,
+    "jitter": 0.24,
+    "obstacleBreaker": false
+  }
+}

@@ -59,6 +59,12 @@ import { draggedGhostCell, ghostCellFromWorld, isTouchLikePointer, pointHitsFoot
 import { AudioFx, type SoundName } from './audio/audio';
 import { deleteSaveFromDb, saveGameToDb } from './save/db';
 import { recordLifetime, type LifetimeBatch } from './achievements';
+import { coreRegistry } from './Game/Content/coreContent';
+import { customTowerTracker } from './Game/Achievements/CustomTowerTracker';
+import { getModManager } from './Game/bootstrap';
+import { ScriptRuntime } from './Game/ModRuntime/ScriptRuntime';
+import type { ScriptHost } from './Game/ModRuntime/GameApi';
+import { utf8Decode } from './Game/Security/Bytes';
 
 export type BuildTool = { kind: 'wall' } | { kind: 'turret'; config: TurretConfig } | { kind: 'airbase' } | { kind: 'trap'; trap: TrapKind };
 
@@ -440,6 +446,8 @@ export class GameSession {
   private lifetimeBaseline = { damageDealt: 0, creditsEarned: 0, timePlayed: 0 };
   private lastLifetimeSync = typeof performance !== 'undefined' ? performance.now() : 0;
 
+  private scriptRuntime: ScriptRuntime | null = null;
+
   private raf = 0;
   private lastFrame = 0;
   private accumulator = 0;
@@ -515,6 +523,8 @@ export class GameSession {
     window.addEventListener('keyup', this.boundHandlers.keyup);
     window.addEventListener('blur', this.boundHandlers.blur);
     document.addEventListener('visibilitychange', this.boundHandlers.visibility);
+
+    this.initScriptRuntime();
 
     this.lastFrame = performance.now();
     this.raf = requestAnimationFrame(this.frame);
@@ -607,8 +617,118 @@ export class GameSession {
     window.removeEventListener('keyup', this.boundHandlers.keyup);
     window.removeEventListener('blur', this.boundHandlers.blur);
     document.removeEventListener('visibilitychange', this.boundHandlers.visibility);
+    this.scriptRuntime?.dispose();
+    this.scriptRuntime = null;
     this.renderer.dispose();
     this.listeners.clear();
+  }
+
+  // -------------------------------------------------------------------------
+  // Mod script host
+  // -------------------------------------------------------------------------
+
+  private initScriptRuntime(): void {
+    try {
+      const manager = getModManager();
+      const withScripts = manager.listInstalled().filter((m) => m.scripts.length > 0);
+      if (withScripts.length === 0) return;
+      const runtime = new ScriptRuntime({ host: this.createScriptHost(), diagnostics: manager.diagnostics });
+      for (const mod of withScripts) {
+        const scripts = mod.scripts
+          .map((s) => {
+            const bytes = mod.packageFiles[s.path];
+            if (!bytes) {
+              manager.diagnostics.error('script_load', `Script "${s.path}" is missing from the cached package; reinstall the mod to restore it`, { modId: mod.manifest.id, file: s.path });
+              return null;
+            }
+            return { path: s.path, name: s.name, permissions: s.permissions, code: utf8Decode(bytes) };
+          })
+          .filter((s): s is { path: string; name: string | undefined; permissions: typeof mod.scripts[number]['permissions']; code: string } => s !== null);
+        if (scripts.length > 0) runtime.loadMod(mod.manifest.id, scripts);
+      }
+      this.scriptRuntime = runtime;
+      runtime.dispatchEvent('game:start', { wave: this.sim.wave, credits: this.sim.credits, rules: this.sim.rules as unknown as Record<string, unknown> });
+    } catch (err) {
+      console.warn('[FRONTIER] Mod scripts could not be initialised:', err);
+    }
+  }
+
+  private createScriptHost(): ScriptHost {
+    return {
+      getSnapshot: () => ({
+        credits: this.sim.credits,
+        wave: this.sim.wave,
+        waveActive: this.sim.waveActive,
+        status: this.sim.status,
+        time: this.sim.time,
+        enemies: this.sim.enemies.size,
+        towers: Array.from(this.sim.structures.values()).filter((s) => s.kind === 'turret').length,
+        research: coreRegistry.research.techs().map((t) => t.id),
+      }),
+      damageEnemy: (enemyId, amount, options) => this.sim.scriptDamageEnemy(enemyId, amount, { armorPen: options?.armorPen, source: options?.source }),
+      applyEnemyEffect: (enemyId, effect, value, duration) => this.sim.scriptApplyEnemyEffect(enemyId, effect, value, duration),
+      addCredits: (amount) => {
+        this.sim.credits += amount;
+        this.sim.stats.creditsEarned += amount;
+        return { ok: true };
+      },
+      spendCredits: (amount) => {
+        if (this.sim.credits < amount) return { ok: false, reason: 'Insufficient credits' };
+        this.sim.credits -= amount;
+        this.sim.stats.creditsSpent += amount;
+        return { ok: true };
+      },
+      isResearchUnlocked: (techId) => {
+        const rec = coreRegistry.resolveIn('research', techId);
+        return !!rec && rec.kind === 'tech';
+      },
+      unlockResearch: (techId) => {
+        const rec = coreRegistry.resolveIn('research', techId);
+        return rec && rec.kind === 'tech' ? { ok: true } : { ok: false, reason: 'Unknown research technology' };
+      },
+      spawnEnemy: (enemyId, options) => this.sim.scriptSpawnEnemy(enemyId, { x: options?.x, y: options?.y }),
+    };
+  }
+
+  private forwardEventsToScripts(events: SimEvent[]): void {
+    const runtime = this.scriptRuntime;
+    if (!runtime) return;
+    for (const ev of events) {
+      switch (ev.type) {
+        case 'place':
+          if (ev.entityId) runtime.dispatchEvent('tower:placed', { ...ev });
+          break;
+        case 'upgrade':
+          if (ev.entityId) runtime.dispatchEvent('tower:upgraded', { ...ev });
+          break;
+        case 'kill':
+          runtime.dispatchEvent('enemy:killed', { ...ev });
+          break;
+        case 'waveStart':
+          runtime.dispatchEvent('wave:start', { wave: ev.wave });
+          break;
+        case 'waveClear':
+          runtime.dispatchEvent('wave:clear', { wave: ev.wave, bonus: ev.bonus });
+          break;
+        case 'gameOver':
+          runtime.dispatchEvent('game:over', { victory: ev.victory });
+          break;
+        case 'spawn':
+          runtime.dispatchEvent('enemy:spawned', { ...ev });
+          break;
+        default:
+          break;
+      }
+    }
+  }
+
+  /** Records custom/community tower lifecycle events through the shared achievement tracker. */
+  private recordTowerLifecycle(events: SimEvent[]): void {
+    for (const ev of events) {
+      if (ev.type === 'place' && ev.kind === 'turret' && ev.entityId) customTowerTracker.handle({ action: 'placed', towerId: ev.entityId });
+      else if (ev.type === 'upgrade' && ev.structureKind === 'turret' && ev.entityId) customTowerTracker.handle({ action: 'upgraded', towerId: ev.entityId });
+      else if (ev.type === 'kill' && ev.sourceWeaponId) customTowerTracker.handle({ action: 'kill', towerId: ev.sourceWeaponId });
+    }
   }
 
   isPaused(): boolean {
@@ -692,6 +812,8 @@ export class GameSession {
 
   private processEvents(events: SimEvent[]): void {
     this.recordLifetimeEvents(events);
+    this.forwardEventsToScripts(events);
+    this.recordTowerLifecycle(events);
     for (const ev of events) {
       this.renderer.handleEvent(ev);
       switch (ev.type) {
@@ -805,6 +927,9 @@ export class GameSession {
   private finalizeGameOver(): void {
     if (this.finalized) return;
     this.finalized = true;
+    for (const structure of this.sim.structures.values()) {
+      if (structure.kind === 'turret') customTowerTracker.handle({ action: 'match-completed', towerId: structure.config.weaponId });
+    }
     const victory = this.sim.status === 'victory';
     this.summary = {
       victory,

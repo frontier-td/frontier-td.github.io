@@ -1,0 +1,11 @@
+{
+  "id": "core:advanced_alloy",
+  "kind": "resource",
+  "name": "Advanced alloys",
+  "color": 16770979,
+  "css": "#ffe7a3",
+  "description": "Layered composites for endgame defences.",
+  "tier": 2,
+  "order": 8,
+  "assets": {}
+}

@@ -1,0 +1,19 @@
+{
+  "id": "core:caltrops",
+  "kind": "trap",
+  "name": "Spike Strip",
+  "cost": 35,
+  "hp": 100,
+  "short": "Punctures and slows the next ground vehicle.",
+  "description": "A hidden spike strip that punctures and slows the next ground vehicle to cross it. Perfect for narrow approaches where vehicles must pass one by one.",
+  "tags": [
+    "Heavy damage",
+    "Re-arms"
+  ],
+  "behaviour": "spike",
+  "abilityRefs": [
+    "core:pierce"
+  ],
+  "order": 2,
+  "assets": {}
+}

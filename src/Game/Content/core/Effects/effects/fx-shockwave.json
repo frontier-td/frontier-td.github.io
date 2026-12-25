@@ -1,0 +1,10 @@
+{
+  "id": "core:fx-shockwave",
+  "kind": "effect",
+  "name": "Shockwave",
+  "description": "Expanding knockback ring.",
+  "visual": "ring",
+  "duration": 0.45,
+  "color": "#9ff5e3",
+  "assets": {}
+}

@@ -1,0 +1,12 @@
+{
+  "id": "core:splash",
+  "kind": "ability",
+  "name": "Splash",
+  "category": "damage",
+  "description": "Damages enemies near the impact point.",
+  "parameters": {},
+  "effectRefs": [
+    "core:fx-explosion"
+  ],
+  "assets": {}
+}

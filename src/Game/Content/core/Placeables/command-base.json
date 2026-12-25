@@ -1,0 +1,12 @@
+{
+  "id": "core:command-base",
+  "kind": "base",
+  "name": "Command Base",
+  "description": "The command installation that must survive every wave. Choose its site during deployment.",
+  "footprint": {
+    "w": 4,
+    "h": 4
+  },
+  "blocksConstruction": true,
+  "assets": {}
+}

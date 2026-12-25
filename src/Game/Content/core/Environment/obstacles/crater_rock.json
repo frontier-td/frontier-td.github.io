@@ -1,0 +1,10 @@
+{
+  "id": "core:crater_rock",
+  "kind": "obstacle",
+  "name": "Crater Outcrop",
+  "destructible": true,
+  "hp": 150,
+  "armour": 0.2,
+  "description": "Lunar rock formation surrounding impact craters.",
+  "assets": {}
+}

@@ -1,0 +1,10 @@
+{
+  "id": "core:biome-volcanic",
+  "kind": "biome",
+  "index": 5,
+  "name": "Volcanic",
+  "roughLabel": "Ash Fields",
+  "description": "Ash fields around impassable lava pools.",
+  "assets": {},
+  "hazardLabel": "Lava"
+}

@@ -1,0 +1,26 @@
+{
+  "id": "core:tornado_tower",
+  "kind": "weapon",
+  "name": "Tornado Tower",
+  "family": "wind",
+  "techBand": "Storm · Band II",
+  "cost": 110,
+  "damage": 5,
+  "fireRate": 0.8,
+  "range": 5.2,
+  "projectileSpeed": 0,
+  "splash": 2,
+  "armorPen": 0.1,
+  "critChance": 0,
+  "critMult": 1,
+  "canHitAir": false,
+  "requiresLos": false,
+  "homing": false,
+  "description": "Summons a whirlwind that lifts nearby ground vehicles (not the Colossus) and carries them back away from the base. Damage upgrades strengthen the winds and push further.",
+  "color": "#9ff5e3",
+  "projectileRef": "core:cyclone",
+  "abilityRefs": [
+    "core:knockback"
+  ],
+  "assets": {}
+}

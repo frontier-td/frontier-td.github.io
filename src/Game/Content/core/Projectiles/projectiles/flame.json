@@ -1,0 +1,10 @@
+{
+  "id": "core:flame",
+  "kind": "projectile",
+  "name": "Fuel Jet",
+  "visual": "flame",
+  "color": "#ff7a2f",
+  "speed": 15,
+  "radius": 0.2,
+  "assets": {}
+}

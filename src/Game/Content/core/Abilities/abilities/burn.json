@@ -1,0 +1,15 @@
+{
+  "id": "core:burn",
+  "kind": "ability",
+  "name": "Burn",
+  "category": "damage",
+  "description": "Applies damage-over-time that refreshes on every hit.",
+  "parameters": {
+    "burnDps": 7,
+    "burnDuration": 3
+  },
+  "effectRefs": [
+    "core:fx-burning"
+  ],
+  "assets": {}
+}

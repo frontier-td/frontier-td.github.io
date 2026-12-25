@@ -1,0 +1,10 @@
+{
+  "id": "core:bolt",
+  "kind": "projectile",
+  "name": "Autocannon Tracer",
+  "visual": "bolt",
+  "color": "#ffd166",
+  "speed": 22,
+  "radius": 0.1,
+  "assets": {}
+}

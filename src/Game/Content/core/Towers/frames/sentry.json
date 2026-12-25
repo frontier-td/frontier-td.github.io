@@ -1,0 +1,13 @@
+{
+  "id": "core:sentry",
+  "kind": "frame",
+  "name": "Sentry Frame",
+  "cost": 60,
+  "hp": 180,
+  "damageMult": 1,
+  "rateMult": 1,
+  "rangeMult": 1,
+  "turnRate": 7.5,
+  "description": "Balanced 1×1 mount. Cheap, quick to turn, no modifiers.",
+  "assets": {}
+}

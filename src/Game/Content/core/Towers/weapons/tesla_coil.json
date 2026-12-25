@@ -1,0 +1,27 @@
+{
+  "id": "core:tesla_coil",
+  "kind": "weapon",
+  "name": "Tesla Coil",
+  "family": "laser",
+  "techBand": "Arc · Band II",
+  "cost": 120,
+  "damage": 27,
+  "fireRate": 1.7,
+  "range": 5.4,
+  "projectileSpeed": 0,
+  "splash": 0,
+  "armorPen": 0.2,
+  "critChance": 0.05,
+  "critMult": 1.5,
+  "canHitAir": true,
+  "requiresLos": true,
+  "homing": false,
+  "description": "Chain lightning arcs from the primary target to up to three more enemies within 2.8 cells, losing 25% damage per jump. Tracks aircraft.",
+  "color": "#9fdcff",
+  "airSpecialist": true,
+  "projectileRef": "core:arc_bolt",
+  "abilityRefs": [
+    "core:chain"
+  ],
+  "assets": {}
+}

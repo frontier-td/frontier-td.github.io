@@ -1,0 +1,13 @@
+{
+  "id": "core:bastion",
+  "kind": "frame",
+  "name": "Bastion Frame",
+  "cost": 120,
+  "hp": 340,
+  "damageMult": 1.2,
+  "rateMult": 0.95,
+  "rangeMult": 1.1,
+  "turnRate": 5.5,
+  "description": "Armoured heavy mount. +20% damage, +10% range, slower tracking.",
+  "assets": {}
+}

@@ -1,0 +1,10 @@
+{
+  "id": "core:cyclone",
+  "kind": "projectile",
+  "name": "Whirlwind",
+  "visual": "cyclone",
+  "color": "#9ff5e3",
+  "speed": 0,
+  "radius": 2,
+  "assets": {}
+}

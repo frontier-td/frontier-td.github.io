@@ -1,0 +1,13 @@
+{
+  "id": "core:none",
+  "kind": "modifier",
+  "name": "Standard Load",
+  "cost": 0,
+  "damageMult": 1,
+  "burnDps": 0,
+  "burnDuration": 0,
+  "slowFactor": 1,
+  "slowDuration": 0,
+  "description": "No elemental payload.",
+  "assets": {}
+}

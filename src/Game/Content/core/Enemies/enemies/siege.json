@@ -1,0 +1,33 @@
+{
+  "id": "core:siege",
+  "kind": "enemy",
+  "type": "siege",
+  "name": "Manticore Siege",
+  "role": "Siege Artillery",
+  "hp": 560,
+  "speed": 0.6,
+  "armor": 0.45,
+  "reward": 90,
+  "baseDamage": 46,
+  "attackInterval": 2.2,
+  "attackRange": 2.6,
+  "size": 1.1,
+  "air": false,
+  "saboteur": false,
+  "threat": 5,
+  "description": "Self-propelled siege gun. Opens fire on the base from two cells away.",
+  "ability": "45% armour. Stops early and bombards from range, blocking the corridor behind it.",
+  "vulnerabilities": "Rail Cannon, focused fire, plasma mortar.",
+  "wallDamage": 0,
+  "wallInterval": 1,
+  "bombDamage": 0,
+  "bombInterval": 1,
+  "bombRadius": 0,
+  "movement": {
+    "cls": "siege",
+    "congestion": 0.28,
+    "evaluatePeriod": 2.7,
+    "jitter": 0.08,
+    "obstacleBreaker": true
+  }
+}

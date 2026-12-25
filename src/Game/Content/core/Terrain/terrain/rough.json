@@ -1,0 +1,9 @@
+{
+  "id": "core:rough",
+  "kind": "terrain",
+  "name": "Rough Terrain",
+  "buildable": true,
+  "passable": true,
+  "description": "Buildable, but slower for most enemy classes.",
+  "assets": {}
+}

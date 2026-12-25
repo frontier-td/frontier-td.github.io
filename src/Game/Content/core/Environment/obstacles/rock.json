@@ -1,0 +1,10 @@
+{
+  "id": "core:rock",
+  "kind": "obstacle",
+  "name": "Rock Formation",
+  "destructible": true,
+  "hp": 150,
+  "armour": 0.2,
+  "description": "Stubborn natural rock. Siege units and the Colossus can breach destructible outcrops.",
+  "assets": {}
+}

@@ -1,0 +1,11 @@
+{
+  "id": "core:interceptor",
+  "kind": "aircraft",
+  "name": "Interceptor",
+  "description": "Autonomous base-defence aircraft launched from the Airbase.",
+  "speed": 3.4,
+  "cost": 160,
+  "capacity": 3,
+  "upkeep": 5,
+  "assets": {}
+}

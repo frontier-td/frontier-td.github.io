@@ -1,0 +1,19 @@
+{
+  "id": "core:tar_pit",
+  "kind": "trap",
+  "name": "Tar Pit",
+  "cost": 30,
+  "hp": 100,
+  "short": "Sticky tar that halves the speed of ground vehicles.",
+  "description": "A pool of thick tar that clings to ground vehicles and halves their speed. Put it on a narrow path to bunch enemies up for your towers.",
+  "tags": [
+    "Slows 50%",
+    "Passive"
+  ],
+  "behaviour": "slow",
+  "abilityRefs": [
+    "core:chill"
+  ],
+  "order": 1,
+  "assets": {}
+}

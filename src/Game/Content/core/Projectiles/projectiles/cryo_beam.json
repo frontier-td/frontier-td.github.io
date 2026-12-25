@@ -1,0 +1,10 @@
+{
+  "id": "core:cryo_beam",
+  "kind": "projectile",
+  "name": "Cryo Beam",
+  "visual": "beam",
+  "color": "#8fe9ff",
+  "speed": 0,
+  "radius": 0,
+  "assets": {}
+}

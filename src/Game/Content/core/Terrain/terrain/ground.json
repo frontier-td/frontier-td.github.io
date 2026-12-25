@@ -1,0 +1,10 @@
+{
+  "id": "core:ground",
+  "kind": "terrain",
+  "name": "Open Ground",
+  "buildable": true,
+  "passable": true,
+  "cost": 1,
+  "description": "Clear, buildable and passable.",
+  "assets": {}
+}

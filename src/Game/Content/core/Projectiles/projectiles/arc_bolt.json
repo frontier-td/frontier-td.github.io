@@ -1,0 +1,10 @@
+{
+  "id": "core:arc_bolt",
+  "kind": "projectile",
+  "name": "Tesla Arc Bolt",
+  "visual": "arc",
+  "color": "#9fdcff",
+  "speed": 0,
+  "radius": 0,
+  "assets": {}
+}

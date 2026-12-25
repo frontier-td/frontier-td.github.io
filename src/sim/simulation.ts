@@ -85,6 +85,7 @@ import {
 } from './world';
 import { bfsReach, cellId, findPath, type AStarResult, type Cell } from './pathfinding';
 import { RNG } from './rng';
+import { localId } from '../Game/Content/ContentIdentifier';
 
 export const FIXED_DT = 1 / 60;
 const BLOCK_SENTINEL = -2;
@@ -613,7 +614,8 @@ export class Simulation {
     this.fillOccupancy(s, id);
     this.gridVersion++;
     if (kind === 'wall') this.stats.wallsBuilt++;
-    this.emit({ type: 'place', kind: s.kind, x: fp.x, y: fp.y });
+    const placedEntity = s.kind === 'turret' ? s.config.weaponId : s.kind === 'roadway' ? s.trapType : undefined;
+    this.emit({ type: 'place', kind: s.kind, x: fp.x, y: fp.y, ...(placedEntity !== undefined ? { entityId: placedEntity } : {}) });
     return { ok: true, id, cost: check.cost, x: fp.x, y: fp.y };
   }
 
@@ -652,7 +654,7 @@ export class Simulation {
     // Let the player see fresh performance data after investing in the tower.
     s.lastMetrics = emptyMetrics();
     s.metrics = emptyMetrics();
-    this.emit({ type: 'upgrade', x: s.x, y: s.y });
+    this.emit({ type: 'upgrade', x: s.x, y: s.y, entityId: s.config.weaponId, structureKind: 'turret' });
     return { ok: true, cost };
   }
 
@@ -668,7 +670,7 @@ export class Simulation {
     this.stats.creditsSpent += cost;
     s.totalCost += cost;
     s.level = level + 1;
-    this.emit({ type: 'upgrade', x: s.x, y: s.y });
+    this.emit({ type: 'upgrade', x: s.x, y: s.y, entityId: s.trapType, structureKind: 'roadway' });
     return { ok: true, cost };
   }
 
@@ -1102,7 +1104,7 @@ export class Simulation {
     const my = cy + Math.sin(t.angle) * 0.42;
     const crit = this.rng.chance(stats.critChance);
     const damage = stats.damage * (crit ? stats.critMult : 1);
-    if (weapon.id === 'tornado_tower') {
+    if (localId(weapon.id) === 'tornado_tower') {
       // Whirlwind centred on the target: light damage plus a push away from the base for nearby ground vehicles.
       this.emit({ type: 'shot', family: 'wind', beam: false, fromX: mx, fromY: my, toX: target.x, toY: target.y, color: weapon.color });
       const victims: Enemy[] = [];
@@ -1135,7 +1137,7 @@ export class Simulation {
       if (pushed > 0 || victims.length === 0) this.emit({ type: 'impact', x: target.x, y: target.y, radius: 1.9, kind: 'wind' });
       return;
     }
-    if (weapon.id === 'ray_gun') {
+    if (localId(weapon.id) === 'ray_gun') {
       // Piercing ray: hits every enemy along a straight line out to the weapon's range.
       const dx = target.x - cx;
       const dy = target.y - cy;
@@ -1179,7 +1181,7 @@ export class Simulation {
       if (anyDealt) this.registerTurretHit(t);
       return;
     }
-    if (weapon.id === 'tesla_coil') {
+    if (localId(weapon.id) === 'tesla_coil') {
       // Chain lightning: primary hit, then jump to the nearest unhit enemies with 25% falloff per jump.
       const struck = new Set<number>();
       let current: Enemy | undefined = target;
@@ -1234,7 +1236,7 @@ export class Simulation {
       this.emit({ type: 'impact', x: target.x, y: target.y, radius: 0.22, kind });
       return;
     }
-    if (weapon.id === 'saw_blades') {
+    if (localId(weapon.id) === 'saw_blades') {
       // Launch a spinning blade in a straight line through the target; it slices every enemy along its lane.
       const dx = target.x - mx;
       const dy = target.y - my;
@@ -1358,7 +1360,7 @@ export class Simulation {
     }
 
     if (turret && !opts.isDot && totalApplied > 0) {
-      const family = WEAPONS[turret.config.weaponId].family;
+      const family = String(WEAPONS[turret.config.weaponId].family);
       const kind: DamageKind =
         family === 'laser' || family === 'plasma' || family === 'flame' || family === 'cryo' || family === 'saw' || family === 'wind' ? family : 'kinetic';
       this.emit({
@@ -1420,11 +1422,23 @@ export class Simulation {
       this.waveKilled++;
       this.waveCombat.kills++;
     }
+    let killerWeaponId: WeaponId | undefined;
     if (e.lastHitSourceId !== null) {
       const src = this.structures.get(e.lastHitSourceId);
-      if (src && src.kind === 'turret') src.kills++;
+      if (src && src.kind === 'turret') {
+        src.kills++;
+        killerWeaponId = src.config.weaponId;
+      }
     }
-    this.emit({ type: 'kill', enemyType: e.type, x: e.x, y: e.y, reward: e.reward, boss: !!e.boss });
+    this.emit({
+      type: 'kill',
+      enemyType: e.type,
+      x: e.x,
+      y: e.y,
+      reward: e.reward,
+      boss: !!e.boss,
+      ...(killerWeaponId !== undefined ? { sourceWeaponId: killerWeaponId } : {}),
+    });
     if (this.focus && this.focus.enemyId === e.id) {
       this.focus = null;
       this.emit({ type: 'focus', enemyId: null, mode: 'autonomous' });
@@ -2482,7 +2496,7 @@ export class Simulation {
         });
         if (dealt > 0) any = true;
         // Lava Coater globs stick to every vehicle they splash, coating them in burning lava.
-        if (p.weaponId === 'lava_coater' && e.alive) this.coatInLava(e, p.sourceId);
+        if (localId(p.weaponId) === 'lava_coater' && e.alive) this.coatInLava(e, p.sourceId);
         if (this.status !== 'playing') return;
       }
       if (any && turret) this.registerTurretHit(turret);
@@ -2506,6 +2520,57 @@ export class Simulation {
   // -------------------------------------------------------------------------
   // Main update
   // -------------------------------------------------------------------------
+
+  // -------------------------------------------------------------------------
+  // Controlled script hooks (mod script host). Keep validation in GameApi;
+  // these methods perform bounded gameplay operations on validated input.
+  // -------------------------------------------------------------------------
+
+  scriptDamageEnemy(enemyId: number, amount: number, opts: { armorPen?: number; source?: string } = {}): { ok: boolean; reason?: string } {
+    const e = this.enemies.get(enemyId);
+    if (!e || !e.alive) return { ok: false, reason: 'Enemy not found' };
+    this.applyDamage(e, amount, { armorPen: Math.max(0, Math.min(1, opts.armorPen ?? 0)), modifierId: 'none', sourceName: opts.source ?? 'Mod script' });
+    return { ok: true };
+  }
+
+  scriptApplyEnemyEffect(enemyId: number, effect: string, value?: number, duration?: number): { ok: boolean; reason?: string } {
+    const e = this.enemies.get(enemyId);
+    if (!e || !e.alive) return { ok: false, reason: 'Enemy not found' };
+    const seconds = Math.max(0.1, Math.min(120, duration ?? 3));
+    if (effect === 'burn' || effect === 'ignite') {
+      e.burnDps = Math.max(e.burnDps, Math.max(0.1, Math.min(1_000_000, value ?? 8)));
+      e.burnUntil = Math.max(e.burnUntil, this.time + seconds);
+      if (e.burnTick <= 0) e.burnTick = BURN_TICK;
+      return { ok: true };
+    }
+    if (effect === 'chill' || effect === 'slow') {
+      e.slowFactor = Math.min(e.slowFactor, Math.max(0.1, Math.min(1, value ?? 0.6)));
+      e.slowUntil = Math.max(e.slowUntil, this.time + seconds);
+      return { ok: true };
+    }
+    return { ok: false, reason: `Unsupported enemy effect "${effect}" (use burn, chill or slow)` };
+  }
+
+  scriptSpawnEnemy(type: EnemyType, options: { x?: number; y?: number } = {}): { ok: boolean; enemyId?: number; reason?: string } {
+    if (this.status !== 'playing') return { ok: false, reason: 'Mission is not active' };
+    if (!this.hasBase()) return { ok: false, reason: 'No base deployed' };
+    if (!ENEMIES[type]) return { ok: false, reason: `Unknown enemy type "${type}"` };
+    const base = this.getBase();
+    const candidates: Array<[number, number]> = [];
+    if (options.x !== undefined && options.y !== undefined) candidates.push([Math.floor(options.x), Math.floor(options.y)]);
+    else {
+      const cx = base.x + Math.floor(base.w / 2);
+      const cy = base.y + Math.floor(base.h / 2);
+      for (let r = 6; r <= 10; r++) {
+        candidates.push([cx - r, cy], [cx + r, cy], [cx, cy - r], [cx, cy + r]);
+      }
+    }
+    for (const [cellX, cellY] of candidates) {
+      const e = this.spawnEnemyAt(type, cellX, cellY);
+      if (e) return { ok: true, enemyId: e.id };
+    }
+    return { ok: false, reason: 'No reachable spawn point for the enemy' };
+  }
 
   update(dt: number): void {
     if (this.status !== 'playing' || this.deploying) return;

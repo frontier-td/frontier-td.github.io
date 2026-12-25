@@ -1,0 +1,27 @@
+{
+  "id": "core:field-upgrades",
+  "kind": "tree",
+  "name": "Field Upgrades",
+  "description": "Core turret upgrade research. Damage is the root technology; Fire Rate and Range branch from it.",
+  "nodes": [
+    {
+      "techRef": "core:damage",
+      "cost": 0
+    },
+    {
+      "techRef": "core:rate",
+      "prerequisites": [
+        "core:damage"
+      ],
+      "cost": 0
+    },
+    {
+      "techRef": "core:range",
+      "prerequisites": [
+        "core:damage"
+      ],
+      "cost": 0
+    }
+  ],
+  "assets": {}
+}

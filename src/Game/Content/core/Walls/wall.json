@@ -1,0 +1,9 @@
+{
+  "id": "core:wall",
+  "kind": "wall",
+  "name": "Wall",
+  "cost": 25,
+  "hp": 180,
+  "description": "Grid-aligned barrier that channels enemy routes. Only Null Saboteurs and enemy bombers can damage it.",
+  "assets": {}
+}

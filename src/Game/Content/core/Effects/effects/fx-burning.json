@@ -1,0 +1,10 @@
+{
+  "id": "core:fx-burning",
+  "kind": "effect",
+  "name": "Burning",
+  "description": "Persistent flames on a burning target.",
+  "visual": "flame",
+  "duration": 3,
+  "color": "#ff7a2f",
+  "assets": {}
+}

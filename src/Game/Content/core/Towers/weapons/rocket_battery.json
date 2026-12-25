@@ -1,0 +1,26 @@
+{
+  "id": "core:rocket_battery",
+  "kind": "weapon",
+  "name": "Rocket Battery",
+  "family": "plasma",
+  "techBand": "Explosive · Band II",
+  "cost": 150,
+  "damage": 32,
+  "fireRate": 1.15,
+  "range": 8,
+  "projectileSpeed": 8.5,
+  "splash": 1,
+  "armorPen": 0.2,
+  "critChance": 0.05,
+  "critMult": 1.5,
+  "canHitAir": false,
+  "requiresLos": false,
+  "homing": true,
+  "description": "Homing rockets that arc over walls and burst in a small blast. Reliable reach against clustered ground targets.",
+  "color": "#ff9d5c",
+  "projectileRef": "core:rocket",
+  "abilityRefs": [
+    "core:splash"
+  ],
+  "assets": {}
+}

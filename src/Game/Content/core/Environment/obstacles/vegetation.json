@@ -1,0 +1,10 @@
+{
+  "id": "core:vegetation",
+  "kind": "obstacle",
+  "name": "Dense Thicket",
+  "destructible": true,
+  "hp": 150,
+  "armour": 0.2,
+  "description": "Tangled vegetation that blocks construction and line of sight.",
+  "assets": {}
+}

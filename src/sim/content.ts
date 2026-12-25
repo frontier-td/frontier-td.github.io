@@ -1,3 +1,13 @@
+// Compatibility facade over the data-driven content registry.
+//
+// Core content is no longer hardcoded here: it is defined by JSON files under
+// src/Game/Content/core/ and registered through the shared entity managers.
+// The exports below preserve the existing gameplay API (WEAPONS, ENEMIES,
+// FRAMES, MODIFIERS, TRAP_DEFS, ...) as read-only views over the registry so
+// core and registered community/custom content are interchangeable at runtime.
+// Legacy bare core ids (e.g. `autocannon`) remain accepted as lookup aliases;
+// canonical definitions always carry namespaced ids (`core:autocannon`).
+
 import type {
   BiomeId,
   EnemyDef,
@@ -20,15 +30,92 @@ import type {
   WeaponId,
 } from './types';
 import { RNG } from './rng';
+import { coreRegistry } from '../Game/Content/coreContent';
+import { localId } from '../Game/Content/ContentIdentifier';
+import type { EnemyEntityDef, EntityRecord, TowerWeaponDef } from '../Game/Content/domainTypes';
+
+const registry = coreRegistry;
+
+function asRecord(def: object | undefined): Record<string, unknown> {
+  return (def ?? {}) as Record<string, unknown>;
+}
 
 // ---------------------------------------------------------------------------
-// Global balance constants
+// Live facades over domain managers
 // ---------------------------------------------------------------------------
 
-export const WALL_COST = 25;
-export const WALL_HP = 180;
-export const ROADWAY_COST = 40;
-export const ROADWAY_HP = 120;
+interface FacadeSource<T> {
+  resolve(key: string): T | undefined;
+  list(): T[];
+  keyOf(def: T): string;
+}
+
+function createFacade<T>(source: FacadeSource<T>): Record<string, T> {
+  const target: Record<string, T> = {};
+  return new Proxy(target, {
+    get(_t, prop) {
+      if (typeof prop !== 'string') return undefined;
+      return source.resolve(prop);
+    },
+    has(_t, prop) {
+      return typeof prop === 'string' && source.resolve(prop) !== undefined;
+    },
+    ownKeys() {
+      const keys = new Set<string>();
+      for (const def of source.list()) keys.add(source.keyOf(def));
+      return Array.from(keys);
+    },
+    getOwnPropertyDescriptor(_t, prop) {
+      if (typeof prop !== 'string') return undefined;
+      const def = source.resolve(prop);
+      if (!def) return undefined;
+      return { enumerable: true, configurable: true, writable: false, value: def };
+    },
+    set() {
+      return false;
+    },
+    deleteProperty() {
+      return false;
+    },
+  });
+}
+
+/** Core definitions are keyed by their legacy local alias; mod definitions by their full id. */
+function aliasKey(id: string): string {
+  return id.startsWith('core:') ? localId(id) : id;
+}
+
+function toWeaponDef(def: TowerWeaponDef): WeaponDef {
+  const raw = asRecord(def);
+  // Legacy facade exposes core modifier ids in bare form (`incendiary`), while
+  // the registry definition keeps the canonical reference (`core:incendiary`).
+  const innateModifier = typeof raw.innateModifier === 'string' ? aliasKey(raw.innateModifier) : undefined;
+  return { ...raw, id: def.id, innateModifier } as unknown as WeaponDef;
+}
+
+function toFrameDef(def: object): FrameDef {
+  return { ...asRecord(def), id: (def as { id: string }).id } as unknown as FrameDef;
+}
+
+function toModifierDef(def: object): ModifierDef {
+  return { ...asRecord(def), id: (def as { id: string }).id } as unknown as ModifierDef;
+}
+
+function toEnemyDef(def: EnemyEntityDef): EnemyDef {
+  const rec = asRecord(def);
+  return {
+    ...rec,
+    type: (typeof rec.type === 'string' ? rec.type : def.id) as EnemyType,
+  } as unknown as EnemyDef;
+}
+
+function toTrapDef(def: object, record: EntityRecord): TrapDef {
+  const rec = asRecord(def);
+  return {
+    ...rec,
+    id: aliasKey(record.id),
+  } as unknown as TrapDef;
+}
 
 export interface TrapDef {
   id: TrapKind;
@@ -38,62 +125,84 @@ export interface TrapDef {
   short: string;
   description: string;
   tags: string[];
+  behaviour?: string;
+  upgradeable?: boolean;
+  order?: number;
 }
 
-/** Drivable traps. Vehicles cross all of them like open ground, so they never block a route. */
-export const TRAP_DEFS: Record<TrapKind, TrapDef> = {
-  roadway: {
-    id: 'roadway',
-    name: 'Vanishing Roadway',
-    cost: ROADWAY_COST,
-    hp: ROADWAY_HP,
-    short: 'Snaps every 5th vehicle early on, slowing to every 10th later. Upgrades hold back the slowdown.',
-    description:
-      'A road plate that vanishes under the next vehicles and snaps them out of the convoy — every 5th vehicle at first, slowing to every 10th from wave 11. Even bosses count. Put it on a narrow path to catch whole columns; upgrades keep the snap rate higher for longer.',
-    tags: ['Snaps any vehicle', 'Upgrades reduce slowdown'],
+export const WEAPONS: Record<WeaponId, WeaponDef> = createFacade<WeaponDef>({
+  resolve: (key) => {
+    const def = registry.towers.getWeapon(key);
+    return def ? toWeaponDef(def) : undefined;
   },
-  tar_pit: {
-    id: 'tar_pit',
-    name: 'Tar Pit',
-    cost: 30,
-    hp: 100,
-    short: 'Sticky tar that halves the speed of ground vehicles.',
-    description:
-      'A pool of thick tar that clings to ground vehicles and halves their speed. Put it on a narrow path to bunch enemies up for your towers.',
-    tags: ['Slows 50%', 'Passive'],
-  },
-  caltrops: {
-    id: 'caltrops',
-    name: 'Spike Strip',
-    cost: 35,
-    hp: 100,
-    short: 'Punctures and slows the next ground vehicle.',
-    description:
-      'A hidden spike strip that punctures and slows the next ground vehicle to cross it. Perfect for narrow approaches where vehicles must pass one by one.',
-    tags: ['Heavy damage', 'Re-arms'],
-  },
-  magnet_mine: {
-    id: 'magnet_mine',
-    name: 'Magnet Mine',
-    cost: 55,
-    hp: 120,
-    short: 'Blasts nearby ground vehicles and throws survivors back.',
-    description:
-      'Detonates when a ground vehicle passes, blasting nearby vehicles and throwing survivors back. Best on narrow approaches; bosses resist the throw.',
-    tags: ['Area blast', 'Knockback'],
-  },
-};
+  list: () => registry.towers.weapons().map(toWeaponDef),
+  keyOf: (def) => aliasKey(def.id),
+}) as unknown as Record<WeaponId, WeaponDef>;
 
-export const TRAP_ORDER: TrapKind[] = ['roadway', 'tar_pit', 'caltrops', 'magnet_mine'];
-export const AIRBASE_COST = 500;
-export const AIRBASE_HP = 650;
-export const AIRBASE_W = 4;
-export const AIRBASE_H = 3;
-export const AIRCRAFT_COST = 160;
-export const AIRCRAFT_CAPACITY = 3;
-export const AIRCRAFT_UPKEEP = 5;
+export const FRAMES: Record<FrameId, FrameDef> = createFacade<FrameDef>({
+  resolve: (key) => {
+    const def = registry.towers.getFrame(key);
+    return def ? toFrameDef(def) : undefined;
+  },
+  list: () => registry.towers.frames().map(toFrameDef),
+  keyOf: (def) => aliasKey(def.id),
+}) as unknown as Record<FrameId, FrameDef>;
+
+export const MODIFIERS: Record<ModifierId, ModifierDef> = createFacade<ModifierDef>({
+  resolve: (key) => {
+    const def = registry.towers.getModifier(key);
+    return def ? toModifierDef(def) : undefined;
+  },
+  list: () => registry.towers.modifiers().map(toModifierDef),
+  keyOf: (def) => aliasKey(def.id),
+}) as unknown as Record<ModifierId, ModifierDef>;
+
+export const ENEMIES: Record<EnemyType, EnemyDef> = createFacade<EnemyDef>({
+  resolve: (key) => {
+    const def = registry.enemies.getEnemy(key);
+    return def ? toEnemyDef(def) : undefined;
+  },
+  list: () => registry.enemies.enemies().map(toEnemyDef),
+  keyOf: (def) => aliasKey(def.type),
+}) as unknown as Record<EnemyType, EnemyDef>;
+
+export const TRAP_DEFS: Record<TrapKind, TrapDef> = createFacade<TrapDef>({
+  resolve: (key) => {
+    const record = registry.traps.getRecord(key);
+    return record ? toTrapDef(record.def, record) : undefined;
+  },
+  list: () => registry.traps.allRecords().map((r) => toTrapDef(r.def, r)),
+  keyOf: (def) => String(def.id),
+}) as unknown as Record<TrapKind, TrapDef>;
+
+// ---------------------------------------------------------------------------
+// Balance constants read from core JSON definitions
+// ---------------------------------------------------------------------------
+
+const wallDef = registry.walls.getWall('core:wall');
+const airbaseDef = registry.walls.getAirbase('core:airbase');
+const aircraftDef = registry.vehicles.getAircraft('core:interceptor');
+const roadwayDef = registry.traps.get('core:roadway');
+const lavaCoat = registry.abilities.get('core:lava_coat');
+const lavaParams = (lavaCoat?.parameters ?? {}) as { dps?: number; duration?: number };
+
+export const WALL_COST = Number(wallDef?.cost ?? 25);
+export const WALL_HP = Number(wallDef?.hp ?? 180);
+export const ROADWAY_COST = Number(roadwayDef?.cost ?? 40);
+export const ROADWAY_HP = Number(roadwayDef?.hp ?? 120);
+
+export const AIRBASE_COST = Number(airbaseDef?.cost ?? 500);
+export const AIRBASE_HP = Number(airbaseDef?.hp ?? 650);
+export const AIRBASE_W = Number(airbaseDef?.w ?? 4);
+export const AIRBASE_H = Number(airbaseDef?.h ?? 3);
+export const AIRCRAFT_COST = Number(aircraftDef?.cost ?? 160);
+export const AIRCRAFT_CAPACITY = Number(aircraftDef?.capacity ?? 3);
+export const AIRCRAFT_UPKEEP = Number(aircraftDef?.upkeep ?? 5);
 export const MAX_UPGRADE_LEVEL = 3;
 export const SELL_REFUND = 0.5;
+
+export const LAVA_COAT_DPS = Number(lavaParams.dps ?? 16);
+export const LAVA_COAT_DURATION = Number(lavaParams.duration ?? 5);
 
 export const POLICY_OPTIONS: { id: Policy; name: string; description: string }[] = [
   { id: 'closest', name: 'Closest', description: 'Engage the nearest eligible enemy.' },
@@ -104,353 +213,57 @@ export const POLICY_OPTIONS: { id: Policy; name: string; description: string }[]
 ];
 
 // ---------------------------------------------------------------------------
-// Tower components
+// Research techs (UPGRADE_INFO)
 // ---------------------------------------------------------------------------
 
-export const FRAMES: Record<FrameId, FrameDef> = {
-  sentry: {
-    id: 'sentry',
-    name: 'Sentry Frame',
-    cost: 60,
-    hp: 180,
-    damageMult: 1,
-    rateMult: 1,
-    rangeMult: 1,
-    turnRate: 7.5,
-    description: 'Balanced 1×1 mount. Cheap, quick to turn, no modifiers.',
-  },
-  bastion: {
-    id: 'bastion',
-    name: 'Bastion Frame',
-    cost: 120,
-    hp: 340,
-    damageMult: 1.2,
-    rateMult: 0.95,
-    rangeMult: 1.1,
-    turnRate: 5.5,
-    description: 'Armoured heavy mount. +20% damage, +10% range, slower tracking.',
-  },
-  aegis: {
-    id: 'aegis',
-    name: 'Aegis Frame',
-    cost: 110,
-    hp: 250,
-    damageMult: 0.9,
-    rateMult: 1.15,
-    rangeMult: 1.3,
-    turnRate: 9.5,
-    description: 'Long-range fire-control mount. +30% range, +15% fire rate.',
-  },
-};
+export interface UpgradeInfo {
+  name: string;
+  effect: string;
+  perLevel: number;
+}
 
-export const WEAPONS: Record<WeaponId, WeaponDef> = {
-  autocannon: {
-    id: 'autocannon',
-    name: 'Autocannon',
-    family: 'kinetic',
-    techBand: 'Kinetic · Band I',
-    cost: 80,
-    damage: 13,
-    fireRate: 4.2,
-    range: 6.0,
-    projectileSpeed: 22,
-    splash: 0,
-    armorPen: 0.1,
-    critChance: 0.06,
-    critMult: 1.6,
-    canHitAir: true,
-    requiresLos: true,
-    homing: true,
-    description: 'Rapid tracer fire. Reliable against swarm, scouts and aircraft.',
-    color: '#ffd166',
-  },
-  railcannon: {
-    id: 'railcannon',
-    name: 'Rail Cannon',
-    family: 'kinetic',
-    techBand: 'Kinetic · Band III',
-    cost: 160,
-    damage: 78,
-    fireRate: 0.5,
-    range: 10.5,
-    projectileSpeed: 38,
-    splash: 0,
-    armorPen: 0.5,
-    critChance: 0.2,
-    critMult: 2.0,
-    canHitAir: false,
-    requiresLos: true,
-    homing: true,
-    description: 'Long-range armour piercer. Cannot track aircraft. Excels at siege and boss components.',
-    color: '#ffb347',
-  },
-  pulse_laser: {
-    id: 'pulse_laser',
-    name: 'Pulse Laser',
-    family: 'laser',
-    techBand: 'Laser · Band II',
-    cost: 140,
-    damage: 8,
-    fireRate: 7.5,
-    range: 7.0,
-    projectileSpeed: 0,
-    splash: 0,
-    armorPen: 0.3,
-    critChance: 0.08,
-    critMult: 1.7,
-    canHitAir: true,
-    requiresLos: true,
-    homing: false,
-    description: 'Instant beam. Shreds shields and light armour; strong anti-air.',
-    color: '#5fe3ff',
-    airSpecialist: true,
-  },
-  plasma_mortar: {
-    id: 'plasma_mortar',
-    name: 'Plasma Mortar',
-    family: 'plasma',
-    techBand: 'Plasma · Band I',
-    cost: 190,
-    damage: 42,
-    fireRate: 0.7,
-    range: 8.5,
-    projectileSpeed: 9,
-    splash: 1.9,
-    armorPen: 0.15,
-    critChance: 0.03,
-    critMult: 1.5,
-    canHitAir: false,
-    requiresLos: false,
-    homing: false,
-    description: 'Lobbed plasma shell. Arcs over walls and explodes in an area. Ground targets only.',
-    color: '#c77dff',
-  },
-  flamethrower: {
-    id: 'flamethrower',
-    name: 'Flamethrower',
-    family: 'flame',
-    techBand: 'Incendiary · Band I',
-    cost: 90,
-    damage: 6,
-    fireRate: 7.5,
-    range: 4.0,
-    projectileSpeed: 15,
-    splash: 0.85,
-    armorPen: 0.15,
-    critChance: 0.02,
-    critMult: 1.3,
-    canHitAir: false,
-    requiresLos: true,
-    homing: true,
-    description: 'Short-range cone of burning fuel. Washes groups in fire and leaves them burning. Ground only.',
-    color: '#ff7a2f',
-    innateModifier: 'incendiary',
-  },
-  cryo_emitter: {
-    id: 'cryo_emitter',
-    name: 'Cryo Emitter',
-    family: 'cryo',
-    techBand: 'Cryo · Band I',
-    cost: 100,
-    damage: 4.5,
-    fireRate: 5,
-    range: 5.8,
-    projectileSpeed: 0,
-    splash: 0,
-    armorPen: 0.25,
-    critChance: 0.02,
-    critMult: 1.2,
-    canHitAir: true,
-    requiresLos: true,
-    homing: false,
-    description: 'Freezing beam. Light damage, but chills targets to 55% speed so walls and guns can finish them. Tracks aircraft.',
-    color: '#8fe9ff',
-    innateModifier: 'cryo',
-    airSpecialist: true,
-  },
-  saw_blades: {
-    id: 'saw_blades',
-    name: 'Saw Blade Launcher',
-    family: 'saw',
-    techBand: 'Saw · Band I',
-    cost: 95,
-    damage: 18,
-    fireRate: 1.5,
-    range: 5.8,
-    projectileSpeed: 12,
-    splash: 0,
-    armorPen: 0.35,
-    critChance: 0.1,
-    critMult: 1.5,
-    canHitAir: false,
-    requiresLos: true,
-    homing: false,
-    description: 'Spins out a serrated blade that slices through every enemy in its lane. Damage upgrades fit hardened and diamond-tipped teeth. Ground only.',
-    color: '#e8f1f5',
-  },
-  tesla_coil: {
-    id: 'tesla_coil',
-    name: 'Tesla Coil',
-    family: 'laser',
-    techBand: 'Arc · Band II',
-    cost: 120,
-    damage: 27,
-    fireRate: 1.7,
-    range: 5.4,
-    projectileSpeed: 0,
-    splash: 0,
-    armorPen: 0.2,
-    critChance: 0.05,
-    critMult: 1.5,
-    canHitAir: true,
-    requiresLos: true,
-    homing: false,
-    description: 'Chain lightning arcs from the primary target to up to three more enemies within 2.8 cells, losing 25% damage per jump. Tracks aircraft.',
-    color: '#9fdcff',
-    airSpecialist: true,
-  },
-  rocket_battery: {
-    id: 'rocket_battery',
-    name: 'Rocket Battery',
-    family: 'plasma',
-    techBand: 'Explosive · Band II',
-    cost: 150,
-    damage: 32,
-    fireRate: 1.15,
-    range: 8.0,
-    projectileSpeed: 8.5,
-    splash: 1.0,
-    armorPen: 0.2,
-    critChance: 0.05,
-    critMult: 1.5,
-    canHitAir: false,
-    requiresLos: false,
-    homing: true,
-    description: 'Homing rockets that arc over walls and burst in a small blast. Reliable reach against clustered ground targets.',
-    color: '#ff9d5c',
-  },
-  ray_gun: {
-    id: 'ray_gun',
-    name: 'Ray Gun',
-    family: 'laser',
-    techBand: 'Ray · Band II',
-    cost: 130,
-    damage: 24,
-    fireRate: 2.4,
-    range: 7.4,
-    projectileSpeed: 0,
-    splash: 0,
-    armorPen: 0.3,
-    critChance: 0.08,
-    critMult: 1.6,
-    canHitAir: true,
-    requiresLos: true,
-    homing: false,
-    description: 'Fires a piercing ray that scorches every enemy in a straight line, dealing 75% damage after the first. Can sweep aircraft.',
-    color: '#7dffb2',
-  },
-  tornado_tower: {
-    id: 'tornado_tower',
-    name: 'Tornado Tower',
-    family: 'wind',
-    techBand: 'Storm · Band II',
-    cost: 110,
-    damage: 5,
-    fireRate: 0.8,
-    range: 5.2,
-    projectileSpeed: 0,
-    splash: 2.0,
-    armorPen: 0.1,
-    critChance: 0,
-    critMult: 1,
-    canHitAir: false,
-    requiresLos: false,
-    homing: false,
-    description: 'Summons a whirlwind that lifts nearby ground vehicles (not the Colossus) and carries them back away from the base. Damage upgrades strengthen the winds and push further.',
-    color: '#9ff5e3',
-  },
-  lava_coater: {
-    id: 'lava_coater',
-    name: 'Lava Coater',
-    family: 'flame',
-    techBand: 'Magma · Band II',
-    cost: 160,
-    damage: 20,
-    fireRate: 0.8,
-    range: 7.0,
-    projectileSpeed: 8.5,
-    splash: 1.15,
-    armorPen: 0.2,
-    critChance: 0.03,
-    critMult: 1.4,
-    canHitAir: false,
-    requiresLos: false,
-    homing: false,
-    description: 'Lobs a glob of molten rock that splashes the target and nearby vehicles, coating them in lava for 16 damage/s over 5s on top of impact damage. Ground only.',
-    color: '#ff5a1f',
-  },
-};
+function buildUpgradeInfo(): Record<'damage' | 'rate' | 'range', UpgradeInfo> {
+  const fallback: Record<'damage' | 'rate' | 'range', UpgradeInfo> = {
+    damage: { name: 'Damage', effect: '+18% damage per level', perLevel: 0.18 },
+    rate: { name: 'Fire Rate', effect: '+9% fire rate per level', perLevel: 0.09 },
+    range: { name: 'Range', effect: '+6% range per level', perLevel: 0.06 },
+  };
+  const out = { ...fallback };
+  for (const tech of registry.research.techs()) {
+    const key = localId(tech.id);
+    if (key === 'damage' || key === 'rate' || key === 'range') {
+      out[key] = { name: tech.name, effect: tech.effect.label, perLevel: tech.effect.perLevel };
+    }
+  }
+  return out;
+}
 
-/** Lava Coater burn: strong, sticky damage-over-time that refreshes on every hit. */
-export const LAVA_COAT_DPS = 16;
-export const LAVA_COAT_DURATION = 5;
+export const UPGRADE_INFO: Record<'damage' | 'rate' | 'range', UpgradeInfo> = buildUpgradeInfo();
 
-export const MODIFIERS: Record<ModifierId, ModifierDef> = {
-  none: {
-    id: 'none',
-    name: 'Standard Load',
-    cost: 0,
-    damageMult: 1,
-    burnDps: 0,
-    burnDuration: 0,
-    slowFactor: 1,
-    slowDuration: 0,
-    description: 'No elemental payload.',
-  },
-  incendiary: {
-    id: 'incendiary',
-    name: 'Incendiary',
-    cost: 45,
-    damageMult: 0.92,
-    burnDps: 7,
-    burnDuration: 3,
-    slowFactor: 1,
-    slowDuration: 0,
-    description: '−8% impact damage. Ignites targets for 7 damage/s over 3s.',
-  },
-  cryo: {
-    id: 'cryo',
-    name: 'Cryogenic',
-    cost: 45,
-    damageMult: 0.85,
-    burnDps: 0,
-    burnDuration: 0,
-    slowFactor: 0.55,
-    slowDuration: 1.6,
-    description: '−15% impact damage. Chills targets to 55% speed for 1.6s.',
-  },
-};
+const DEFAULT_SAW_BLADE_TIERS: string[] = ['Serrated Teeth', 'Hardened Blades', 'Diamond-Tipped Blades'];
 
-export const UPGRADE_INFO: Record<'damage' | 'rate' | 'range', { name: string; effect: string; perLevel: number }> = {
-  damage: { name: 'Damage', effect: '+18% damage per level', perLevel: 0.18 },
-  rate: { name: 'Fire Rate', effect: '+9% fire rate per level', perLevel: 0.09 },
-  range: { name: 'Range', effect: '+6% range per level', perLevel: 0.06 },
-};
+function sawBladeTiers(weaponId: string): string[] {
+  const weapon = WEAPONS[weaponId];
+  const tiers = weapon && Array.isArray(weapon.upgradePath) ? (weapon.upgradePath as string[]) : null;
+  return tiers && tiers.length > 0 ? tiers : DEFAULT_SAW_BLADE_TIERS;
+}
 
-/** Saw-blade damage tiers: each damage upgrade also hardens the blade and adds armour penetration. */
-export const SAW_BLADE_TIERS = ['Serrated Teeth', 'Hardened Blades', 'Diamond-Tipped Blades'] as const;
+/** Public read-only snapshot of the saw-blade damage tiers (for tests and UI legend). */
+export const SAW_BLADE_TIERS: string[] = sawBladeTiers('saw_blades');
 
 export function upgradeDisplayName(weaponId: WeaponId, key: 'damage' | 'rate' | 'range', currentLevel: number): string {
-  if (weaponId === 'saw_blades' && key === 'damage') {
-    if (currentLevel <= 0) return `Damage · ${SAW_BLADE_TIERS[0]}`;
-    return SAW_BLADE_TIERS[Math.min(2, currentLevel - 1)];
+  if (localId(weaponId) === 'saw_blades' && key === 'damage') {
+    const tiers = sawBladeTiers(weaponId);
+    if (currentLevel <= 0) return `Damage · ${tiers[0]}`;
+    return tiers[Math.min(tiers.length - 1, currentLevel - 1)];
   }
   return UPGRADE_INFO[key].name;
 }
 
 export function upgradeDisplayEffect(weaponId: WeaponId, key: 'damage' | 'rate' | 'range', currentLevel: number): string {
-  if (weaponId === 'saw_blades' && key === 'damage') {
-    const next = SAW_BLADE_TIERS[Math.min(2, currentLevel)];
+  if (localId(weaponId) === 'saw_blades' && key === 'damage') {
+    const tiers = sawBladeTiers(weaponId);
+    const next = tiers[Math.min(tiers.length - 1, currentLevel)];
     return currentLevel <= 0
       ? `+18% damage: fit ${next.toLowerCase()} (+10% armour penetration)`
       : `+18% damage: upgrade to ${next} (+10% armour penetration)`;
@@ -484,15 +297,49 @@ export interface EnemyMovementProfile {
   obstacleBreaker: boolean;
 }
 
-export const ENEMY_MOVEMENT: Record<EnemyType, EnemyMovementProfile> = {
-  scout: { cls: 'light', congestion: 0.95, evaluatePeriod: 1.25, jitter: 0.2, obstacleBreaker: false },
-  swarm: { cls: 'swarm', congestion: 1.15, evaluatePeriod: 1.6, jitter: 0.24, obstacleBreaker: false },
-  tank: { cls: 'heavy', congestion: 0.45, evaluatePeriod: 2.4, jitter: 0.1, obstacleBreaker: false },
+const DEFAULT_MOVEMENT: Record<MobilityClass, EnemyMovementProfile> = {
+  light: { cls: 'light', congestion: 0.95, evaluatePeriod: 1.25, jitter: 0.2, obstacleBreaker: false },
+  heavy: { cls: 'heavy', congestion: 0.45, evaluatePeriod: 2.4, jitter: 0.1, obstacleBreaker: false },
   siege: { cls: 'siege', congestion: 0.28, evaluatePeriod: 2.7, jitter: 0.08, obstacleBreaker: true },
-  saboteur: { cls: 'engineer', congestion: 0.7, evaluatePeriod: 1.8, jitter: 0.14, obstacleBreaker: false },
-  bomber: { cls: 'air', congestion: 0, evaluatePeriod: 99, jitter: 0, obstacleBreaker: false },
-  colossus: { cls: 'boss', congestion: 0.18, evaluatePeriod: 3, jitter: 0.06, obstacleBreaker: true },
+  swarm: { cls: 'swarm', congestion: 1.15, evaluatePeriod: 1.6, jitter: 0.24, obstacleBreaker: false },
+  engineer: { cls: 'engineer', congestion: 0.7, evaluatePeriod: 1.8, jitter: 0.14, obstacleBreaker: false },
+  air: { cls: 'air', congestion: 0, evaluatePeriod: 99, jitter: 0, obstacleBreaker: false },
+  boss: { cls: 'boss', congestion: 0.18, evaluatePeriod: 3, jitter: 0.06, obstacleBreaker: true },
 };
+
+/** Movement profile for any registered enemy (core, community or custom). */
+export function enemyMovement(type: EnemyType): EnemyMovementProfile {
+  const def = registry.enemies.getEnemy(type);
+  if (def?.movement) {
+    const cls = def.movement.cls as MobilityClass;
+    return {
+      cls,
+      congestion: def.movement.congestion,
+      evaluatePeriod: def.movement.evaluatePeriod,
+      jitter: def.movement.jitter,
+      obstacleBreaker: def.movement.obstacleBreaker,
+    };
+  }
+  if (def?.air) return DEFAULT_MOVEMENT.air;
+  return DEFAULT_MOVEMENT.light;
+}
+
+export const ENEMY_MOVEMENT: Record<EnemyType, EnemyMovementProfile> = new Proxy({} as Record<EnemyType, EnemyMovementProfile>, {
+  get(_t, prop) {
+    if (typeof prop !== 'string') return undefined;
+    return enemyMovement(prop);
+  },
+  has(_t, prop) {
+    return typeof prop === 'string' && registry.enemies.getEnemy(prop) !== undefined;
+  },
+  ownKeys() {
+    return registry.enemies.enemies().map((def) => aliasKey(def.id));
+  },
+  getOwnPropertyDescriptor(_t, prop) {
+    if (typeof prop !== 'string' || !registry.enemies.getEnemy(prop)) return undefined;
+    return { enumerable: true, configurable: true, value: enemyMovement(prop) };
+  },
+});
 
 /**
  * Multiplier applied to movement / A* cost when a unit crosses rough terrain.
@@ -513,7 +360,9 @@ const ROUGH_COSTS: Record<MobilityClass, readonly number[]> = {
 export function terrainMoveCost(type: EnemyType, biome: BiomeId, terrain: TerrainKind): number | null {
   if (terrain === 0) return 1;
   if (terrain === 2) return null;
-  return ROUGH_COSTS[ENEMY_MOVEMENT[type].cls][biome];
+  const cls = enemyMovement(type).cls;
+  const row = ROUGH_COSTS[cls] ?? ROUGH_COSTS.light;
+  return row[biome] ?? row[0];
 }
 
 /** Movement-speed multiplier while a unit is standing in rough terrain. */
@@ -524,7 +373,10 @@ export function terrainSpeedFactor(type: EnemyType, biome: BiomeId, terrain: Ter
 }
 
 export function turretCost(config: TurretConfig): number {
-  return FRAMES[config.frameId].cost + WEAPONS[config.weaponId].cost + MODIFIERS[config.modifierId].cost;
+  const frame = FRAMES[config.frameId];
+  const weapon = WEAPONS[config.weaponId];
+  const modifier = MODIFIERS[config.modifierId];
+  return (frame?.cost ?? 0) + (weapon?.cost ?? 0) + (modifier?.cost ?? 0);
 }
 
 export function turretUpkeep(totalCost: number): number {
@@ -536,10 +388,14 @@ export function upgradeCost(totalCost: number, currentLevel: number): number {
 }
 
 export function computeTurretStats(config: TurretConfig, upgrades: TurretUpgrades): TurretStats {
-  const frame = FRAMES[config.frameId];
+  const frame = FRAMES[config.frameId] ?? FRAMES.sentry;
   const weapon = WEAPONS[config.weaponId];
+  if (!weapon) {
+    throw new Error(`Unknown tower weapon "${config.weaponId}"`);
+  }
   // Specialised weapons carry their own elemental payload (flamethrower burns, cryo emitter chills).
-  const modifier = MODIFIERS[weapon.innateModifier ?? config.modifierId];
+  const chosenModifier = MODIFIERS[weapon.innateModifier ?? config.modifierId] ?? MODIFIERS.none;
+  const modifier = chosenModifier ?? { damageMult: 1, burnDps: 0, burnDuration: 0, slowFactor: 1, slowDuration: 0 };
   const dmgMult = frame.damageMult * modifier.damageMult * (1 + UPGRADE_INFO.damage.perLevel * upgrades.damage);
   const rateMult = frame.rateMult * (1 + UPGRADE_INFO.rate.perLevel * upgrades.rate);
   const rangeMult = frame.rangeMult * (1 + UPGRADE_INFO.range.perLevel * upgrades.range);
@@ -551,7 +407,7 @@ export function computeTurretStats(config: TurretConfig, upgrades: TurretUpgrade
     range: weapon.range * rangeMult,
     projectileSpeed: weapon.projectileSpeed,
     splash: weapon.splash,
-    armorPen: weapon.armorPen + (weapon.id === 'saw_blades' ? upgrades.damage * 0.1 : 0),
+    armorPen: weapon.armorPen + (localId(weapon.id) === 'saw_blades' ? upgrades.damage * 0.1 : 0),
     critChance: weapon.critChance,
     critMult: weapon.critMult,
     canHitAir: weapon.canHitAir,
@@ -567,231 +423,30 @@ export function computeTurretStats(config: TurretConfig, upgrades: TurretUpgrade
 }
 
 // ---------------------------------------------------------------------------
-// Enemies
+// Wave planning (core roster plus registered community/custom enemies)
 // ---------------------------------------------------------------------------
 
-export const ENEMIES: Record<EnemyType, EnemyDef> = {
-  scout: {
-    type: 'scout',
-    name: 'Jackal Scout',
-    role: 'Light Recon',
-    hp: 46,
-    speed: 2.25,
-    armor: 0,
-    reward: 12,
-    baseDamage: 7,
-    attackInterval: 1.0,
-    attackRange: 1.4,
-    size: 0.72,
-    air: false,
-    saboteur: false,
-    threat: 1,
-    description: 'Fast reconnaissance bike. Rushes the base in loose packs.',
-    ability: 'High speed. Slows down when queued behind heavier vehicles.',
-    vulnerabilities: 'All weapons. Crowd-control and area damage.',
-    wallDamage: 0,
-    wallInterval: 1,
-    bombDamage: 0,
-    bombInterval: 1,
-    bombRadius: 0,
-  },
-  swarm: {
-    type: 'swarm',
-    name: 'Mite Drone',
-    role: 'Swarm',
-    hp: 24,
-    speed: 2.7,
-    armor: 0,
-    reward: 6,
-    baseDamage: 4,
-    attackInterval: 0.8,
-    attackRange: 1.35,
-    size: 0.5,
-    air: false,
-    saboteur: false,
-    threat: 1,
-    description: 'Expendable drone that overwhelms defences through numbers and congestion.',
-    ability: 'Very fast, very fragile. Packs tightly in corridors.',
-    vulnerabilities: 'Autocannons, plasma splash, incendiary, cryo.',
-    wallDamage: 0,
-    wallInterval: 1,
-    bombDamage: 0,
-    bombInterval: 1,
-    bombRadius: 0,
-  },
-  tank: {
-    type: 'tank',
-    name: 'Bulwark Tank',
-    role: 'Heavy Assault',
-    hp: 260,
-    speed: 0.95,
-    armor: 0.35,
-    reward: 46,
-    baseDamage: 26,
-    attackInterval: 1.4,
-    attackRange: 1.5,
-    size: 0.95,
-    air: false,
-    saboteur: false,
-    threat: 3,
-    description: 'Armoured main battle tank built to absorb fire and lead columns.',
-    ability: '35% armour. Its slow speed creates queues behind it in narrow corridors.',
-    vulnerabilities: 'Rail Cannon, Pulse Laser, armour-piercing and plasma.',
-    wallDamage: 0,
-    wallInterval: 1,
-    bombDamage: 0,
-    bombInterval: 1,
-    bombRadius: 0,
-  },
-  siege: {
-    type: 'siege',
-    name: 'Manticore Siege',
-    role: 'Siege Artillery',
-    hp: 560,
-    speed: 0.6,
-    armor: 0.45,
-    reward: 90,
-    baseDamage: 46,
-    attackInterval: 2.2,
-    attackRange: 2.6,
-    size: 1.1,
-    air: false,
-    saboteur: false,
-    threat: 5,
-    description: 'Self-propelled siege gun. Opens fire on the base from two cells away.',
-    ability: '45% armour. Stops early and bombards from range, blocking the corridor behind it.',
-    vulnerabilities: 'Rail Cannon, focused fire, plasma mortar.',
-    wallDamage: 0,
-    wallInterval: 1,
-    bombDamage: 0,
-    bombInterval: 1,
-    bombRadius: 0,
-  },
-  saboteur: {
-    type: 'saboteur',
-    name: 'Null Saboteur',
-    role: 'Wall Breacher',
-    hp: 90,
-    speed: 1.9,
-    armor: 0.1,
-    reward: 40,
-    baseDamage: 12,
-    attackInterval: 1.2,
-    attackRange: 1.4,
-    size: 0.72,
-    air: false,
-    saboteur: true,
-    threat: 3,
-    description: 'Fast combat engineer carrying thermal cutting charges.',
-    ability: 'Paths straight through wall lines and cuts walls open. Walls are otherwise immune to ground forces.',
-    vulnerabilities: 'Focus fire, cryo, anything that stops it before it reaches the wall.',
-    wallDamage: 26,
-    wallInterval: 0.8,
-    bombDamage: 0,
-    bombInterval: 1,
-    bombRadius: 0,
-  },
-  bomber: {
-    type: 'bomber',
-    name: 'Vulture Bomber',
-    role: 'Air Raider',
-    hp: 150,
-    speed: 1.75,
-    armor: 0.15,
-    reward: 65,
-    baseDamage: 20,
-    attackInterval: 1.5,
-    attackRange: 2.2,
-    size: 1.0,
-    air: true,
-    saboteur: false,
-    threat: 4,
-    description: 'Ground-attack aircraft that ignores walls and terrain.',
-    ability: 'Flies straight to the base. Drops breaching bombs on nearby walls. Only appears when aircraft are enabled.',
-    vulnerabilities: 'Autocannon and Pulse Laser. Rail Cannon and Plasma Mortar cannot hit air.',
-    wallDamage: 0,
-    wallInterval: 1,
-    bombDamage: 45,
-    bombInterval: 3.5,
-    bombRadius: 4.5,
-  },
-  colossus: {
-    type: 'colossus',
-    name: 'Siege Colossus',
-    role: 'BOSS · Mobile Fortress',
-    hp: 1900,
-    speed: 0.45,
-    armor: 0.22,
-    reward: 700,
-    baseDamage: 50,
-    attackInterval: 2.6,
-    attackRange: 2.6,
-    size: 2.4,
-    air: false,
-    saboteur: false,
-    threat: 10,
-    description: 'A rolling fortress with independently targetable systems. Every five waves it leads the assault.',
-    ability: 'Shield Generator reduces incoming damage by 25%. The Siege Cannon bombards the base. The Drive Engine sets its pace.',
-    vulnerabilities: 'Select a component on the battlefield (or in this panel) and issue FOCUS FIRE. Destroying components strips its defences.',
-    wallDamage: 0,
-    wallInterval: 1,
-    bombDamage: 0,
-    bombInterval: 1,
-    bombRadius: 0,
-    boss: {
-      name: 'Siege Colossus',
-      title: 'Mobile Fortress',
-      components: [
-        {
-          id: 'engine',
-          name: 'Drive Engine',
-          ox: -0.58,
-          oy: 0.52,
-          radius: 0.44,
-          hp: 300,
-          effect: 'engine',
-          effectLabel: 'Destroyed: halves movement speed.',
-          description: 'Propulsion plant. A crippled engine leaves the Colossus crawling in kill zones.',
-        },
-        {
-          id: 'shield',
-          name: 'Shield Generator',
-          ox: 0.42,
-          oy: -0.62,
-          radius: 0.4,
-          hp: 260,
-          effect: 'shield',
-          effectLabel: 'Active: −25% damage taken by the hull and other components. Destroy it to remove the shield.',
-          description: 'Projects a layered energy shield around the fortress.',
-        },
-        {
-          id: 'cannon',
-          name: 'Siege Cannon',
-          ox: 0.58,
-          oy: 0.5,
-          radius: 0.42,
-          hp: 280,
-          effect: 'cannon',
-          effectLabel: 'Destroyed: −50% base damage.',
-          description: 'Main bombardment battery. Disabling it protects the base.',
-        },
-        {
-          id: 'core',
-          name: 'Reactor Core',
-          ox: 0,
-          oy: 0,
-          radius: 0.34,
-          hp: 360,
-          effect: 'core',
-          effectLabel: 'Destroyed: detonates for 25% of the Colossus\'s maximum health and collapses the shield.',
-          description: 'Exposed power core at the heart of the hull.',
-        },
-      ],
-    },
-  },
-};
+const CORE_ENEMY_ORDER = ['scout', 'swarm', 'saboteur', 'tank', 'siege', 'bomber', 'colossus'];
 
-export const ENEMY_ORDER: EnemyType[] = ['scout', 'swarm', 'saboteur', 'tank', 'siege', 'bomber', 'colossus'];
+/** Core order stays as legacy bare ids; registered mod enemies append their canonical ids. */
+export const ENEMY_ORDER: EnemyType[] = [...CORE_ENEMY_ORDER];
+
+/** Registered enemies outside the core roster, in registration order. */
+function extraEnemyIds(): string[] {
+  const core = new Set(CORE_ENEMY_ORDER.map((id) => `core:${id}`));
+  return registry.enemies
+    .allRecords()
+    .filter((r) => !core.has(r.id))
+    .map((r) => r.id);
+}
+
+export function refreshContentFacades(): void {
+  const extras = extraEnemyIds();
+  ENEMY_ORDER.length = 0;
+  ENEMY_ORDER.push(...CORE_ENEMY_ORDER, ...extras);
+  TRAP_ORDER.length = 0;
+  TRAP_ORDER.push(...registry.traps.ordered().map((t) => aliasKey(t.id) as TrapKind));
+}
 
 /**
  * Hit points and damage multiplier for an enemy spawned on a given wave.
@@ -819,7 +474,7 @@ export function planWave(wave: number, rules: GameRules): WavePreview {
   const boss = wave % 5 === 0;
   if (boss) {
     // Boss waves are about the Colossus: trim its escort so the player can focus fire and breathe between waves.
-    for (const type of ENEMY_ORDER) {
+    for (const type of CORE_ENEMY_ORDER) {
       if (type === 'colossus') continue;
       const n = counts[type] ?? 0;
       if (n > 0) counts[type] = Math.max(1, Math.round(n * 0.7));
@@ -828,9 +483,22 @@ export function planWave(wave: number, rules: GameRules): WavePreview {
   }
 
   const entries: WavePreview['entries'] = [];
-  for (const type of ENEMY_ORDER) {
+  for (const type of CORE_ENEMY_ORDER) {
     const count = counts[type] ?? 0;
     if (count > 0) entries.push({ type, name: ENEMIES[type].name, count });
+  }
+  // Community/custom enemies declare an optional spawn block. Without one they
+  // stay out of automatic waves (scripts or future game modes can still spawn them).
+  for (const id of extraEnemyIds()) {
+    const def = registry.enemies.getEnemy(id);
+    const spawn = def?.spawn;
+    if (!def || !spawn) continue;
+    const minWave = spawn.minWave ?? 2;
+    if (wave < minWave) continue;
+    if (spawn.bossOnly && !boss) continue;
+    const max = spawn.maxCount ?? 4;
+    const count = Math.max(1, Math.min(max, 1 + Math.floor((wave - minWave) / 3)));
+    entries.push({ type: id, name: def.name, count });
   }
   return { wave, entries, boss };
 }
@@ -842,7 +510,7 @@ export function buildSpawnQueue(wave: number, rules: GameRules): SpawnEntry[] {
   const tokens: EnemyType[] = [];
   let bosses = 0;
   for (const entry of preview.entries) {
-    if (entry.type === 'colossus') {
+    if (entry.type === 'colossus' || localId(entry.type) === 'colossus') {
       bosses = entry.count;
       continue;
     }
@@ -857,7 +525,9 @@ export function buildSpawnQueue(wave: number, rules: GameRules): SpawnEntry[] {
   let t = 0.6;
   for (const type of tokens) {
     const def = ENEMIES[type];
-    const gapBase = type === 'swarm' ? 0.26 : type === 'scout' ? 0.48 : type === 'saboteur' ? 0.7 : def.air ? 1.0 : type === 'tank' ? 0.95 : 1.35;
+    const spawnRule = registry.enemies.getEnemy(type)?.spawn;
+    const coreGap = localId(type) === 'swarm' ? 0.26 : localId(type) === 'scout' ? 0.48 : localId(type) === 'saboteur' ? 0.7 : def.air ? 1.0 : localId(type) === 'tank' ? 0.95 : 1.35;
+    const gapBase = spawnRule?.gap ?? coreGap;
     queue.push({ time: t, type, gate: rng.int(0, 4) });
     t += gapBase * rng.range(0.7, 1.3);
   }
@@ -878,3 +548,12 @@ export function waveBonus(wave: number): number {
 export function waveEnemyCount(wave: number, rules: GameRules): number {
   return planWave(wave, rules).entries.reduce((sum, e) => sum + e.count, 0);
 }
+
+// ---------------------------------------------------------------------------
+// Trap order and registry-driven synchronisation
+// ---------------------------------------------------------------------------
+
+export const TRAP_ORDER: TrapKind[] = [];
+
+registry.subscribe(() => refreshContentFacades());
+refreshContentFacades();

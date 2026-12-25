@@ -1,0 +1,16 @@
+{
+  "id": "core:incendiary",
+  "kind": "modifier",
+  "name": "Incendiary",
+  "cost": 45,
+  "damageMult": 0.92,
+  "burnDps": 7,
+  "burnDuration": 3,
+  "slowFactor": 1,
+  "slowDuration": 0,
+  "description": "−8% impact damage. Ignites targets for 7 damage/s over 3s.",
+  "abilityRefs": [
+    "core:burn"
+  ],
+  "assets": {}
+}

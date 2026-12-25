@@ -1,0 +1,26 @@
+{
+  "id": "core:autocannon",
+  "kind": "weapon",
+  "name": "Autocannon",
+  "family": "kinetic",
+  "techBand": "Kinetic · Band I",
+  "cost": 80,
+  "damage": 13,
+  "fireRate": 4.2,
+  "range": 6,
+  "projectileSpeed": 22,
+  "splash": 0,
+  "armorPen": 0.1,
+  "critChance": 0.06,
+  "critMult": 1.6,
+  "canHitAir": true,
+  "requiresLos": true,
+  "homing": true,
+  "description": "Rapid tracer fire. Reliable against swarm, scouts and aircraft.",
+  "color": "#ffd166",
+  "projectileRef": "core:bolt",
+  "abilityRefs": [
+    "core:splash"
+  ],
+  "assets": {}
+}

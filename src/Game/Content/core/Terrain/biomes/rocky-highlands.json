@@ -1,0 +1,9 @@
+{
+  "id": "core:biome-rocky-highlands",
+  "kind": "biome",
+  "index": 4,
+  "name": "Rocky Highlands",
+  "roughLabel": "Scree Slopes",
+  "description": "Rock-strewn high ground with stubborn natural formations.",
+  "assets": {}
+}

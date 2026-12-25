@@ -1,0 +1,10 @@
+{
+  "id": "core:fx-chill",
+  "kind": "effect",
+  "name": "Frozen Chill",
+  "description": "Cold mist around a chilled target.",
+  "visual": "frost",
+  "duration": 1.6,
+  "color": "#8fe9ff",
+  "assets": {}
+}

@@ -1,0 +1,10 @@
+{
+  "id": "core:fx-explosion",
+  "kind": "effect",
+  "name": "Explosion",
+  "description": "Radial blast burst.",
+  "visual": "blast",
+  "duration": 0.5,
+  "color": "#ff9d5c",
+  "assets": {}
+}

@@ -1,0 +1,9 @@
+{
+  "id": "core:biome-desert",
+  "kind": "biome",
+  "index": 1,
+  "name": "Desert",
+  "roughLabel": "Sand Dunes",
+  "description": "Wide dunes that slow heavy vehicles while scouts skim across them.",
+  "assets": {}
+}

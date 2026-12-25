@@ -1,0 +1,9 @@
+{
+  "id": "core:biome-grassland",
+  "kind": "biome",
+  "index": 0,
+  "name": "Grassland",
+  "roughLabel": "Dunes & Scrub",
+  "description": "Open temperate plains with manageable rough ground.",
+  "assets": {}
+}

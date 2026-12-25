@@ -1,5 +1,7 @@
 import type { BiomeId, Coord, Deposit, Obstacle, ObstacleKind, ResourceType, SerializedWorld, TerrainKind } from './types';
 import { RNG } from './rng';
+import { coreRegistry } from '../Game/Content/coreContent';
+import { localId } from '../Game/Content/ContentIdentifier';
 
 // ---------------------------------------------------------------------------
 // Chunked, effectively limitless square-grid world
@@ -28,15 +30,12 @@ export const EXPLORE_STEP = 6;
 export const AUTO_EXPLORE_PER_WAVE = 2;
 export const WORLD_PAN_LIMIT = 2000;
 
-export const BIOME_NAMES: Record<BiomeId, string> = {
-  0: 'Grassland',
-  1: 'Desert',
-  2: 'Ice',
-  3: 'Moon',
-  4: 'Rocky Highlands',
-  5: 'Volcanic',
-  6: 'Swamp',
-};
+// Biome names come from the Terrain domain definitions in src/Game/Content/core/Terrain.
+export const BIOME_NAMES: Record<BiomeId, string> = (() => {
+  const out: Record<number, string> = {};
+  for (const biome of coreRegistry.terrain.biomes()) out[Number(biome.index)] = biome.name;
+  return out as Record<BiomeId, string>;
+})();
 
 export const BIOME_ORDER: BiomeId[] = [0, 1, 2, 3, 4, 5, 6];
 
@@ -46,30 +45,33 @@ export interface ResourceInfo {
   css: string;
 }
 
-/** Consistent colour identity for every resource type. */
-export const RESOURCE_INFO: Record<ResourceType, ResourceInfo> = {
-  iron: { name: 'Iron', color: 0xffa24d, css: '#ffa24d' },
-  copper: { name: 'Copper', color: 0xe0723f, css: '#e0723f' },
-  titanium: { name: 'Titanium', color: 0xdce8f2, css: '#dce8f2' },
-  tungsten: { name: 'Tungsten', color: 0x5c8fe0, css: '#5c8fe0' },
-  rare_earth: { name: 'Rare earth minerals', color: 0xb07cff, css: '#b07cff' },
-  energy_crystal: { name: 'Energy crystals', color: 0x45e8ff, css: '#45e8ff' },
-  fuel: { name: 'Fuel deposits', color: 0xffc04a, css: '#ffc04a' },
-  quantum: { name: 'Quantum materials', color: 0xff5ce1, css: '#ff5ce1' },
-  advanced_alloy: { name: 'Advanced alloys', color: 0xffe7a3, css: '#ffe7a3' },
-};
+// Resource definitions are data-driven (Resources domain). Legacy bare core ids
+// resolve through the registry; the facade keeps the existing lookup API.
+export const RESOURCE_INFO: Record<ResourceType, ResourceInfo> = new Proxy({} as Record<ResourceType, ResourceInfo>, {
+  get(_t, prop) {
+    if (typeof prop !== 'string') return undefined;
+    const def = coreRegistry.resources.get(prop);
+    return def ? { name: def.name, color: Number(def.color), css: String(def.css) } : undefined;
+  },
+  has(_t, prop) {
+    return typeof prop === 'string' && coreRegistry.resources.has(prop);
+  },
+  ownKeys() {
+    return coreRegistry.resources.ordered().map((def) => localId(def.id));
+  },
+  getOwnPropertyDescriptor(_t, prop) {
+    if (typeof prop !== 'string') return undefined;
+    const def = coreRegistry.resources.get(prop);
+    if (!def) return undefined;
+    return { enumerable: true, configurable: true, value: { name: def.name, color: Number(def.color), css: String(def.css) } };
+  },
+});
 
-export const RESOURCE_ORDER: ResourceType[] = [
-  'iron',
-  'copper',
-  'titanium',
-  'tungsten',
-  'rare_earth',
-  'energy_crystal',
-  'fuel',
-  'quantum',
-  'advanced_alloy',
-];
+export const RESOURCE_ORDER: ResourceType[] = coreRegistry.resources.ordered().map((def) => localId(def.id));
+coreRegistry.subscribe(() => {
+  RESOURCE_ORDER.length = 0;
+  RESOURCE_ORDER.push(...coreRegistry.resources.ordered().map((def) => localId(def.id)));
+});
 
 // ---------------------------------------------------------------------------
 // Deterministic noise helpers

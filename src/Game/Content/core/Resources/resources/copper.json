@@ -1,0 +1,11 @@
+{
+  "id": "core:copper",
+  "kind": "resource",
+  "name": "Copper",
+  "color": 14709311,
+  "css": "#e0723f",
+  "description": "Conductive wiring and early electronics.",
+  "tier": 0,
+  "order": 1,
+  "assets": {}
+}

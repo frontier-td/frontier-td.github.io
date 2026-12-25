@@ -1,0 +1,10 @@
+{
+  "id": "core:fx-beam",
+  "kind": "effect",
+  "name": "Beam Flash",
+  "description": "Instant beam flash.",
+  "visual": "beam",
+  "duration": 0.15,
+  "color": "#5fe3ff",
+  "assets": {}
+}

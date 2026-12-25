@@ -1,0 +1,11 @@
+{
+  "id": "core:titanium",
+  "kind": "resource",
+  "name": "Titanium",
+  "color": 14477554,
+  "css": "#dce8f2",
+  "description": "Lightweight armour and airframe components.",
+  "tier": 0,
+  "order": 2,
+  "assets": {}
+}

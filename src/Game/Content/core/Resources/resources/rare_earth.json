@@ -1,0 +1,11 @@
+{
+  "id": "core:rare_earth",
+  "kind": "resource",
+  "name": "Rare earth minerals",
+  "color": 11566335,
+  "css": "#b07cff",
+  "description": "Sensor arrays and precision optics.",
+  "tier": 1,
+  "order": 4,
+  "assets": {}
+}

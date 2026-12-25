@@ -33,16 +33,10 @@ export interface GameRules {
 export type BiomeId = 0 | 1 | 2 | 3 | 4 | 5 | 6;
 export type TerrainKind = 0 | 1 | 2; // 0 = ground, 1 = rough, 2 = hazard
 
-export type ResourceType =
-  | 'iron'
-  | 'copper'
-  | 'titanium'
-  | 'tungsten'
-  | 'rare_earth'
-  | 'energy_crystal'
-  | 'fuel'
-  | 'quantum'
-  | 'advanced_alloy';
+// Entity identifiers are namespaced strings in the data-driven content registry
+// (`core:scout`, `community:frost-golem`, ...). Legacy bare core ids remain valid
+// lookup aliases through the content facade.
+export type ResourceType = string;
 
 export interface Coord {
   x: number;
@@ -91,22 +85,10 @@ export interface SerializedWorld {
 
 export type Policy = 'closest' | 'strongest' | 'weakest' | 'fastest' | 'siege_first';
 export type TargetingMode = 'autonomous' | 'priority' | 'exclusive';
-export type FrameId = 'sentry' | 'bastion' | 'aegis';
-export type WeaponId =
-  | 'autocannon'
-  | 'railcannon'
-  | 'pulse_laser'
-  | 'plasma_mortar'
-  | 'flamethrower'
-  | 'cryo_emitter'
-  | 'saw_blades'
-  | 'tesla_coil'
-  | 'rocket_battery'
-  | 'ray_gun'
-  | 'tornado_tower'
-  | 'lava_coater';
-export type ModifierId = 'none' | 'incendiary' | 'cryo';
-export type WeaponFamily = 'kinetic' | 'laser' | 'plasma' | 'flame' | 'cryo' | 'saw' | 'wind';
+export type FrameId = string;
+export type WeaponId = string;
+export type ModifierId = string;
+export type WeaponFamily = 'kinetic' | 'laser' | 'plasma' | 'flame' | 'cryo' | 'saw' | 'wind' | (string & {});
 export type UpgradeStat = 'damage' | 'rate' | 'range';
 
 export interface TurretConfig {
@@ -157,6 +139,14 @@ export interface WeaponDef {
   innateModifier?: ModifierId;
   /** Specialist anti-air tower: hidden from menus when the optional aircraft system is disabled. */
   airSpecialist?: boolean;
+  /** Projectile definition id used by the content registry. */
+  projectileRef?: string;
+  /** Ability definitions triggered by this weapon. */
+  abilityRefs?: string[];
+  /** Research technology that unlocks or governs this weapon. */
+  researchRef?: string;
+  /** Named damage-tier path (e.g. saw blade teeth). */
+  upgradePath?: string[];
 }
 
 export interface ModifierDef {
@@ -219,8 +209,8 @@ export interface TowerWarning {
 
 export type StructureKind = 'base' | 'wall' | 'turret' | 'airbase' | 'roadway';
 
-/** Drivable trap variants laid with Build → Traps. */
-export type TrapKind = 'roadway' | 'tar_pit' | 'caltrops' | 'magnet_mine';
+/** Drivable trap variants laid with Build → Traps (core ids and registered mod traps). */
+export type TrapKind = string;
 
 export interface StructureCommon {
   id: number;
@@ -288,7 +278,7 @@ export type Structure = BaseStructure | WallStructure | TurretStructure | Airbas
 // Enemies
 // ---------------------------------------------------------------------------
 
-export type EnemyType = 'scout' | 'swarm' | 'tank' | 'siege' | 'saboteur' | 'bomber' | 'colossus';
+export type EnemyType = string;
 export type BossEffect = 'engine' | 'shield' | 'cannon' | 'core';
 
 export interface BossComponentDef {
@@ -454,7 +444,7 @@ export type SimEvent =
   | { type: 'shot'; family: WeaponFamily; beam: boolean; fromX: number; fromY: number; toX: number; toY: number; color: string }
   | { type: 'impact'; x: number; y: number; radius: number; kind: ImpactKind }
   | { type: 'bomb'; x: number; y: number; radius: number }
-  | { type: 'kill'; enemyType: EnemyType; x: number; y: number; reward: number; boss: boolean }
+  | { type: 'kill'; enemyType: EnemyType; x: number; y: number; reward: number; boss: boolean; sourceWeaponId?: WeaponId }
   | { type: 'damage'; x: number; y: number; amount: number; sourceId: number; kind: DamageKind; crit: boolean }
   | { type: 'baseHit'; damage: number; x: number; y: number }
   | { type: 'wallHit'; x: number; y: number; by: 'saboteur' | 'aircraft' }
@@ -467,9 +457,9 @@ export type SimEvent =
   | { type: 'obstacleDestroyed'; id: string; x: number; y: number; name: string }
   | { type: 'componentDestroyed'; enemyId: number; componentId: string; name: string; x: number; y: number }
   | { type: 'componentHit'; enemyId: number; componentId: string }
-  | { type: 'place'; kind: StructureKind; x: number; y: number }
+  | { type: 'place'; kind: StructureKind; x: number; y: number; entityId?: string }
   | { type: 'sell'; x: number; y: number }
-  | { type: 'upgrade'; x: number; y: number }
+  | { type: 'upgrade'; x: number; y: number; entityId?: string; structureKind?: StructureKind }
   | { type: 'spawn'; x: number; y: number; boss: boolean }
   | { type: 'focus'; enemyId: number | null; mode: TargetingMode }
   | { type: 'waveStart'; wave: number }

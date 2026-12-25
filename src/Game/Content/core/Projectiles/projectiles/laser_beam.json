@@ -1,0 +1,10 @@
+{
+  "id": "core:laser_beam",
+  "kind": "projectile",
+  "name": "Pulse Beam",
+  "visual": "beam",
+  "color": "#5fe3ff",
+  "speed": 0,
+  "radius": 0,
+  "assets": {}
+}
