@@ -6003,8 +6003,8 @@ button {
     animation: sheetUp 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
   }
   .context-panel .sheet-grabber {
-    height: 16px;
-    margin: 0 0 2px;
+    height: 28px;
+    margin: -11px 0 0;
   }
 
   /* Deployment sheet on mobile */
