@@ -325,7 +325,8 @@ export class Renderer {
   // Feedback overlays
   private damageLayer: HTMLDivElement;
   private damageNumbers: DamageNumber[] = [];
-  private pendingDamage = new Map<string, { x: number; y: number; amount: number; kind: string; crit: boolean }>();
+  private pendingDamage: Array<{ x: number; y: number; targetId: number; amount: number; kind: string; crit: boolean; isDot?: boolean }> = [];
+  private damagePoolCursor = 0;
   private damageNumbersEnabled = true;
   private tooltipEl: HTMLDivElement;
   private tooltipKey = '';
@@ -621,7 +622,7 @@ export class Renderer {
         n.active = false;
         n.el.style.display = 'none';
       }
-      this.pendingDamage.clear();
+      this.pendingDamage.length = 0;
     }
   }
 
@@ -1523,38 +1524,58 @@ export class Renderer {
   private spawnDamageNumber(x: number, y: number, amount: number, kind: string, crit: boolean): void {
     if (!this.damageNumbersEnabled || amount < 0.5) return;
     const pt = this.worldToClient(x, y);
+    // Pooled DOM nodes: grow up to 64 simultaneous indicators, then recycle the oldest slot.
     let slot: DamageNumber | undefined = this.damageNumbers.find((n) => !n.active);
-    if (!slot) {
+    if (!slot && this.damageNumbers.length < 64) {
       const el = document.createElement('span');
       el.className = 'damage-number';
+      el.setAttribute('aria-hidden', 'true');
       this.damageLayer.appendChild(el);
-      slot = { el, ttl: 0, max: 0.7, x: 0, y: 0, rise: 0, drift: 0, active: false };
+      slot = { el, ttl: 0, max: 0.72, x: 0, y: 0, rise: 0, drift: 0, active: false };
       this.damageNumbers.push(slot);
-      if (this.damageNumbers.length > 36) {
-        const oldest = this.damageNumbers.shift() as DamageNumber;
-        oldest.el.remove();
-        slot = this.damageNumbers.find((n) => !n.active);
-        if (!slot) return;
-      }
     }
+    if (!slot) {
+      for (let i = 0; i < this.damageNumbers.length; i++) {
+        const candidate = this.damageNumbers[(this.damagePoolCursor + i) % this.damageNumbers.length];
+        if (!slot || candidate.ttl < slot.ttl) slot = candidate;
+      }
+      this.damagePoolCursor = (this.damagePoolCursor + 1) % Math.max(1, this.damageNumbers.length);
+    }
+    if (!slot) return;
     slot.active = true;
-    slot.ttl = 0.72;
-    slot.max = 0.72;
+    slot.ttl = crit ? 0.95 : 0.72;
+    slot.max = slot.ttl;
     slot.x = pt.x;
     slot.y = pt.y;
-    slot.rise = 30 + Math.random() * 12;
-    slot.drift = (Math.random() - 0.5) * 22;
+    // Deterministic spread by slot index keeps simultaneous hits on one target readable.
+    const idx = this.damageNumbers.indexOf(slot);
+    const spread = ((idx % 5) - 2) * 13 + (crit ? 10 : 0);
+    slot.rise = (crit ? 40 : 28) + (idx % 4) * 6;
+    slot.drift = spread;
     slot.el.className = `damage-number kind-${kind}${crit ? ' crit' : ''}`;
-    slot.el.textContent = `${Math.max(1, Math.round(amount))}`;
+    slot.el.textContent = crit ? `${Math.max(1, Math.round(amount))}!` : `${Math.max(1, Math.round(amount))}`;
     slot.el.style.display = 'block';
     slot.el.style.opacity = '1';
-    slot.el.style.transform = `translate(-50%, -50%) translate(0px, 0px)`;
+    slot.el.style.transform = `translate(calc(-50% + ${spread.toFixed(1)}px), -50%)`;
   }
 
   private updateDamageNumbers(dt: number): void {
-    if (this.pendingDamage.size > 0) {
-      for (const p of this.pendingDamage.values()) this.spawnDamageNumber(p.x, p.y, p.amount, p.kind, p.crit);
-      this.pendingDamage.clear();
+    // Flush queued events without dropping any: each frame spawns a bounded batch,
+    // merging only truly simultaneous hits on the same target from the same source.
+    let spawned = 0;
+    while (this.pendingDamage.length > 0 && spawned < 12) {
+      const p = this.pendingDamage.shift()!;
+      // Coalesce multiple queued events for the same target/damage type into one indicator
+      // (rapid fire and DoT floods) while preserving every distinct simultaneous target.
+      for (let i = this.pendingDamage.length - 1; i >= 0; i--) {
+        const other = this.pendingDamage[i];
+        if (other.targetId === p.targetId && other.kind === p.kind && other.crit === p.crit && Math.hypot(other.x - p.x, other.y - p.y) < 0.35) {
+          p.amount += other.amount;
+          this.pendingDamage.splice(i, 1);
+        }
+      }
+      this.spawnDamageNumber(p.x, p.y, p.amount, p.kind, p.crit);
+      spawned++;
     }
     for (const n of this.damageNumbers) {
       if (!n.active) continue;
@@ -1567,7 +1588,7 @@ export class Renderer {
       const prog = 1 - n.ttl / n.max;
       const rise = n.rise * (1 - Math.pow(1 - prog, 2));
       const drift = n.drift * prog;
-      n.el.style.transform = `translate(calc(-50% + ${drift.toFixed(1)}px), calc(-50% - ${rise.toFixed(1)}px))`;
+      n.el.style.transform = `translate(calc(-50% + ${drift.toFixed(1)}px), calc(-50% - ${rise.toFixed(1)}px)) scale(${n.el.classList.contains('crit') ? 1 + 0.18 * (1 - prog) : 1})`;
       n.el.style.opacity = `${Math.max(0, Math.min(1, (1 - prog) * 1.5)).toFixed(2)}`;
     }
   }
@@ -1739,16 +1760,19 @@ export class Renderer {
         break;
       case 'damage': {
         if (!this.damageNumbersEnabled) break;
-        const key = `${ev.sourceId}:${Math.round(ev.x * 3)}:${Math.round(ev.y * 3)}`;
-        const cur = this.pendingDamage.get(key);
-        if (cur) cur.amount += ev.amount;
-        else this.pendingDamage.set(key, { x: ev.x, y: ev.y, amount: ev.amount, kind: ev.kind, crit: ev.crit });
-        if (this.pendingDamage.size > 24) {
-          const first = this.pendingDamage.entries().next().value;
-          if (first) {
-            this.pendingDamage.delete(first[0]);
-            this.spawnDamageNumber(first[1].x, first[1].y, first[1].amount, first[1].kind, first[1].crit);
-          }
+        this.pendingDamage.push({
+          x: ev.x,
+          y: ev.y,
+          targetId: ev.targetId ?? Math.round(ev.x * 1000) * 100000 + Math.round(ev.y * 1000),
+          amount: ev.amount,
+          kind: ev.kind,
+          crit: ev.crit,
+          isDot: ev.isDot,
+        });
+        // Hard bound on queued indicators; oldest events spill immediately instead of being overwritten.
+        if (this.pendingDamage.length > 160) {
+          const overflow = this.pendingDamage.splice(0, this.pendingDamage.length - 160);
+          for (const p of overflow) this.spawnDamageNumber(p.x, p.y, p.amount, p.kind, p.crit);
         }
         break;
       }

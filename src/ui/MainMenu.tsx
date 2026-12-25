@@ -11,6 +11,7 @@ import {
 } from '../lobby';
 import { useSettings } from '../settings';
 import { useProgression } from '../Game/Progression/useProgression';
+import { getCareerState } from '../Game/Career/careerService';
 import { LOBBY_ART } from './lobbyArt';
 import { LobbyPlay } from './LobbyPlay';
 import { CareerBriefing } from './CareerBriefing';
@@ -27,6 +28,7 @@ import {
 const ResearchScreen = lazy(() => import('./ResearchScreen').then((module) => ({ default: module.ResearchScreen })));
 const ModsScreen = lazy(() => import('./ModsScreen').then((module) => ({ default: module.ModsScreen })));
 const SettingsScreen = lazy(() => import('./SettingsScreen').then((module) => ({ default: module.SettingsScreen })));
+const CareerPanel = lazy(() => import('./CareerPanel').then((module) => ({ default: module.CareerPanel })));
 const ModStudio = lazy(() => import('./ModStudio').then((module) => ({ default: module.ModStudio })));
 
 interface MainMenuProps {
@@ -72,6 +74,8 @@ export function MainMenu({ save, saveLoading, onDeploy, onContinue, onDiscardSav
   const [briefingOpen, setBriefingOpen] = useState(false);
   const [studioOpen, setStudioOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
+  const [careerOpen, setCareerOpen] = useState(false);
+  const displayName = progression.profile.username;
 
   const scene = lobbyScene(lobby);
   const art = LOBBY_ART[scene];
@@ -88,7 +92,13 @@ export function MainMenu({ save, saveLoading, onDeploy, onContinue, onDiscardSav
   const deployCareer = useCallback(
     (rules: GameRules) => {
       setBriefingOpen(false);
-      onDeploy(rules);
+      const colony = getCareerState();
+      if (colony.gameOver.active) {
+        setCareerOpen(true);
+        return;
+      }
+      // Career rules always run as an endless colony against the colony's deterministic world seed.
+      onDeploy({ ...rules, mode: 'career', totalWaves: 0, seed: colony.worldSeed });
     },
     [onDeploy],
   );
@@ -152,7 +162,7 @@ export function MainMenu({ save, saveLoading, onDeploy, onContinue, onDiscardSav
             <button
               type="button"
               className="player-badge"
-              aria-label={`${identity.displayName}, level ${progression.profile.level} — open service record`}
+              aria-label={`${displayName}, level ${progression.profile.level} — open service record`}
               aria-haspopup="dialog"
               aria-expanded={profileOpen}
               title="Open service record"
@@ -162,7 +172,7 @@ export function MainMenu({ save, saveLoading, onDeploy, onContinue, onDiscardSav
                 <PlayerAvatar identity={identity} />
               </span>
               <span className="player-copy">
-                <span className="player-name">{identity.displayName}</span>
+                <span className="player-name">{displayName}</span>
                 <span className="player-status">Local profile</span>
               </span>
               <span className="player-level" aria-label={`Level ${progression.profile.level}`}>
@@ -186,6 +196,7 @@ export function MainMenu({ save, saveLoading, onDeploy, onContinue, onDiscardSav
                 onDiscardSave={onDiscardSave}
                 onDeployArcade={deployArcade}
                 onOpenResearch={() => go('research')}
+                onOpenCareer={() => setCareerOpen(true)}
               />
             )}
             {lobby.activeSection === 'research' && (
@@ -226,7 +237,12 @@ export function MainMenu({ save, saveLoading, onDeploy, onContinue, onDiscardSav
       </div>
 
       {briefingOpen && <CareerBriefing hasSavedCareer={Boolean(save)} onDeploy={deployCareer} onClose={() => setBriefingOpen(false)} />}
-      {profileOpen && <ServiceRecordDialog displayName={identity.displayName} onClose={() => setProfileOpen(false)} />}
+      {careerOpen && (
+        <Suspense fallback={<div className="lobby-loading-overlay" role="status">Loading Colony Command…</div>}>
+          <CareerPanel onClose={() => setCareerOpen(false)} onOpenSave={() => { setCareerOpen(false); go('settings'); }} />
+        </Suspense>
+      )}
+      {profileOpen && <ServiceRecordDialog displayName={displayName} onClose={() => setProfileOpen(false)} />}
 
       {studioOpen && (
         <Suspense

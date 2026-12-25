@@ -1,0 +1,23 @@
+{
+  "id": "core:career-salvage-1",
+  "kind": "stage",
+  "name": "Field Salvage Crews",
+  "description": "Unlocks the Salvage & Recycling floor and increases salvage yield by 25%.",
+  "icon": "trap",
+  "category": "Salvage & Recycling",
+  "cost": 1,
+  "effects": [
+    {
+      "type": "salvageYield",
+      "domain": "salvage",
+      "value": 25,
+      "unit": "percent"
+    }
+  ],
+  "positionHint": {
+    "preferredBranch": "salvage",
+    "preferredDirection": 0
+  },
+  "assets": {},
+  "prerequisites": []
+}

@@ -1,0 +1,25 @@
+{
+  "id": "core:career-base-3",
+  "kind": "stage",
+  "name": "High-Density Storage",
+  "description": "Resource storage capacity increases by 35%.",
+  "icon": "crystal",
+  "category": "Base Development",
+  "cost": 3,
+  "effects": [
+    {
+      "type": "storageCapacity",
+      "domain": "colony",
+      "value": 35,
+      "unit": "percent"
+    }
+  ],
+  "positionHint": {
+    "preferredBranch": "base",
+    "preferredDirection": 0
+  },
+  "assets": {},
+  "prerequisites": [
+    "core:career-base-2"
+  ]
+}

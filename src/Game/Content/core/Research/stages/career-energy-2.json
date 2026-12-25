@@ -1,0 +1,25 @@
+{
+  "id": "core:career-energy-2",
+  "kind": "stage",
+  "name": "Grid Storage Banks",
+  "description": "Power storage capacity increases by 30%.",
+  "icon": "shield",
+  "category": "Energy",
+  "cost": 2,
+  "effects": [
+    {
+      "type": "powerStorage",
+      "domain": "energy",
+      "value": 30,
+      "unit": "percent"
+    }
+  ],
+  "positionHint": {
+    "preferredBranch": "energy",
+    "preferredDirection": 0
+  },
+  "assets": {},
+  "prerequisites": [
+    "core:career-energy-1"
+  ]
+}

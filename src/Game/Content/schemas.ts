@@ -279,10 +279,10 @@ function validateResearch(v: Validator, raw: Record<string, unknown>, kind: stri
           return;
         }
         v.string(effect, 'type', {
-          enum: ['damage', 'range', 'fireRate', 'cost', 'hp', 'armorPen', 'splash', 'projectileSpeed', 'burn', 'slow', 'movement', 'yield', 'capacity', 'ability'],
+          enum: ['damage', 'range', 'fireRate', 'cost', 'hp', 'armorPen', 'splash', 'projectileSpeed', 'burn', 'slow', 'movement', 'yield', 'capacity', 'ability', 'extractionSpeed', 'extractionYield', 'carryCapacity', 'travelSpeed', 'automation', 'productionSpeed', 'materialEfficiency', 'productionCapacity', 'powerGeneration', 'powerStorage', 'powerEfficiency', 'storageCapacity', 'waterEfficiency', 'salvageYield', 'sellBonus', 'importDiscount', 'operatingCost', 'constructionSpeed', 'floorEfficiency', 'researchSpeed', 'weaponUnlock'],
         });
         v.string(effect, 'domain', {
-          enum: ['towers', 'walls', 'traps', 'weapons', 'projectiles', 'resources', 'vehicles', 'terrain', 'environment', 'abilities', 'general'],
+          enum: ['towers', 'walls', 'traps', 'weapons', 'projectiles', 'resources', 'vehicles', 'terrain', 'environment', 'abilities', 'general', 'colony', 'extraction', 'logistics', 'industry', 'energy', 'defence', 'water', 'salvage', 'finance'],
         });
         v.string(effect, 'target', { optional: true, maxLength: 120 });
         v.number(effect, 'value', { min: -1000, max: 1000 });

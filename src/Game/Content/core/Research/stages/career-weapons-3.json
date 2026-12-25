@@ -1,0 +1,40 @@
+{
+  "id": "core:career-weapons-3",
+  "kind": "stage",
+  "name": "Directed Energy Systems",
+  "description": "Unlocks the Laser Tower, Tesla Coil and Ray Gun.",
+  "icon": "research",
+  "category": "Weapons",
+  "cost": 2,
+  "effects": [
+    {
+      "type": "weaponUnlock",
+      "domain": "colony",
+      "value": 1,
+      "unit": "flat",
+      "target": "core:pulse_laser"
+    },
+    {
+      "type": "weaponUnlock",
+      "domain": "colony",
+      "value": 1,
+      "unit": "flat",
+      "target": "core:tesla_coil"
+    },
+    {
+      "type": "weaponUnlock",
+      "domain": "colony",
+      "value": 1,
+      "unit": "flat",
+      "target": "core:ray_gun"
+    }
+  ],
+  "positionHint": {
+    "preferredBranch": "weapons",
+    "preferredDirection": 0
+  },
+  "assets": {},
+  "prerequisites": [
+    "core:career-weapons-2"
+  ]
+}

@@ -1,0 +1,31 @@
+{
+  "id": "core:career-logistics-3",
+  "kind": "stage",
+  "name": "Automated Dispatch",
+  "description": "Unlocks an additional extraction team and speeds up travel by 15%.",
+  "icon": "research",
+  "category": "Transportation & Logistics",
+  "cost": 3,
+  "effects": [
+    {
+      "type": "automation",
+      "domain": "logistics",
+      "value": 1,
+      "unit": "flat"
+    },
+    {
+      "type": "travelSpeed",
+      "domain": "logistics",
+      "value": 15,
+      "unit": "percent"
+    }
+  ],
+  "positionHint": {
+    "preferredBranch": "logistics",
+    "preferredDirection": 0
+  },
+  "assets": {},
+  "prerequisites": [
+    "core:career-logistics-2"
+  ]
+}

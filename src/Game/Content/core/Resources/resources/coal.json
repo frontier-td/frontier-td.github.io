@@ -1,0 +1,11 @@
+{
+  "id": "core:coal",
+  "kind": "resource",
+  "name": "Coal",
+  "color": 3355443,
+  "css": "#333333",
+  "description": "Dense fuel for generators and smelting.",
+  "tier": 0,
+  "order": 11,
+  "assets": {}
+}

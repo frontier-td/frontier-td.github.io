@@ -1,0 +1,25 @@
+{
+  "id": "core:career-base-2",
+  "kind": "stage",
+  "name": "Advanced Floor Engineering",
+  "description": "Floors operate 10% more efficiently. Unlocks the Weapon Development floor.",
+  "icon": "research",
+  "category": "Base Development",
+  "cost": 2,
+  "effects": [
+    {
+      "type": "floorEfficiency",
+      "domain": "colony",
+      "value": 10,
+      "unit": "percent"
+    }
+  ],
+  "positionHint": {
+    "preferredBranch": "base",
+    "preferredDirection": 0
+  },
+  "assets": {},
+  "prerequisites": [
+    "core:career-base-1"
+  ]
+}

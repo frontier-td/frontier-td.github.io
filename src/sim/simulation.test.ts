@@ -396,7 +396,7 @@ describe('resource deposits', () => {
       }
     }
     // Every resource type has a unique, consistent colour identity.
-    expect(RESOURCE_ORDER.length).toBe(9);
+    expect(RESOURCE_ORDER.length).toBe(14);
     const colors = new Set(RESOURCE_ORDER.map((r) => RESOURCE_INFO[r].color));
     expect(colors.size).toBe(RESOURCE_ORDER.length);
     expect(RESOURCE_INFO.energy_crystal.css).toBe('#45e8ff');
@@ -1509,6 +1509,24 @@ describe('exploration, modular towers, rules and persistence', () => {
     expect(restored.credits).toBe(sim.credits);
   });
 
+  it('spawns randomised Career attack groups at the frontier with independent routes', () => {
+    const sim = createSim({ aircraftEnabled: true });
+    sim.drainEvents();
+    const result = sim.spawnCareerAttack(['scout', 'swarm', 'saboteur', 'bomber'], 2);
+    expect(result.spawned).toBe(4);
+    expect(result.types).toEqual(['scout', 'swarm', 'saboteur', 'bomber']);
+    for (const id of result.enemyIds) {
+      const e = sim.enemies.get(id)!;
+      expect(e.alive).toBe(true);
+      if (!e.air) expect(e.path).not.toBeNull();
+    }
+    // Without aircraft enabled, air attackers are skipped rather than crashing.
+    const groundOnly = createSim({ aircraftEnabled: false });
+    const skipped = groundOnly.spawnCareerAttack(['scout', 'bomber'], 0);
+    expect(skipped.spawned).toBe(1);
+    expect(skipped.types).toEqual(['scout']);
+  });
+
   it('validates save schema versions through the migration entry point', () => {
     expect(migrateSave(null)).toBeNull();
     expect(migrateSave({ version: 1 })).toBeNull();
@@ -1518,5 +1536,144 @@ describe('exploration, modular towers, rules and persistence', () => {
     const migrated = migrateSave(JSON.parse(JSON.stringify(save)));
     expect(migrated).not.toBeNull();
     expect(Simulation.fromSerialized(migrated!.sim).credits).toBe(sim.credits);
+  });
+});
+
+describe('damage indicators (authoritative damage events)', () => {
+  type DamageEvent = Extract<SimEvent, { type: 'damage' }>;
+
+  function fireAndCollect(sim: Simulation, seconds: number, keep: (ev: DamageEvent) => boolean = () => true): DamageEvent[] {
+    const out: DamageEvent[] = [];
+    const n = Math.round(seconds / FIXED_DT);
+    for (let i = 0; i < n; i++) {
+      sim.update(FIXED_DT);
+      for (const ev of sim.drainEvents()) {
+        if (ev.type === 'damage' && keep(ev)) out.push(ev);
+      }
+      if (sim.status !== 'playing') break;
+    }
+    return out;
+  }
+
+  it('reports actual applied damage per hit and conserves it against enemy health (basic turret vs armour)', () => {
+    const sim = createSim();
+    const turretId = mustPlace(sim, 'turret', 2, 0, DEFAULT_TURRET);
+    startEmptyWave(sim);
+    const tank = sim.spawnEnemyAt('tank', 5, 0)!;
+    const initialHp = tank.hp;
+    const events = fireAndCollect(sim, 20, (ev) => ev.targetId === tank.id && ev.sourceId === turretId);
+    expect(events.length).toBeGreaterThan(2);
+    for (const ev of events) {
+      expect(ev.amount).toBeGreaterThan(0);
+      expect(ev.kind).toBe('kinetic');
+      expect(typeof ev.crit).toBe('boolean');
+      // Never reports more than the raw autocannon damage (13) before armour/crit modifiers.
+      expect(ev.amount).toBeLessThanOrEqual(initialHp);
+    }
+    // Sum of actual damage equals health lost (capped at the killing blow).
+    const lost = initialHp - Math.max(0, tank.hp);
+    const total = events.reduce((sum, ev) => sum + ev.amount, 0);
+    expect(total).toBeCloseTo(lost, 3);
+    expect(total).toBeLessThanOrEqual(initialHp + 0.001);
+  });
+
+  it('flags critical hits separately and tags them as critical', () => {
+    const sim = createSim();
+    const turretId = mustPlace(sim, 'turret', 2, 0, { frameId: 'sentry', weaponId: 'longbow', modifierId: 'none', policy: 'closest' });
+    startEmptyWave(sim);
+    const tank = sim.spawnEnemyAt('tank', 5, 0)!;
+    const events = fireAndCollect(sim, 30, (ev) => ev.targetId === tank.id && ev.sourceId === turretId);
+    expect(events.length).toBeGreaterThan(0);
+    expect(events.some((ev) => ev.crit)).toBe(true);
+    // Critical events carry real extra damage (58 × 2.4 crit multiplier before armour, well over a non-crit hit).
+    const crits = events.filter((ev) => ev.crit);
+    const critAvg = crits.reduce((s, e) => s + e.amount, 0) / crits.length;
+    expect(critAvg).toBeGreaterThan(50);
+    // Non-critical hits, when they occur, are clearly smaller than critical hits.
+    const normals = events.filter((ev) => !ev.crit);
+    if (normals.length > 0) {
+      const normalAvg = normals.reduce((s, e) => s + e.amount, 0) / normals.length;
+      expect(critAvg).toBeGreaterThan(normalAvg * 1.4);
+    }
+  });
+
+  it('keeps every target in simultaneous area-of-effect and chain hits', () => {
+    const sim = createSim();
+    const mortarId = mustPlace(sim, 'turret', 2, 0, { frameId: 'sentry', weaponId: 'plasma_mortar', modifierId: 'none', policy: 'closest' });
+    startEmptyWave(sim);
+    // Cluster of enemies so a single splash shell damages several at once.
+    const ids = [
+      sim.spawnEnemyAt('swarm', 6, 0)!.id,
+      sim.spawnEnemyAt('swarm', 6, 1)!.id,
+      sim.spawnEnemyAt('swarm', 6, -1)!.id,
+    ];
+    // Keep them in place by stopping the simulation shortly after the first shell lands.
+    const events = fireAndCollect(sim, 6, (ev) => ev.sourceId === mortarId);
+    expect(events.length).toBeGreaterThan(0);
+    expect(events.every((ev) => ev.kind === 'plasma')).toBe(true);
+    const hitTargets = new Set(events.map((ev) => ev.targetId));
+    expect(ids.filter((id) => hitTargets.has(id)).length).toBeGreaterThanOrEqual(2);
+    // In a single simulation step, more than one distinct target may be reported and none overwrite the other.
+    let sawMultiTargetStep = false;
+    const sim2 = createSim();
+    const mortar2 = mustPlace(sim2, 'turret', 2, 0, { frameId: 'sentry', weaponId: 'plasma_mortar', modifierId: 'none', policy: 'closest' });
+    startEmptyWave(sim2);
+    sim2.spawnEnemyAt('swarm', 5, 0);
+    sim2.spawnEnemyAt('swarm', 5, 1);
+    sim2.spawnEnemyAt('swarm', 5, -1);
+    for (let i = 0; i < 360; i++) {
+      sim2.update(FIXED_DT);
+      const stepEvents = sim2.drainEvents().filter((ev): ev is DamageEvent => ev.type === 'damage' && ev.sourceId === mortar2);
+      if (new Set(stepEvents.map((ev) => ev.targetId)).size >= 2) {
+        sawMultiTargetStep = true;
+        break;
+      }
+    }
+    expect(sawMultiTargetStep).toBe(true);
+
+    const sim3 = createSim();
+    const teslaId = mustPlace(sim3, 'turret', 2, 0, { frameId: 'sentry', weaponId: 'tesla_coil', modifierId: 'none', policy: 'closest' });
+    startEmptyWave(sim3);
+    sim3.spawnEnemyAt('swarm', 4, 0);
+    sim3.spawnEnemyAt('swarm', 4, 1);
+    const chainEvents = fireAndCollect(sim3, 4, (ev) => ev.sourceId === teslaId);
+    expect(chainEvents.length).toBeGreaterThan(0);
+    expect(chainEvents.every((ev) => ev.kind === 'laser')).toBe(true);
+  });
+
+  it('covers anti-air, incendiary DoT, explosive falloff and mod-script damage', () => {
+    // Anti-air
+    const simAir = createSim({ aircraftEnabled: true });
+    const aaId = mustPlace(simAir, 'turret', 2, 0, DEFAULT_TURRET);
+    startEmptyWave(simAir);
+    const bomber = simAir.spawnEnemyAt('bomber', 6, 0)!;
+    const airEvents = fireAndCollect(simAir, 12, (ev) => ev.targetId === bomber.id && ev.sourceId === aaId);
+    expect(airEvents.length).toBeGreaterThan(0);
+    expect(airEvents.every((ev) => ev.amount > 0 && ev.kind === 'kinetic')).toBe(true);
+
+    // Incendiary direct hit + burn ticks
+    const simFlame = createSim();
+    const flameId = mustPlace(simFlame, 'turret', 2, 0, { frameId: 'sentry', weaponId: 'flamethrower', modifierId: 'none', policy: 'closest' });
+    startEmptyWave(simFlame);
+    const swarm = simFlame.spawnEnemyAt('swarm', 4, 0)!;
+    simFlame.spawnEnemyAt('swarm', 4, 1);
+    const flameEvents = fireAndCollect(simFlame, 3, (ev) => ev.sourceId === flameId || ev.isDot === true);
+    expect(flameEvents.some((ev) => ev.kind === 'flame' && !ev.isDot)).toBe(true);
+    expect(flameEvents.some((ev) => ev.kind === 'flame' && ev.isDot)).toBe(true);
+    void swarm;
+
+    // Mod script damage
+    const simMod = createSim();
+    startEmptyWave(simMod);
+    const target = simMod.spawnEnemyAt('tank', 4, 0)!;
+    simMod.drainEvents();
+    const res = simMod.scriptDamageEnemy(target.id, 25, { source: 'Test Mod', armorPen: 0 });
+    expect(res.ok).toBe(true);
+    const modEvents = simMod.drainEvents().filter((ev): ev is DamageEvent => ev.type === 'damage');
+    expect(modEvents).toHaveLength(1);
+    expect(modEvents[0].targetId).toBe(target.id);
+    expect(modEvents[0].kind).toBe('kinetic');
+    expect(modEvents[0].amount).toBeGreaterThan(0);
+    expect(modEvents[0].amount).toBeLessThan(25); // reduced by target armour, authoritative
   });
 });

@@ -1,0 +1,25 @@
+{
+  "id": "core:career-defence-2",
+  "kind": "stage",
+  "name": "Automated Tracking",
+  "description": "All towers fire 8% faster.",
+  "icon": "crosshair",
+  "category": "Defence",
+  "cost": 2,
+  "effects": [
+    {
+      "type": "fireRate",
+      "domain": "towers",
+      "value": 8,
+      "unit": "percent"
+    }
+  ],
+  "positionHint": {
+    "preferredBranch": "defence",
+    "preferredDirection": 0
+  },
+  "assets": {},
+  "prerequisites": [
+    "core:career-defence-1"
+  ]
+}

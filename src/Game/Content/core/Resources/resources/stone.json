@@ -1,0 +1,11 @@
+{
+  "id": "core:stone",
+  "kind": "resource",
+  "name": "Stone",
+  "color": 11184810,
+  "css": "#aaaaaa",
+  "description": "Basic construction masonry and foundations.",
+  "tier": 0,
+  "order": 10,
+  "assets": {}
+}

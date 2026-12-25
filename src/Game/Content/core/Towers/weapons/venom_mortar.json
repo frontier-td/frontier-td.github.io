@@ -1,0 +1,27 @@
+{
+  "id": "core:venom_mortar",
+  "kind": "weapon",
+  "name": "Venom Mortar",
+  "family": "plasma",
+  "techBand": "Chemical \u00b7 Denial",
+  "cost": 170,
+  "damage": 36,
+  "fireRate": 1.05,
+  "range": 9.5,
+  "projectileSpeed": 14,
+  "splash": 2.6,
+  "armorPen": 0.2,
+  "critChance": 0.05,
+  "critMult": 1.6,
+  "canHitAir": false,
+  "requiresLos": false,
+  "homing": false,
+  "innateModifier": "core:incendiary",
+  "description": "Lobs caustic shells that splash a wide area and leave enemies burning in corrosive residue.",
+  "color": "#9dff6b",
+  "projectileRef": "core:plasma_shell",
+  "abilityRefs": [
+    "core:splash"
+  ],
+  "assets": {}
+}

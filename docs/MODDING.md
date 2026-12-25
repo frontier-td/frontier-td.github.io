@@ -482,3 +482,44 @@ Saved-game references are checked on removal: turret weapon/frame/modifier ids, 
   - `src/Game/bootstrap.ts` — app composition root (`getModManager`, `initializeModSystem`)
   - `src/ui/ModManager.tsx`, `src/ui/ModStudio.tsx` — management/creation UI
 - Out of scope for now: multiplayer networking and community server registries; monetisation.
+
+## 12. Career compatibility and community content
+
+Career mode shares the same weapon, enemy, research and world definitions as Arcade, but layers colony rules on top. Mods are never blocked merely because they may affect balance.
+
+### Weapon metadata
+
+A registered tower weapon may declare optional Career metadata in its definition JSON:
+
+```json
+{
+  "id": "community:my-tower",
+  "kind": "weapon",
+  "category": "Electro-Weapons",
+  "careerCompatible": true
+}
+```
+
+- Core and custom weapons normally belong to a core Career category (Ballistics, Electro-Weapons, Wind, Archery, Explosives, Anti-Air, Energy, Cryogenic, Thermal, Chemical, Kinetic).
+- Community/mod weapons appear in Career's Build panel and are detected automatically from the content registry. If `careerCompatible: true` is declared they are tagged **Career-compatible**; otherwise they are tagged **Unverified**.
+- Every Career weapon list and the Build panel display the warning: *"Community modification detected. This content may affect Career balance or progression. Some modifications may introduce unintended advantages or disrupt the intended gameplay experience."*
+- Mod weapons are not required to have a Career manufacturing recipe. In Career they can be placed directly (stock is not consumed) but they still cannot bypass the placement tutorial.
+
+### Career research effects
+
+Persistent research stages extend the existing stage schema with career effect types and domains accepted by the validator (see `src/Game/Content/schemas.ts`). Examples:
+
+```json
+{
+  "type": "powerGeneration",
+  "domain": "energy",
+  "value": 25,
+  "unit": "percent"
+}
+```
+
+Career bonus types: `extractionSpeed`, `extractionYield`, `carryCapacity`, `travelSpeed`, `automation` (flat), `productionSpeed`, `materialEfficiency`, `productionCapacity`, `powerGeneration`, `powerStorage`, `powerEfficiency`, `storageCapacity`, `waterEfficiency`, `salvageYield`, `sellBonus`, `importDiscount`, `operatingCost`, `constructionSpeed`, `floorEfficiency`, `researchSpeed` and `weaponUnlock` (with `target` set to the full weapon id, e.g. `core:flamethrower`). Domains: `colony`, `extraction`, `logistics`, `industry`, `energy`, `defence`, `water`, `salvage`, `finance`. Defence stages may keep using the `towers` domain so their damage/fire-rate/range effects apply in every mode.
+
+### Challenges
+
+Challenge content lives in `src/Game/Career/data/challenges.json` and is loaded through `loadChallengeFile` in `src/Game/Career/challenges.ts`. Validation reports missing ids, duplicate ids, missing/empty conditions, unsupported condition types or operators, malformed groups and malformed rewards as structured diagnostics; valid definitions continue to load. See the README's **Career data formats** section for the schema. Challenge evaluation is event-driven: gameplay systems mutate authoritative Career state and publish events; the evaluator checks definitions after each batch, and historical state transitions (deficit/recovery counts) are persisted so recovery challenges cannot be satisfied by merely checking a current balance.

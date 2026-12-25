@@ -60,6 +60,7 @@ export function createInitialProfile(now = Date.now()): PlayerProfile {
     researchPoints: 0,
     totalResearchPointsEarned: 0,
     totalResearchPointsSpent: 0,
+    bonusResearchPointsEarned: 0,
     achievements: [],
     unlockedResearch: [],
     createdAt: now,
@@ -147,7 +148,9 @@ export function normalizeProgressionRecord(raw: unknown, now = Date.now(), confi
     earnedPoints++;
   }
   if (level >= config.curve.maxLevel) experience = 0;
-  const spent = Math.min(nonNegInt(p.totalResearchPointsSpent, 0), earnedPoints);
+  const bonusEarned = nonNegInt(p.bonusResearchPointsEarned, 0);
+  const totalEarnedPoints = earnedPoints + bonusEarned;
+  const spent = Math.min(nonNegInt(p.totalResearchPointsSpent, 0), totalEarnedPoints);
   const profile: PlayerProfile = {
     version: PROFILE_VERSION,
     id: cleanString(p.id, DEFAULT_PLAYER_ID, 120),
@@ -156,9 +159,10 @@ export function normalizeProgressionRecord(raw: unknown, now = Date.now(), confi
     experience,
     experienceToNextLevel: xpForLevel(level, config),
     totalExperienceEarned,
-    researchPoints: earnedPoints - spent,
-    totalResearchPointsEarned: earnedPoints,
+    researchPoints: totalEarnedPoints - spent,
+    totalResearchPointsEarned: totalEarnedPoints,
     totalResearchPointsSpent: spent,
+    bonusResearchPointsEarned: bonusEarned,
     achievements: normalizeAchievements(p.achievements),
     unlockedResearch: cleanIdList(p.unlockedResearch, config.limits.maxUnlockedResearch),
     createdAt: nonNegInt(p.createdAt, now),

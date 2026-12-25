@@ -1,0 +1,23 @@
+{
+  "id": "core:career-base-1",
+  "kind": "stage",
+  "name": "Rapid Construction",
+  "description": "Floor and column construction completes 15% faster.",
+  "icon": "wall",
+  "category": "Base Development",
+  "cost": 1,
+  "effects": [
+    {
+      "type": "constructionSpeed",
+      "domain": "colony",
+      "value": 15,
+      "unit": "percent"
+    }
+  ],
+  "positionHint": {
+    "preferredBranch": "base",
+    "preferredDirection": 0
+  },
+  "assets": {},
+  "prerequisites": []
+}

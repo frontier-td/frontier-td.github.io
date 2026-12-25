@@ -1,0 +1,23 @@
+{
+  "id": "core:career-logistics-1",
+  "kind": "stage",
+  "name": "Transport Doctrine",
+  "description": "Extraction teams travel 20% faster.",
+  "icon": "aircraft",
+  "category": "Transportation & Logistics",
+  "cost": 1,
+  "effects": [
+    {
+      "type": "travelSpeed",
+      "domain": "logistics",
+      "value": 20,
+      "unit": "percent"
+    }
+  ],
+  "positionHint": {
+    "preferredBranch": "logistics",
+    "preferredDirection": 0
+  },
+  "assets": {},
+  "prerequisites": []
+}

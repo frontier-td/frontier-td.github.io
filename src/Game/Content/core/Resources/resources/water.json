@@ -1,0 +1,11 @@
+{
+  "id": "core:water",
+  "kind": "resource",
+  "name": "Water",
+  "color": 43775,
+  "css": "#00aaff",
+  "description": "Essential coolant and colony life-support resource.",
+  "tier": 0,
+  "order": 12,
+  "assets": {}
+}

@@ -1,0 +1,25 @@
+{
+  "id": "core:career-logistics-2",
+  "kind": "stage",
+  "name": "Modular Cargo Racks",
+  "description": "Extraction teams add 20% carrying capacity.",
+  "icon": "crystal",
+  "category": "Transportation & Logistics",
+  "cost": 2,
+  "effects": [
+    {
+      "type": "carryCapacity",
+      "domain": "logistics",
+      "value": 20,
+      "unit": "percent"
+    }
+  ],
+  "positionHint": {
+    "preferredBranch": "logistics",
+    "preferredDirection": 0
+  },
+  "assets": {},
+  "prerequisites": [
+    "core:career-logistics-1"
+  ]
+}

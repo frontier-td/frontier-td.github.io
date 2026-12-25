@@ -1,0 +1,31 @@
+{
+  "id": "core:career-defence-3",
+  "kind": "stage",
+  "name": "Extended Engagement",
+  "description": "All towers gain 10% range and 7% damage.",
+  "icon": "pierce",
+  "category": "Defence",
+  "cost": 3,
+  "effects": [
+    {
+      "type": "range",
+      "domain": "towers",
+      "value": 10,
+      "unit": "percent"
+    },
+    {
+      "type": "damage",
+      "domain": "towers",
+      "value": 7,
+      "unit": "percent"
+    }
+  ],
+  "positionHint": {
+    "preferredBranch": "defence",
+    "preferredDirection": 0
+  },
+  "assets": {},
+  "prerequisites": [
+    "core:career-defence-2"
+  ]
+}

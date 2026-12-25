@@ -18,6 +18,8 @@ export interface PlayerProfile {
   researchPoints: number;
   totalResearchPointsEarned: number;
   totalResearchPointsSpent: number;
+  /** Direct research-point rewards (challenges, research labs), separate from level-up points. */
+  bonusResearchPointsEarned: number;
   achievements: PlayerAchievement[];
   unlockedResearch: string[];
   createdAt: number;

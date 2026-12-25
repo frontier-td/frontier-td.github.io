@@ -1,0 +1,25 @@
+{
+  "id": "core:career-salvage-3",
+  "kind": "stage",
+  "name": "Material Repurposing",
+  "description": "Salvage yields 40% more material.",
+  "icon": "crystal",
+  "category": "Salvage & Recycling",
+  "cost": 3,
+  "effects": [
+    {
+      "type": "salvageYield",
+      "domain": "salvage",
+      "value": 40,
+      "unit": "percent"
+    }
+  ],
+  "positionHint": {
+    "preferredBranch": "salvage",
+    "preferredDirection": 0
+  },
+  "assets": {},
+  "prerequisites": [
+    "core:career-salvage-2"
+  ]
+}

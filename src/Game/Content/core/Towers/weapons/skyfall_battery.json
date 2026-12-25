@@ -1,0 +1,27 @@
+{
+  "id": "core:skyfall_battery",
+  "kind": "weapon",
+  "name": "Skyfall Battery",
+  "family": "kinetic",
+  "techBand": "Anti-Air \u00b7 Flak",
+  "cost": 165,
+  "damage": 38,
+  "fireRate": 1.3,
+  "range": 9.2,
+  "projectileSpeed": 34,
+  "splash": 1.1,
+  "armorPen": 0.3,
+  "critChance": 0.1,
+  "critMult": 1.8,
+  "canHitAir": true,
+  "requiresLos": true,
+  "homing": true,
+  "airSpecialist": true,
+  "description": "Dedicated flak battery tuned for aerial targets and fast movers. Devastating against aircraft.",
+  "color": "#ffb36b",
+  "projectileRef": "core:bolt",
+  "abilityRefs": [
+    "core:splash"
+  ],
+  "assets": {}
+}

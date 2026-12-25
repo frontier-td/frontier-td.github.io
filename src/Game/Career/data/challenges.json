@@ -1,0 +1,167 @@
+{
+  "version": 1,
+  "challenges": [
+    {
+      "id": "first_extraction",
+      "name": "First Contact",
+      "description": "Extract your first 100 iron from a resource node.",
+      "category": "Extraction",
+      "difficulty": "easy",
+      "conditions": [{ "type": "resource_extracted", "resource": "iron", "amount": 100, "operator": "greater_than_or_equal" }],
+      "rewards": { "research_points": 2, "currency": 100 }
+    },
+    {
+      "id": "first_income",
+      "name": "Open for Business",
+      "description": "Sell 50 units of any resource for colony income.",
+      "category": "Economy",
+      "difficulty": "easy",
+      "conditions": [{ "type": "resource_sold", "amount": 50, "operator": "greater_than_or_equal" }],
+      "rewards": { "research_points": 1, "currency": 80 }
+    },
+    {
+      "id": "first_column",
+      "name": "Room to Grow",
+      "description": "Purchase an additional base column.",
+      "category": "Base Development",
+      "difficulty": "easy",
+      "conditions": [{ "type": "base_expanded", "amount": 1, "operator": "greater_than_or_equal" }],
+      "rewards": { "currency": 140 }
+    },
+    {
+      "id": "first_floor",
+      "name": "Breaking Ground",
+      "description": "Construct your first specialised base floor.",
+      "category": "Base Development",
+      "difficulty": "easy",
+      "conditions": [{ "type": "floor_constructed", "amount": 1, "operator": "greater_than_or_equal" }],
+      "rewards": { "research_points": 1, "currency": 100 }
+    },
+    {
+      "id": "power_online",
+      "name": "Powering the Colony",
+      "description": "Operate enough generation to provide at least 8 power.",
+      "category": "Energy",
+      "difficulty": "normal",
+      "conditions": [{ "type": "power_generation", "amount": 8, "operator": "greater_than_or_equal" }],
+      "rewards": { "research_points": 1, "currency": 120 }
+    },
+    {
+      "id": "factory_online",
+      "name": "Industrial Dawn",
+      "description": "Construct a Factory floor.",
+      "category": "Industry",
+      "difficulty": "normal",
+      "prerequisites": ["first_floor"],
+      "conditions": [{ "type": "floor_constructed", "floor": "factory", "amount": 1, "operator": "greater_than_or_equal" }],
+      "rewards": { "research_points": 2, "currency": 160 }
+    },
+    {
+      "id": "first_weapon",
+      "name": "Made to Order",
+      "description": "Manufacture a weapon in your factory.",
+      "category": "Industry",
+      "difficulty": "normal",
+      "prerequisites": ["factory_online"],
+      "conditions": [{ "type": "weapon_manufactured", "amount": 1, "operator": "greater_than_or_equal" }],
+      "rewards": { "research_points": 2, "currency": 180 }
+    },
+    {
+      "id": "first_research",
+      "name": "Expanding Horizons",
+      "description": "Complete any research stage.",
+      "category": "Research",
+      "difficulty": "easy",
+      "conditions": [{ "type": "research_completed", "amount": 1, "operator": "greater_than_or_equal" }],
+      "rewards": { "currency": 150, "research_points": 1 }
+    },
+    {
+      "id": "first_raid",
+      "name": "Holding the Line",
+      "description": "Survive your first randomised hostile attack.",
+      "category": "Defence",
+      "difficulty": "easy",
+      "conditions": [{ "type": "attacks_survived", "amount": 1, "operator": "greater_than_or_equal" }],
+      "rewards": { "research_points": 1, "currency": 120 }
+    },
+    {
+      "id": "diversified_extraction",
+      "name": "Diversified Supply",
+      "description": "Extract 200 iron, 150 copper or 150 coal to broaden your industrial base.",
+      "category": "Extraction",
+      "difficulty": "normal",
+      "conditions": [
+        {
+          "type": "or",
+          "conditions": [
+            { "type": "resource_extracted", "resource": "iron", "amount": 200, "operator": "greater_than_or_equal" },
+            { "type": "resource_extracted", "resource": "copper", "amount": 150, "operator": "greater_than_or_equal" },
+            { "type": "resource_extracted", "resource": "coal", "amount": 150, "operator": "greater_than_or_equal" }
+          ]
+        }
+      ],
+      "rewards": { "research_points": 2, "currency": 100 }
+    },
+    {
+      "id": "water_security",
+      "name": "Water Security",
+      "description": "Extract 100 units of water for the colony.",
+      "category": "Water & Environment",
+      "difficulty": "normal",
+      "conditions": [{ "type": "resource_extracted", "resource": "water", "amount": 100, "operator": "greater_than_or_equal" }],
+      "rewards": { "research_points": 1, "currency": 100 }
+    },
+    {
+      "id": "salvage_pioneer",
+      "name": "Nothing Wasted",
+      "description": "Process 20 salvage into usable industrial materials.",
+      "category": "Salvage",
+      "difficulty": "normal",
+      "prerequisites": ["first_raid"],
+      "conditions": [{ "type": "salvage_processed", "amount": 20, "operator": "greater_than_or_equal" }],
+      "rewards": { "research_points": 2, "currency": 160 }
+    },
+    {
+      "id": "economic_recovery",
+      "name": "Back in the Black",
+      "description": "Recover from a financial deficit and restore a non-negative balance.",
+      "category": "Economy",
+      "difficulty": "hard",
+      "conditions": [{ "type": "state", "state": "financial_sustainability_restored", "amount": 1, "operator": "greater_than_or_equal" }],
+      "stateRequirements": ["financial_sustainable"],
+      "rewards": { "research_points": 3, "currency": 250 }
+    },
+    {
+      "id": "power_recovery",
+      "name": "Lights Back On",
+      "description": "Resolve a power deficit and restore stable generation.",
+      "category": "Energy",
+      "difficulty": "normal",
+      "conditions": [{ "type": "state", "state": "power_restored", "amount": 1, "operator": "greater_than_or_equal" }],
+      "stateRequirements": ["power_stable"],
+      "rewards": { "research_points": 2, "currency": 150 }
+    },
+    {
+      "id": "seasoned_colony",
+      "name": "Seasoned Colony",
+      "description": "Survive 5 hostile attacks and keep the colony running for 5 minutes of play.",
+      "category": "Defence",
+      "difficulty": "hard",
+      "prerequisites": ["first_raid"],
+      "conditions": [
+        { "type": "attacks_survived", "amount": 5, "operator": "greater_than_or_equal" },
+        { "type": "time_survived", "amount": 300, "operator": "greater_than_or_equal" }
+      ],
+      "rewards": { "research_points": 3, "currency": 300 }
+    },
+    {
+      "id": "colony_treasury",
+      "name": "War Chest",
+      "description": "Build a treasury of 2,500 currency.",
+      "category": "Economy",
+      "difficulty": "hard",
+      "conditions": [{ "type": "currency", "amount": 2500, "operator": "greater_than_or_equal" }],
+      "rewards": { "research_points": 2, "currency": 300 }
+    }
+  ]
+}

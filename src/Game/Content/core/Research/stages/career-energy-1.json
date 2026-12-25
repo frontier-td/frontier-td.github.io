@@ -1,0 +1,23 @@
+{
+  "id": "core:career-energy-1",
+  "kind": "stage",
+  "name": "Efficient Turbines",
+  "description": "Power generation floors produce 25% more power.",
+  "icon": "flask",
+  "category": "Energy",
+  "cost": 1,
+  "effects": [
+    {
+      "type": "powerGeneration",
+      "domain": "energy",
+      "value": 25,
+      "unit": "percent"
+    }
+  ],
+  "positionHint": {
+    "preferredBranch": "energy",
+    "preferredDirection": 0
+  },
+  "assets": {},
+  "prerequisites": []
+}

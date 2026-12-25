@@ -1,0 +1,25 @@
+{
+  "id": "core:career-energy-3",
+  "kind": "stage",
+  "name": "Smart Grid Control",
+  "description": "All floors consume 15% less power.",
+  "icon": "research",
+  "category": "Energy",
+  "cost": 3,
+  "effects": [
+    {
+      "type": "powerEfficiency",
+      "domain": "energy",
+      "value": 15,
+      "unit": "percent"
+    }
+  ],
+  "positionHint": {
+    "preferredBranch": "energy",
+    "preferredDirection": 0
+  },
+  "assets": {},
+  "prerequisites": [
+    "core:career-energy-2"
+  ]
+}

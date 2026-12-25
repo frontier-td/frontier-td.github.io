@@ -1,0 +1,31 @@
+{
+  "id": "core:career-water-3",
+  "kind": "stage",
+  "name": "Closed-Loop Cooling",
+  "description": "Floors consume 25% less water and operate 10% more efficiently.",
+  "icon": "cryo",
+  "category": "Water & Environmental Systems",
+  "cost": 3,
+  "effects": [
+    {
+      "type": "waterEfficiency",
+      "domain": "water",
+      "value": 25,
+      "unit": "percent"
+    },
+    {
+      "type": "floorEfficiency",
+      "domain": "colony",
+      "value": 10,
+      "unit": "percent"
+    }
+  ],
+  "positionHint": {
+    "preferredBranch": "water",
+    "preferredDirection": 0
+  },
+  "assets": {},
+  "prerequisites": [
+    "core:career-water-2"
+  ]
+}

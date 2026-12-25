@@ -78,7 +78,9 @@ export function CareerBriefing({ hasSavedCareer, onDeploy, onClose }: CareerBrie
   const patch = (p: Partial<RulesDraft>): void => setCustomDraft((prev) => ({ ...prev, ...p }));
 
   const start = (): void => {
-    const rules = buildRules(difficulty, selectedName, clean, makeSeed());
+    // Career colonies use an endless, randomised-attack ruleset with the full aircraft roster available.
+    const careerDraft: RulesDraft = { ...clean, totalWaves: 0, aircraftEnabled: true, startingCredits: 520 };
+    const rules = buildRules(`career-${difficulty}`, `${selectedName} Colony`, careerDraft, makeSeed(), 'career');
     onDeploy(rules);
   };
 
@@ -87,9 +89,9 @@ export function CareerBriefing({ hasSavedCareer, onDeploy, onClose }: CareerBrie
       <div className="brief-modal" role="dialog" aria-modal="true" aria-labelledby="brief-title" ref={dialogRef} tabIndex={-1}>
         <header className="brief-head">
           <div>
-            <p className="overline">New career</p>
+            <p className="overline">New colony</p>
             <h2 id="brief-title">Plan your deployment</h2>
-            <p>Choose how the frontier challenges you. You can return to the lobby and change mode at any time before deploying.</p>
+            <p>Choose a threat level for your colony's sector. Career is an endless colony-building mode: pick a base site, place your first turret, extract resources and survive randomised raids.</p>
           </div>
           <button type="button" className="brief-close" onClick={onClose} aria-label="Close deployment briefing" data-autofocus>
             <IconClose size={20} />

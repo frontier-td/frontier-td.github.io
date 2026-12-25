@@ -1,4 +1,4 @@
-import type { GameRules } from './types';
+import type { GameMode, GameRules } from './types';
 import { WALL_COST } from './content';
 
 export interface RulesDraft {
@@ -79,11 +79,12 @@ export function sanitizeDraft(draft: RulesDraft): RulesDraft {
   };
 }
 
-export function buildRules(presetId: string, presetName: string, draft: RulesDraft, seed = makeSeed()): GameRules {
+export function buildRules(presetId: string, presetName: string, draft: RulesDraft, seed = makeSeed(), mode: GameMode = 'arcade'): GameRules {
   const clean = sanitizeDraft(draft);
   return {
     presetId,
     presetName,
+    mode,
     startingCredits: clean.startingCredits,
     baseHealth: clean.baseHealth,
     totalWaves: clean.totalWaves,
@@ -133,5 +134,6 @@ export function normalizeRules(input: Partial<GameRules> | null | undefined): Ga
     typeof input?.presetName === 'string' ? input.presetName : 'Custom Rules',
     draft,
     Number.isFinite(input?.seed) ? Number(input?.seed) : makeSeed(),
+    input?.mode === 'career' ? 'career' : 'arcade',
   );
 }

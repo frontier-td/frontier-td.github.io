@@ -1,0 +1,31 @@
+{
+  "id": "core:career-finance-3",
+  "kind": "stage",
+  "name": "Operational Audits",
+  "description": "Operating costs fall 10% and sale prices rise another 10%.",
+  "icon": "command",
+  "category": "Finance & Commerce",
+  "cost": 3,
+  "effects": [
+    {
+      "type": "operatingCost",
+      "domain": "finance",
+      "value": 10,
+      "unit": "percent"
+    },
+    {
+      "type": "sellBonus",
+      "domain": "finance",
+      "value": 10,
+      "unit": "percent"
+    }
+  ],
+  "positionHint": {
+    "preferredBranch": "finance",
+    "preferredDirection": 0
+  },
+  "assets": {},
+  "prerequisites": [
+    "core:career-finance-2"
+  ]
+}

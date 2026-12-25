@@ -17,6 +17,7 @@ import { formatCredits, formatNumber } from '../format';
 import { LOBBY_ART } from './lobbyArt';
 import { dismissProgressionNotice } from '../Game/Progression/profileService';
 import { useProgression } from '../Game/Progression/useProgression';
+import { useCareer } from '../Game/Career/careerService';
 import { ModePopout } from './ModePopout';
 import { IconCheck, IconChevronDown, IconLock, IconPlay, IconTrash, IconUsers } from './icons';
 
@@ -31,10 +32,12 @@ interface LobbyPlayProps {
   onDiscardSave: () => void;
   onDeployArcade: (rules: GameRules) => void;
   onOpenResearch: () => void;
+  onOpenCareer: () => void;
 }
 
-export function LobbyPlay({ state, save, saveLoading, onChange, onStartCareer, onNewCareer, onContinue, onDiscardSave, onDeployArcade, onOpenResearch }: LobbyPlayProps) {
+export function LobbyPlay({ state, save, saveLoading, onChange, onStartCareer, onNewCareer, onContinue, onDiscardSave, onDeployArcade, onOpenResearch, onOpenCareer }: LobbyPlayProps) {
   const progression = useProgression();
+  const { state: colony } = useCareer();
   const profile = progression.profile;
   const latestLevelUp = progression.notices[progression.notices.length - 1];
   const xpRatio = Math.min(1, profile.experience / Math.max(1, profile.experienceToNextLevel));
@@ -63,7 +66,15 @@ export function LobbyPlay({ state, save, saveLoading, onChange, onStartCareer, o
   let ActionIcon = IconPlay;
 
   if (career) {
-    if (save) {
+    if (colony.gameOver.active) {
+      actionLabel = 'Colony Collapsed';
+      actionNote = colony.gameOver.reason ?? 'The colony has failed. Review the collapse or import a save.';
+      action = onOpenCareer;
+    } else if (save && save.rules.mode === 'career') {
+      actionLabel = 'Continue Colony';
+      actionNote = `${save.rules.presetName} · ${colony.base.deployed ? `Command base · ${formatCredits(colony.currency)}` : 'Base deployment pending'} · ${colony.stats.attacksSurvived} attacks survived · ${formatNumber(Math.ceil(savedBaseHp))} base HP`;
+      action = () => onContinue(save);
+    } else if (save) {
       actionLabel = 'Continue Career';
       actionNote = `${save.rules.presetName} · Wave ${save.sim.wave}${save.rules.totalWaves > 0 ? ` of ${save.rules.totalWaves}` : ' · Endless'} · ${formatNumber(Math.ceil(savedBaseHp))} base HP · ${formatCredits(save.sim.credits)}`;
       action = () => onContinue(save);
@@ -72,6 +83,14 @@ export function LobbyPlay({ state, save, saveLoading, onChange, onStartCareer, o
       actionNote = 'Looking for a saved campaign on this device.';
       actionDisabled = true;
       action = () => undefined;
+    } else if (colony.base.deployed) {
+      actionLabel = 'Resume Colony';
+      actionNote = `Command base established · ${formatCredits(colony.currency)} funds · ${colony.columns.length} column${colony.columns.length === 1 ? '' : 's'} · ${colony.stats.attacksSurvived} attacks survived`;
+      action = onStartCareer;
+    } else {
+      actionLabel = 'Start Colony';
+      actionNote = 'Choose a base site, place your first turret, then grow an industrial colony.';
+      action = onStartCareer;
     }
   } else if (arcadeSelected) {
     actionLabel = 'Play Arcade';
@@ -249,13 +268,34 @@ export function LobbyPlay({ state, save, saveLoading, onChange, onStartCareer, o
             {actionNote}
           </p>
 
+          {career && (
+            <div className="lobby-save-row lobby-colony-row">
+              <div className="lobby-save-copy">
+                <span className="lobby-save-label">Colony Command</span>
+                <b>
+                  {colony.base.deployed
+                    ? `${colony.columns.length} column${colony.columns.length === 1 ? '' : 's'} · ${colony.stats.floorsBuilt} floor${colony.stats.floorsBuilt === 1 ? '' : 's'} · ${formatCredits(colony.currency)} · ${colony.power.deficit ? 'power deficit' : 'power stable'}`
+                    : colony.tutorial.completed
+                      ? 'Tutorial complete — no colony established yet'
+                      : 'Tutorial pending — deploy a colony from Play'}
+                </b>
+              </div>
+              <div className="lobby-save-actions">
+                <button type="button" className="lobby-text-btn" onClick={onOpenCareer}>
+                  Open Colony Command
+                </button>
+              </div>
+            </div>
+          )}
+
           {career && save && (
             <div className="lobby-save-row">
               <div className="lobby-save-copy">
                 <span className="lobby-save-label">Saved career</span>
                 <b>
-                  {save.rules.presetName} · Wave {save.sim.wave}
-                  {waveTotal}
+                  {save.rules.mode === 'career'
+                    ? `${save.rules.presetName} · Colony session · ${formatNumber(Math.ceil(savedBaseHp))} base HP`
+                    : `${save.rules.presetName} · Wave ${save.sim.wave}${waveTotal}`}
                 </b>
               </div>
               <div className="lobby-save-actions">

@@ -35,6 +35,7 @@ import type {
   WallStructure,
   WaveCombatStats,
   WaveRecord,
+  WeaponDef,
   WeaponId,
 } from './types';
 import {
@@ -150,6 +151,8 @@ interface DamageOptions {
   sourceId?: number;
   componentId?: string | null;
   isDot?: boolean;
+  crit?: boolean;
+  kind?: DamageKind;
 }
 
 const DIRS: readonly [number, number][] = [
@@ -1124,6 +1127,7 @@ export class Simulation {
     this.stats.shotsFired++;
     const weapon = WEAPONS[t.config.weaponId];
     const modifierId = weapon.innateModifier ?? t.config.modifierId;
+    const hitKind = this.weaponDamageKind(weapon);
     const cx = t.x + 0.5;
     const cy = t.y + 0.5;
     const mx = cx + Math.cos(t.angle) * 0.42;
@@ -1148,6 +1152,8 @@ export class Simulation {
           sourceName: weapon.name,
           sourceId: t.id,
           componentId: e.id === target.id ? componentId : null,
+          crit,
+          kind: hitKind,
         });
         if (dealt > 0) anyDealt = true;
         if (e.alive) {
@@ -1197,6 +1203,8 @@ export class Simulation {
           sourceName: weapon.name,
           sourceId: t.id,
           componentId: e.id === target.id ? componentId : null,
+          crit,
+          kind: hitKind,
         });
         if (dealt > 0) {
           anyDealt = true;
@@ -1226,6 +1234,8 @@ export class Simulation {
           sourceName: weapon.name,
           sourceId: t.id,
           componentId: struck.size === 1 ? componentId : null,
+          crit,
+          kind: hitKind,
         });
         if (dealt > 0) anyDealt = true;
         this.emit({ type: 'impact', x: cx2, y: cy2, radius: 0.24, kind: 'laser' });
@@ -1257,6 +1267,8 @@ export class Simulation {
         sourceName: weapon.name,
         sourceId: t.id,
         componentId,
+        crit,
+        kind: hitKind,
       });
       if (dealt > 0) this.registerTurretHit(t);
       this.emit({ type: 'impact', x: target.x, y: target.y, radius: 0.22, kind });
@@ -1338,6 +1350,18 @@ export class Simulation {
     }
   }
 
+  private weaponDamageKind(weapon: WeaponDef): DamageKind {
+    const family = String(weapon.family);
+    if (family === 'laser' || family === 'plasma' || family === 'flame' || family === 'cryo' || family === 'saw' || family === 'wind') return family;
+    return 'kinetic';
+  }
+
+  private projectileDamageKind(p: Projectile): DamageKind {
+    const family = String(p.family);
+    if (family === 'laser' || family === 'plasma' || family === 'flame' || family === 'cryo' || family === 'saw' || family === 'wind') return family;
+    return 'kinetic';
+  }
+
   applyDamage(e: Enemy, amount: number, opts: DamageOptions): number {
     if (!e.alive || this.status !== 'playing') return 0;
     const raw = amount;
@@ -1385,18 +1409,25 @@ export class Simulation {
       e.slowFactor = Math.min(e.slowFactor, mod.slowFactor);
     }
 
-    if (turret && !opts.isDot && totalApplied > 0) {
-      const family = String(WEAPONS[turret.config.weaponId].family);
+    // Every actual application of damage produces one authoritative indicator event.
+    // Amounts reflect what the enemy (or its component) really lost after armour and caps,
+    // never the raw predicted weapon damage. DoT, traps, aircraft, explosions and mod
+    // scripts all report through this same path.
+    if (totalApplied > 0) {
+      const weapon = turret ? WEAPONS[turret.config.weaponId] : undefined;
       const kind: DamageKind =
-        family === 'laser' || family === 'plasma' || family === 'flame' || family === 'cryo' || family === 'saw' || family === 'wind' ? family : 'kinetic';
+        opts.kind ??
+        (weapon ? this.weaponDamageKind(weapon) : opts.modifierId === 'incendiary' ? 'flame' : opts.modifierId === 'cryo' ? 'cryo' : 'kinetic');
       this.emit({
         type: 'damage',
+        targetId: e.id,
         x: e.x,
         y: e.y,
         amount: totalApplied,
-        sourceId: turret.id,
+        sourceId: turret?.id ?? opts.sourceId ?? 0,
         kind,
-        crit: false,
+        crit: Boolean(opts.crit),
+        ...(opts.isDot ? { isDot: true } : {}),
       });
     }
 
@@ -1742,7 +1773,7 @@ export class Simulation {
         s.passes = (s.passes ?? 0) + 1;
         s.snaps = (s.snaps ?? 0) + 1;
         s.cooldown = 6;
-        this.applyDamage(victim, 38, { armorPen: 0.5, modifierId: 'none', sourceName: 'Spike Strip' });
+        this.applyDamage(victim, 38, { armorPen: 0.5, modifierId: 'none', sourceName: 'Spike Strip', kind: 'kinetic', crit: false });
         if (victim.alive) {
           victim.slowUntil = Math.max(victim.slowUntil, this.time + 2.0);
           victim.slowFactor = Math.min(victim.slowFactor, 0.6);
@@ -1759,7 +1790,7 @@ export class Simulation {
         const cy = s.y + 0.5;
         const victims = [...this.enemies.values()].filter((e) => e.alive && !e.air && Math.hypot(e.x - cx, e.y - cy) <= 2.4 + e.size * 0.3);
         for (const e of victims) {
-          this.applyDamage(e, 42, { armorPen: 0.3, modifierId: 'none', sourceName: 'Magnet Mine' });
+          this.applyDamage(e, 42, { armorPen: 0.3, modifierId: 'none', sourceName: 'Magnet Mine', kind: 'plasma', crit: false });
           if (e.alive) this.pushEnemyAway(e, 1.8);
           if (this.status !== 'playing') return;
         }
@@ -2084,6 +2115,8 @@ export class Simulation {
             sourceName: 'Incendiary burn',
             sourceId: e.burnSourceId ?? undefined,
             isDot: true,
+            kind: 'flame',
+            crit: false,
           });
           if (this.status !== 'playing') return;
         }
@@ -2405,7 +2438,7 @@ export class Simulation {
           a.cooldown = 0.22;
           this.stats.shotsFired++;
           this.emit({ type: 'shot', family: 'kinetic', beam: true, fromX: a.x, fromY: a.y, toX: target.x, toY: target.y, color: '#7df9ff' });
-          this.applyDamage(target, 11, { armorPen: 0.35, modifierId: 'none', sourceName: 'Interceptor' });
+          this.applyDamage(target, 11, { armorPen: 0.35, modifierId: 'none', sourceName: 'Interceptor', kind: 'kinetic', crit: false });
         }
       } else {
         const radius = 5.2 + (a.id % 3) * 0.55;
@@ -2449,6 +2482,8 @@ export class Simulation {
         sourceName: weapon.name,
         sourceId: p.sourceId,
         componentId: null,
+        crit: p.crit,
+        kind: 'saw',
       });
       if (dealt > 0) {
         newHits++;
@@ -2523,6 +2558,8 @@ export class Simulation {
           sourceName: weapon.name,
           sourceId: p.sourceId,
           componentId: compId,
+          crit: p.crit,
+          kind: this.projectileDamageKind(p),
         });
         if (dealt > 0) any = true;
         // Lava Coater globs stick to every vehicle they splash, coating them in burning lava.
@@ -2540,6 +2577,8 @@ export class Simulation {
         sourceName: weapon.name,
         sourceId: p.sourceId,
         componentId: p.componentId,
+        crit: p.crit,
+        kind: this.projectileDamageKind(p),
       });
       if (dealt > 0 && turret) this.registerTurretHit(turret);
     } else {
@@ -2559,7 +2598,7 @@ export class Simulation {
   scriptDamageEnemy(enemyId: number, amount: number, opts: { armorPen?: number; source?: string } = {}): { ok: boolean; reason?: string } {
     const e = this.enemies.get(enemyId);
     if (!e || !e.alive) return { ok: false, reason: 'Enemy not found' };
-    this.applyDamage(e, amount, { armorPen: Math.max(0, Math.min(1, opts.armorPen ?? 0)), modifierId: 'none', sourceName: opts.source ?? 'Mod script' });
+    this.applyDamage(e, amount, { armorPen: Math.max(0, Math.min(1, opts.armorPen ?? 0)), modifierId: 'none', sourceName: opts.source ?? 'Mod script', kind: 'kinetic', crit: false });
     return { ok: true };
   }
 
@@ -2600,6 +2639,35 @@ export class Simulation {
       if (e) return { ok: true, enemyId: e.id };
     }
     return { ok: false, reason: 'No reachable spawn point for the enemy' };
+  }
+
+  /**
+   * Spawns a randomised hostile attack group at the frontier boundary. Each
+   * enemy receives its own route evaluation through the normal pathfinder, so
+   * group members spread across alternate routes instead of following blindly.
+   */
+  spawnCareerAttack(types: readonly EnemyType[], tier = 0): { spawned: number; enemyIds: number[]; types: EnemyType[] } {
+    const enemyIds: number[] = [];
+    const spawnedTypes: EnemyType[] = [];
+    if (this.status !== 'playing' || this.deploying || !this.hasBase()) return { spawned: 0, enemyIds, types: spawnedTypes };
+    // Career threat scales with attack tier through the existing wave curve.
+    this.wave = Math.max(1, tier * 2 + 1);
+    const gates = 4;
+    for (let i = 0; i < types.length; i++) {
+      const type = types[i];
+      if (!ENEMIES[type]) continue;
+      if (ENEMIES[type].air && !this.rules.aircraftEnabled) continue;
+      // Try each gate in a rotated order so groups enter from varied directions.
+      let enemy: Enemy | null = null;
+      for (let attempt = 0; attempt < gates && !enemy; attempt++) {
+        enemy = this.spawnEnemy(type, (i + attempt) % gates);
+      }
+      if (enemy) {
+        enemyIds.push(enemy.id);
+        spawnedTypes.push(type);
+      }
+    }
+    return { spawned: enemyIds.length, enemyIds, types: spawnedTypes };
   }
 
   update(dt: number): void {

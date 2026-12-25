@@ -3,6 +3,7 @@ import App from './App';
 import { initializeModSystem } from './Game/bootstrap';
 import { initializeProgression } from './Game/Progression/profileService';
 import { baselineProgressionAchievements } from './Game/Progression/achievementsBridge';
+import { initializeCareer } from './Game/Career/careerService';
 import './styles.css';
 
 const rootEl = document.getElementById('root');
@@ -26,6 +27,8 @@ async function start(): Promise<void> {
     await initializeProgression();
     // Never grant startup XP: mark historical achievements as seen only.
     baselineProgressionAchievements();
+    // Load the offline Career colony (tutorial flags, challenges, base, economy). Never grants progress.
+    initializeCareer();
   } catch (err) {
     console.error('[FRONTIER] Player profile failed to load; using a safe local profile', err);
   }

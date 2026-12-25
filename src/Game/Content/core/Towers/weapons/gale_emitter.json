@@ -1,0 +1,27 @@
+{
+  "id": "core:gale_emitter",
+  "kind": "weapon",
+  "name": "Gale Emitter",
+  "family": "wind",
+  "techBand": "Wind \u00b7 Pressure",
+  "cost": 140,
+  "damage": 9,
+  "fireRate": 1.6,
+  "range": 6.8,
+  "projectileSpeed": 18,
+  "splash": 1.7,
+  "armorPen": 0.15,
+  "critChance": 0.04,
+  "critMult": 1.5,
+  "canHitAir": true,
+  "requiresLos": true,
+  "homing": true,
+  "innateModifier": "core:cryo",
+  "description": "Compressed-air bursts batter and chill groups of enemies, disrupting their advance.",
+  "color": "#9fe7ff",
+  "projectileRef": "core:bolt",
+  "abilityRefs": [
+    "core:splash"
+  ],
+  "assets": {}
+}

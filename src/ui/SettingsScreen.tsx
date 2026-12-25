@@ -29,18 +29,20 @@ import {
   type SettingsPatch,
   type ShadowTier,
 } from '../settings';
-import { IconBolt, IconCheck, IconDisplay, IconGauge, IconSettings, IconSoundOn } from './icons';
+import { IconBolt, IconCheck, IconDisplay, IconGauge, IconSettings, IconSoundOn, IconUser } from './icons';
+import { ProfileSavePanel } from './ProfileSavePanel';
 
-type CategoryId = 'graphics' | 'performance' | 'audio' | 'interface';
+type CategoryId = 'graphics' | 'performance' | 'audio' | 'interface' | 'profile';
 
 const CATEGORIES: ReadonlyArray<{ id: CategoryId; label: string; blurb: string; icon: typeof IconDisplay }> = [
   { id: 'graphics', label: 'Graphics', blurb: 'Visual quality and rendering detail.', icon: IconDisplay },
   { id: 'performance', label: 'Performance', blurb: 'Frame rate, effects and enemy limits.', icon: IconGauge },
   { id: 'audio', label: 'Audio', blurb: 'Sound cues and interface feedback.', icon: IconSoundOn },
   { id: 'interface', label: 'Interface', blurb: 'HUD feedback, onboarding and motion.', icon: IconSettings },
+  { id: 'profile', label: 'Profile & Save', blurb: 'Local profile, export/import and account linking.', icon: IconUser },
 ];
 
-const CATEGORY_ORDER: CategoryId[] = ['graphics', 'performance', 'audio', 'interface'];
+const CATEGORY_ORDER: CategoryId[] = ['graphics', 'performance', 'audio', 'interface', 'profile'];
 
 function Segmented<T extends string | number>({
   label,
@@ -107,7 +109,7 @@ export function SettingsScreen() {
   const settings = useSettings();
   const [category, setCategory] = useState<CategoryId>('graphics');
   const [confirmReset, setConfirmReset] = useState(false);
-  const tabRefs = useRef<Record<CategoryId, HTMLButtonElement | null>>({ graphics: null, performance: null, audio: null, interface: null });
+  const tabRefs = useRef<Record<CategoryId, HTMLButtonElement | null>>({ graphics: null, performance: null, audio: null, interface: null, profile: null });
 
   const profile = useMemo(() => readDeviceProfile(), []);
   const recommended = useMemo(() => recommendPreset(profile), [profile]);
@@ -437,6 +439,12 @@ export function SettingsScreen() {
                 </SettingRow>
                 <p className="set-note">Keyboard focus outlines are always shown, and selection never relies on colour alone.</p>
               </>
+            )}
+
+            {category === 'profile' && (
+              <div className="set-profile-wrap">
+                <ProfileSavePanel />
+              </div>
             )}
           </div>
 

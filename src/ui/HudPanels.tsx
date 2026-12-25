@@ -17,6 +17,7 @@ import {
   IconSurvey,
   IconTurret,
   IconWall,
+  IconWarning,
 } from './icons';
 
 // ---------------------------------------------------------------------------
@@ -200,6 +201,38 @@ export const TURRET_PRESETS: TurretPreset[] = [
     tags: ['Splash', 'Arcs over walls'],
     family: 'plasma',
   },
+  {
+    id: 'longbow',
+    name: 'Longbow Battery',
+    config: { frameId: 'sentry', weaponId: 'longbow', modifierId: 'none', policy: 'closest' },
+    description: 'Heavy composite longbows fire armour-piercing bolts with exceptional critical hits at long range.',
+    tags: ['Archery', 'Critical hits', 'Long range'],
+    family: 'kinetic',
+  },
+  {
+    id: 'gale',
+    name: 'Gale Emitter',
+    config: { frameId: 'sentry', weaponId: 'gale_emitter', modifierId: 'none', policy: 'closest' },
+    description: 'Pressure bursts batter and chill groups of enemies, slowing their advance. Tracks aircraft.',
+    tags: ['Wind', 'Splash', 'Slows'],
+    family: 'wind',
+  },
+  {
+    id: 'venom',
+    name: 'Venom Mortar',
+    config: { frameId: 'sentry', weaponId: 'venom_mortar', modifierId: 'none', policy: 'closest' },
+    description: 'Lobs caustic shells that splash a wide area and leave enemies burning in corrosive residue. Ground only.',
+    tags: ['Chemical', 'Area denial', 'Burn'],
+    family: 'plasma',
+  },
+  {
+    id: 'skyfall',
+    name: 'Skyfall Battery',
+    config: { frameId: 'sentry', weaponId: 'skyfall_battery', modifierId: 'none', policy: 'closest' },
+    description: 'Dedicated flak battery tuned for aerial targets and fast movers. Devastating against aircraft.',
+    tags: ['Anti-air', 'Flak'],
+    family: 'kinetic',
+  },
 ];
 
 interface BuildPanelProps {
@@ -215,27 +248,40 @@ interface BuildPanelProps {
 export function BuildPanel({ snap, onClose, onPickTurret, onPickAirbase, onPickTrap, onOpenWorkshop, onExplore }: BuildPanelProps) {
   const credits = snap.credits;
   const airbaseAffordable = credits >= AIRBASE_COST;
-  // Air-capable turrets are only offered when the optional aircraft system is enabled.
-  const visiblePresets = TURRET_PRESETS.filter((preset) => snap.aircraftEnabled || !WEAPONS[preset.config.weaponId].airSpecialist);
+  // Arcade offers every weapon family immediately; Career restricts availability separately.
+  const visiblePresets = TURRET_PRESETS;
 
   return (
     <PanelShell kind="build" labelId="panel-build-title" title="Build" subtitle="Pick something to place on the grid." infoTopic="build" onClose={onClose}>
       <div className="panel-section">
         <SectionLabel topic="workshop">Defence</SectionLabel>
+        {snap.careerMode && snap.career && (
+          <p className="field-help build-career-note">
+            Career stock: {formatNumber(Object.values(snap.career.weapons).filter((w) => w.available).length)} available schematics. Unlock schematics in Research, manufacture weapons in a Factory, then place them here. The starter Autocannon is always available.
+          </p>
+        )}
         <div className="build-list">
           {visiblePresets.map((preset) => {
             const cost = turretCost(preset.config);
-            const affordable = credits >= cost;
+            const careerInfo = snap.careerMode ? snap.career?.weapons[preset.config.weaponId] : undefined;
+            const locked = Boolean(snap.careerMode && careerInfo && !careerInfo.available);
+            const affordable = credits >= cost && !locked;
+            const inStock = careerInfo && !careerInfo.modded && (careerInfo.stock > 0 || preset.config.weaponId === 'autocannon');
+            const tutorialFocus = Boolean(snap.careerMode && snap.career?.tutorial.active && snap.career.tutorial.step === 2 && preset.id === 'autocannon');
+            const reason = locked ? careerInfo?.reason ?? 'Unavailable in Career' : undefined;
             return (
               <button
                 key={preset.id}
                 type="button"
-                className={`build-item family-${preset.family} ${affordable ? '' : 'unaffordable'}`}
-                onClick={() => onPickTurret(preset.config)}
-                title={affordable ? `Place ${preset.name} (${formatCredits(cost)})` : `Need ${formatCredits(cost - credits)} more`}
+                className={`build-item family-${preset.family} ${affordable ? '' : 'unaffordable'} ${locked ? 'career-locked' : ''} ${tutorialFocus ? 'tutorial-highlight' : ''}`}
+                disabled={locked}
+                onClick={() => {
+                  if (!locked) onPickTurret(preset.config);
+                }}
+                title={locked ? reason : affordable ? `Place ${preset.name} (${formatCredits(cost)})` : `Need ${formatCredits(cost - credits)} more`}
               >
                 <span className="build-item-icon">
-                  <IconTurret size={20} />
+                  {locked ? <IconLock size={18} /> : <IconTurret size={20} />}
                 </span>
                 <span className="build-item-text">
                   <span className="build-item-title">
@@ -244,35 +290,46 @@ export function BuildPanel({ snap, onClose, onPickTurret, onPickAirbase, onPickT
                   </span>
                   <span className="build-item-desc">{preset.description}</span>
                   <span className="build-item-tags">
+                    {careerInfo && <span className="mini-tag">{careerInfo.category}</span>}
                     {preset.tags.map((t) => (
                       <span className="mini-tag" key={t}>
                         {t}
                       </span>
                     ))}
+                    {careerInfo && !locked && !careerInfo.modded && (
+                      <span className="mini-tag stock-tag">{preset.config.weaponId === 'autocannon' ? 'Starter · unlimited' : `${careerInfo.stock} in stock`}</span>
+                    )}
                   </span>
+                  {locked && <span className="build-lock-reason"><IconLock size={11} /> {reason}</span>}
+                  {careerInfo && !locked && !careerInfo.modded && !inStock && <span className="build-lock-reason"><IconLock size={11} /> No stock yet</span>}
                 </span>
               </button>
             );
           })}
 
-          <button type="button" className="build-item workshop" onClick={onOpenWorkshop}>
-            <span className="build-item-icon violet">
-              <IconTurret size={20} />
-            </span>
-            <span className="build-item-text">
-              <span className="build-item-title">
-                <b>Custom turret</b>
-                <em>Turret Workshop</em>
+          {!snap.careerMode && (
+            <button type="button" className="build-item workshop" onClick={onOpenWorkshop}>
+              <span className="build-item-icon violet">
+                <IconTurret size={20} />
               </span>
-              <span className="build-item-desc">Combine a chassis, weapon and payload for a specialised role.</span>
-            </span>
-          </button>
+              <span className="build-item-text">
+                <span className="build-item-title">
+                  <b>Custom turret</b>
+                  <em>Turret Workshop</em>
+                </span>
+                <span className="build-item-desc">Combine a chassis, weapon and payload for a specialised role.</span>
+              </span>
+            </button>
+          )}
         </div>
       </div>
 
       {snap.modTowers.length > 0 && (
         <div className="panel-section">
           <SectionLabel topic="workshop">Mod towers</SectionLabel>
+          {snap.careerMode && snap.career?.modWarning && (
+            <p className="build-mod-warning" role="note"><IconWarning size={14} /> {snap.career.modWarning}</p>
+          )}
           <p className="field-help">Community and custom towers registered through the content managers. Their definitions, stats, abilities and assets come from the installed mod packages.</p>
           <div className="build-list">
             {snap.modTowers.map((mt) => {

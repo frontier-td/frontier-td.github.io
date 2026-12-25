@@ -48,41 +48,54 @@ const MOD_BASE_RADIUS = 350;
 const MIN_NODE_DISTANCE = 132;
 
 const CORE_ANCHOR_DEG: Record<string, number> = {
-  general: 270,
-  towers: 310,
-  weapons: 336,
-  walls: 360,
-  traps: 405,
-  vehicles: 455,
-  resources: 500,
-  terrain: 540,
-  environment: 585,
-  abilities: 620,
+  extraction: 270,
+  logistics: 306,
+  industry: 342,
+  energy: 378,
+  defence: 414,
+  weapons: 450,
+  base: 486,
+  water: 522,
+  salvage: 558,
+  finance: 594,
 };
 
-const NAMED_CATEGORIES = ['general', 'towers', 'walls', 'traps', 'weapons', 'resources', 'vehicles', 'terrain', 'environment', 'abilities'];
+export const CAREER_RESEARCH_CATEGORIES = [
+  'Extraction',
+  'Transportation & Logistics',
+  'Industrial Manufacturing',
+  'Energy',
+  'Defence',
+  'Weapons',
+  'Base Development',
+  'Water & Environmental Systems',
+  'Salvage & Recycling',
+  'Finance & Commerce',
+] as const;
 
+const NAMED_CATEGORIES = ['extraction', 'logistics', 'industry', 'energy', 'defence', 'weapons', 'base', 'water', 'salvage', 'finance'];
+
+/** Maps legacy and career research category labels onto ten canonical specialisations. */
 export function normalizeResearchCategory(category: string): string {
-  const key = (category || 'general').trim().toLowerCase();
-  if (key === 'towers') return 'towers';
-  if (key === 'walls' || key === 'defences' || key === 'defenses') return 'walls';
-  if (key === 'traps') return 'traps';
-  if (key === 'weapons' || key === 'weapons & projectiles' || key === 'projectiles') return 'weapons';
-  if (key === 'resources') return 'resources';
-  if (key === 'vehicles') return 'vehicles';
-  if (key === 'terrain') return 'terrain';
-  if (key === 'environment' || key === 'environmental systems') return 'environment';
-  if (key === 'abilities') return 'abilities';
+  const key = (category || 'base').trim().toLowerCase();
+  if (key === 'extraction' || key === 'resources') return 'extraction';
+  if (key === 'transportation & logistics' || key === 'transportation and logistics' || key === 'logistics' || key === 'vehicles') return 'logistics';
+  if (key === 'industrial manufacturing' || key === 'industry') return 'industry';
+  if (key === 'energy') return 'energy';
+  if (key === 'defence' || key === 'defense' || key === 'towers' || key === 'walls' || key === 'defences' || key === 'defenses' || key === 'traps') return 'defence';
+  if (key === 'weapons' || key === 'weapons & projectiles' || key === 'projectiles' || key === 'abilities') return 'weapons';
+  if (key === 'base development' || key === 'base' || key === 'general' || key === 'terrain') return 'base';
+  if (key === 'water & environmental systems' || key === 'environmental systems' || key === 'environment' || key === 'water') return 'water';
+  if (key === 'salvage & recycling' || key === 'salvage') return 'salvage';
+  if (key === 'finance & commerce' || key === 'finance') return 'finance';
   if (NAMED_CATEGORIES.includes(key)) return key;
-  return 'general';
+  return 'base';
 }
 
 export function categoryLabel(category: string): string {
-  return category
-    .split(/[\s_-]+/)
-    .filter(Boolean)
-    .map((w) => w[0].toUpperCase() + w.slice(1))
-    .join(' ');
+  const norm = normalizeResearchCategory(category);
+  const found = CAREER_RESEARCH_CATEGORIES.find((c) => normalizeResearchCategory(c) === norm);
+  return found ?? norm;
 }
 
 function groupKeyFor(stage: LayoutStageInput): string {

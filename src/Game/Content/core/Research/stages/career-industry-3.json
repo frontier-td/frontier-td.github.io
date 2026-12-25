@@ -1,0 +1,31 @@
+{
+  "id": "core:career-industry-3",
+  "kind": "stage",
+  "name": "Robotic Fabrication",
+  "description": "Production floors gain 20% speed and 10% floor efficiency.",
+  "icon": "command",
+  "category": "Industrial Manufacturing",
+  "cost": 3,
+  "effects": [
+    {
+      "type": "productionSpeed",
+      "domain": "industry",
+      "value": 20,
+      "unit": "percent"
+    },
+    {
+      "type": "floorEfficiency",
+      "domain": "colony",
+      "value": 10,
+      "unit": "percent"
+    }
+  ],
+  "positionHint": {
+    "preferredBranch": "industry",
+    "preferredDirection": 0
+  },
+  "assets": {},
+  "prerequisites": [
+    "core:career-industry-2"
+  ]
+}

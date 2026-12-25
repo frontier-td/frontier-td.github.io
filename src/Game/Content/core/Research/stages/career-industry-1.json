@@ -1,0 +1,23 @@
+{
+  "id": "core:career-industry-1",
+  "kind": "stage",
+  "name": "Assembly Lines",
+  "description": "Factories and production floors work 20% faster.",
+  "icon": "tower",
+  "category": "Industrial Manufacturing",
+  "cost": 1,
+  "effects": [
+    {
+      "type": "productionSpeed",
+      "domain": "industry",
+      "value": 20,
+      "unit": "percent"
+    }
+  ],
+  "positionHint": {
+    "preferredBranch": "industry",
+    "preferredDirection": 0
+  },
+  "assets": {},
+  "prerequisites": []
+}

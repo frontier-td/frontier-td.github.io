@@ -3,6 +3,7 @@ import {
   applyExperienceReward,
   applyResearchPurchase,
   createInitialRecord,
+  makeProgressionId,
   normalizeProgressionRecord,
   publicPlayerInfo,
 } from './progressionState';
@@ -352,6 +353,84 @@ export function unlockResearchWithProfile(
   }
   commitRecord(finalRecord, notice);
   return { ...purchased.result, profile: finalRecord.profile };
+}
+
+export interface ResearchPointGrant {
+  amount: number;
+  source: string;
+  reason: string;
+  idempotencyKey?: string;
+}
+
+export interface ResearchPointGrantResult {
+  ok: boolean;
+  duplicate?: boolean;
+  reason?: string;
+  awarded?: number;
+}
+
+/**
+ * Grants direct research points from non-level sources (challenges, research
+ * labs). Idempotent through the same processed-reward ledger as experience and
+ * persisted with the profile; never grants XP.
+ */
+export function grantResearchPoints(grant: ResearchPointGrant, now = Date.now()): ResearchPointGrantResult {
+  if (!grant || typeof grant !== 'object') return { ok: false, reason: 'Grant must be an object' };
+  const source = typeof grant.source === 'string' ? grant.source.trim().slice(0, 120) : '';
+  const reason = typeof grant.reason === 'string' ? grant.reason.trim().slice(0, 240) : '';
+  const amount = grant.amount;
+  if (!source) return { ok: false, reason: 'Research point source is required' };
+  if (!reason) return { ok: false, reason: 'Research point reason is required' };
+  if (typeof amount !== 'number' || !Number.isFinite(amount) || !Number.isInteger(amount) || amount <= 0) {
+    return { ok: false, reason: 'Research point amount must be a positive whole number' };
+  }
+  if (amount > 1000) return { ok: false, reason: 'Research point grant exceeds the single-award limit' };
+  const key = typeof grant.idempotencyKey === 'string' && grant.idempotencyKey.trim().length > 0 ? grant.idempotencyKey.trim().slice(0, 200) : '';
+  if (key && currentRecord.processedRewardIds.includes(key)) return { ok: false, duplicate: true, reason: 'Research point grant already processed' };
+  const next = snapshotRecord(currentRecord);
+  next.profile.bonusResearchPointsEarned += amount;
+  next.profile.researchPoints += amount;
+  next.profile.totalResearchPointsEarned += amount;
+  next.profile.lastPlayedAt = now;
+  next.transactions.unshift({
+    id: makeProgressionId('rp', now),
+    type: 'earned',
+    amount,
+    source,
+    timestamp: now,
+  });
+  if (next.transactions.length > PROGRESSION_CONFIG.limits.maxTransactions) next.transactions.length = PROGRESSION_CONFIG.limits.maxTransactions;
+  if (key) next.processedRewardIds.push(key);
+  if (next.processedRewardIds.length > PROGRESSION_CONFIG.limits.maxProcessedRewards) {
+    next.processedRewardIds.splice(0, next.processedRewardIds.length - PROGRESSION_CONFIG.limits.maxProcessedRewards);
+  }
+  commitRecord(next);
+  return { ok: true, awarded: amount };
+}
+
+/** Renames the local offline profile. Always available without a network connection. */
+export function renamePlayerProfile(username: string, now = Date.now()): { ok: boolean; reason?: string; username?: string } {
+  const clean = typeof username === 'string' ? username.replace(/[\u0000-\u001f]/g, '').trim().slice(0, 24) : '';
+  if (clean.length < 2) return { ok: false, reason: 'Profile name must be at least 2 characters' };
+  const next = snapshotRecord(currentRecord);
+  next.profile.username = clean;
+  next.profile.lastPlayedAt = now;
+  commitRecord(next);
+  return { ok: true, username: clean };
+}
+
+/**
+ * Replaces the in-memory profile with a validated imported record and queues
+ * persistence. Used only by save import after explicit user confirmation.
+ */
+export function replaceProgressionRecord(record: ProgressionRecord): void {
+  const normalized = normalizeProgressionRecord(record, Date.now());
+  initialized = true;
+  initPromise = Promise.resolve(normalized.profile);
+  currentRecord = normalized;
+  notices = [];
+  queuePersist(normalized);
+  emit();
 }
 
 /** Marks already-unlocked legacy lifetime achievements as seen without awarding XP. */

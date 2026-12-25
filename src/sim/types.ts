@@ -12,9 +12,13 @@ export type SimStatus = 'playing' | 'victory' | 'defeat';
 // Rules
 // ---------------------------------------------------------------------------
 
+export type GameMode = 'arcade' | 'career';
+
 export interface GameRules {
   presetId: string;
   presetName: string;
+  /** Career rules carry colony economy, research unlocks and randomised attacks. Omitted means Arcade. */
+  mode?: GameMode;
   startingCredits: number;
   baseHealth: number;
   /** 0 means endless. */
@@ -445,7 +449,7 @@ export type SimEvent =
   | { type: 'impact'; x: number; y: number; radius: number; kind: ImpactKind }
   | { type: 'bomb'; x: number; y: number; radius: number }
   | { type: 'kill'; enemyType: EnemyType; x: number; y: number; reward: number; boss: boolean; sourceWeaponId?: WeaponId }
-  | { type: 'damage'; x: number; y: number; amount: number; sourceId: number; kind: DamageKind; crit: boolean }
+  | { type: 'damage'; targetId: number; x: number; y: number; amount: number; sourceId: number; kind: DamageKind; crit: boolean; isDot?: boolean }
   | { type: 'baseHit'; damage: number; x: number; y: number }
   | { type: 'wallHit'; x: number; y: number; by: 'saboteur' | 'aircraft' }
   | { type: 'wallDestroyed'; x: number; y: number; by: 'saboteur' | 'aircraft' }

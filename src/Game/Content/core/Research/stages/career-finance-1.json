@@ -1,0 +1,23 @@
+{
+  "id": "core:career-finance-1",
+  "kind": "stage",
+  "name": "Trade Contracts",
+  "description": "Resources sell for 10% more currency.",
+  "icon": "research",
+  "category": "Finance & Commerce",
+  "cost": 1,
+  "effects": [
+    {
+      "type": "sellBonus",
+      "domain": "finance",
+      "value": 10,
+      "unit": "percent"
+    }
+  ],
+  "positionHint": {
+    "preferredBranch": "finance",
+    "preferredDirection": 0
+  },
+  "assets": {},
+  "prerequisites": []
+}

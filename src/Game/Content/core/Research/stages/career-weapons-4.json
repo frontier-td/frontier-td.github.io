@@ -1,0 +1,47 @@
+{
+  "id": "core:career-weapons-4",
+  "kind": "stage",
+  "name": "Explosive & Wind Systems",
+  "description": "Unlocks the Plasma Mortar, Rocket Battery, Tornado Tower and Gale Emitter.",
+  "icon": "projectile",
+  "category": "Weapons",
+  "cost": 3,
+  "effects": [
+    {
+      "type": "weaponUnlock",
+      "domain": "colony",
+      "value": 1,
+      "unit": "flat",
+      "target": "core:plasma_mortar"
+    },
+    {
+      "type": "weaponUnlock",
+      "domain": "colony",
+      "value": 1,
+      "unit": "flat",
+      "target": "core:rocket_battery"
+    },
+    {
+      "type": "weaponUnlock",
+      "domain": "colony",
+      "value": 1,
+      "unit": "flat",
+      "target": "core:tornado_tower"
+    },
+    {
+      "type": "weaponUnlock",
+      "domain": "colony",
+      "value": 1,
+      "unit": "flat",
+      "target": "core:gale_emitter"
+    }
+  ],
+  "positionHint": {
+    "preferredBranch": "weapons",
+    "preferredDirection": 0
+  },
+  "assets": {},
+  "prerequisites": [
+    "core:career-weapons-2"
+  ]
+}

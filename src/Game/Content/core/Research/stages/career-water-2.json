@@ -1,0 +1,31 @@
+{
+  "id": "core:career-water-2",
+  "kind": "stage",
+  "name": "Pressurised Aqueducts",
+  "description": "Water production gains another 25% and storage capacity +10%.",
+  "icon": "terrain",
+  "category": "Water & Environmental Systems",
+  "cost": 2,
+  "effects": [
+    {
+      "type": "waterEfficiency",
+      "domain": "water",
+      "value": 25,
+      "unit": "percent"
+    },
+    {
+      "type": "storageCapacity",
+      "domain": "colony",
+      "value": 10,
+      "unit": "percent"
+    }
+  ],
+  "positionHint": {
+    "preferredBranch": "water",
+    "preferredDirection": 0
+  },
+  "assets": {},
+  "prerequisites": [
+    "core:career-water-1"
+  ]
+}
