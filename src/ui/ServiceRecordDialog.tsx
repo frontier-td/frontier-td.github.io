@@ -6,7 +6,7 @@ import { useDialog } from './useDialog';
 export function ServiceRecordDialog({ displayName, onClose }: { displayName: string; onClose: () => void }) {
   const dialogRef = useDialog<HTMLDivElement>(true, onClose);
   return (
-    <div className="brief-overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="record-overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="record-dialog" role="dialog" aria-modal="true" aria-labelledby="service-record-dialog-title" ref={dialogRef} tabIndex={-1}>
         <header className="mp-head">
           <div>

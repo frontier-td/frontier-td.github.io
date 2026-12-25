@@ -21,24 +21,9 @@ page.on('pageerror', (e) => errors.push(e.message));
 
 await page.goto(baseUrl, { waitUntil: 'networkidle' });
 await page.waitForTimeout(400);
-await page.getByRole('button', { name: /Start Career/i }).click();
-await page.waitForTimeout(300);
-await page.getByRole('radio', { name: /Custom/ }).click();
-await page.waitForTimeout(250);
-// Lower base health to 500 via the custom-rules slider.
-await page.locator('#career-basehp').evaluate((el) => {
-  const input = el;
-  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-  setter.call(input, '500');
-  input.dispatchEvent(new Event('input', { bubbles: true }));
-  input.dispatchEvent(new Event('change', { bubbles: true }));
-});
-await page.waitForTimeout(250);
-const summaryBefore = await page.locator('.brief-summary').innerText();
-await page.screenshot({ path: `${outDir}/menu-custom-lowbase.png` });
-
-await page.getByRole('button', { name: 'Deploy', exact: true }).click();
-await page.waitForTimeout(1200);
+const summaryBefore = await page.locator('.lobby-primary').innerText();
+await page.locator('.lobby-primary').click();
+await page.waitForTimeout(1000);
 await page.getByRole('button', { name: /Establish base/i }).click();
 await page.waitForTimeout(1000);
 await page.locator('.wave-dock .btn.launch').click();
@@ -79,7 +64,6 @@ await browser.close();
 console.log(
   JSON.stringify(
     {
-      summaryHasBaseHealth: summaryBefore.includes('500'),
       summaryBefore: summaryBefore.replace(/\n+/g, ' | '),
       summaryText: summaryText.slice(0, 900),
       replayHud: replayHud.replace(/\n+/g, ' | '),

@@ -21,11 +21,8 @@ page.on('pageerror', (e) => errors.push(e.message));
 
 await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
 await page.waitForTimeout(400);
-await page.getByRole('button', { name: /Start Career/i }).click();
-await page.waitForTimeout(300);
-await page.getByRole('radio', { name: /Recruit/ }).click();
-await page.getByRole('button', { name: 'Deploy', exact: true }).click();
-await page.waitForTimeout(1200);
+await page.locator('.lobby-primary').click();
+await page.waitForTimeout(1000);
 await page.getByRole('button', { name: /Establish base/i }).click();
 await page.waitForTimeout(1000);
 // Build a turret below the base via dev session so combat is active, then start the wave through the UI.
