@@ -4,6 +4,9 @@ import { ENEMIES, WEAPONS } from '../sim/content';
 import { bossComponentWorldPos, type Simulation } from '../sim/simulation';
 import { CHUNK_SIZE, DEPLOY_REVEAL_RADIUS, RESOURCE_INFO, WORLD_PAN_LIMIT } from '../sim/world';
 import { createTextures, type SpriteTextures } from './textures';
+import { localId } from '../Game/Content/ContentIdentifier';
+
+export type EntityTextureKind = 'turretHead' | 'turretBase' | 'enemy' | 'trap';
 
 export interface GhostInfo {
   tool: 'wall' | 'turret' | 'airbase' | 'base' | 'roadway' | 'trap';
@@ -46,6 +49,9 @@ interface StructureView {
   pipGroup?: THREE.Group;
   pips?: { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; row: number; col: number; filled: boolean }[];
   pipBackingMat?: THREE.MeshBasicMaterial;
+  frameId?: string;
+  weaponId?: string;
+  trapType?: string;
 }
 
 const UPGRADE_ROW_COLORS = [0xffb547, 0x5fe3ff, 0x74e39a] as const;
@@ -60,6 +66,7 @@ interface EnemyView {
   lastHp: number;
   flash: number;
   displaySize: number;
+  enemyType?: string;
 }
 
 interface BeamFx {
@@ -253,6 +260,8 @@ export class Renderer {
   readonly canvas: HTMLCanvasElement;
   private container: HTMLElement;
   private tex: SpriteTextures;
+  /** Custom textures resolved from installed entity asset declarations (mods override procedural fallbacks). */
+  private readonly customTextures = new Map<string, THREE.Texture>();
   /** Compact device profile (phones/tablets): lower pixel ratio, no MSAA, lighter effects, closer camera. */
   private readonly lite: boolean;
   private readonly pixelRatioCap: number;
@@ -805,6 +814,71 @@ export class Renderer {
   // Structures, warnings
   // -------------------------------------------------------------------------
 
+  private textureFor(kind: EntityTextureKind, id: string, fallback: THREE.Texture): THREE.Texture {
+    return this.customTextures.get(`${kind}:${id}`) ?? this.customTextures.get(`${kind}:${localId(id)}`) ?? fallback;
+  }
+
+  /**
+   * Registers a validated custom texture for an entity id (canonical or core
+   * alias) and updates any existing views using it. Entity asset references are
+   * resolved dynamically from content definitions, never hardcoded.
+   */
+  setEntityTexture(kind: EntityTextureKind, id: string, texture: THREE.Texture): void {
+    this.customTextures.set(`${kind}:${id}`, texture);
+    this.customTextures.set(`${kind}:${localId(id)}`, texture);
+    const matches = (value: string | undefined): boolean => !!value && (value === id || localId(value) === localId(id));
+    if (kind === 'turretHead' || kind === 'turretBase') {
+      for (const view of this.structureViews.values()) {
+        if (view.kind !== 'turret') continue;
+        if (kind === 'turretHead' && matches(view.weaponId) && view.headMat) {
+          view.headMat.map = texture;
+          view.headMat.needsUpdate = true;
+        }
+        if (kind === 'turretBase' && matches(view.frameId) && view.baseMat) {
+          view.baseMat.map = texture;
+          view.baseMat.needsUpdate = true;
+        }
+      }
+    } else if (kind === 'enemy') {
+      for (const view of this.enemyViews.values()) {
+        if (matches(view.enemyType)) {
+          view.mat.map = texture;
+          view.mat.needsUpdate = true;
+        }
+      }
+    } else if (kind === 'trap') {
+      for (const view of this.structureViews.values()) {
+        if (view.kind === 'roadway' && matches(view.trapType) && view.baseMat) {
+          view.baseMat.map = texture;
+          view.baseMat.needsUpdate = true;
+        }
+      }
+    }
+  }
+
+  /**
+   * Loads an image from a validated asset object URL (served from the local
+   * browser cache) and binds it as the entity's texture.
+   */
+  async loadEntityTexture(kind: EntityTextureKind, id: string, url: string): Promise<void> {
+    const loader = new THREE.TextureLoader();
+    const texture = await new Promise<THREE.Texture>((resolve, reject) => {
+      loader.load(
+        url,
+        (loaded) => resolve(loaded),
+        undefined,
+        () => reject(new Error(`Could not decode texture for ${kind} ${id}`)),
+      );
+    });
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.anisotropy = 4;
+    texture.needsUpdate = true;
+    this.setEntityTexture(kind, id, texture);
+    if (url.startsWith('blob:') && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+      URL.revokeObjectURL(url);
+    }
+  }
+
   private createStructureView(s: Structure): StructureView {
     const group = new THREE.Group();
     if (s.kind === 'base') {
@@ -826,7 +900,7 @@ export class Renderer {
       return { group, kind: s.kind, baseMat: mat };
     }
     if (s.kind === 'roadway') {
-      const trapTex =
+      const fallbackTrap =
         s.trapType === 'tar_pit'
           ? this.tex.tarpit
           : s.trapType === 'caltrops'
@@ -834,13 +908,14 @@ export class Renderer {
             : s.trapType === 'magnet_mine'
               ? this.tex.magnetMine
               : this.tex.roadway;
+      const trapTex = this.textureFor('trap', s.trapType ?? 'roadway', fallbackTrap);
       const mat = new THREE.MeshBasicMaterial({ map: trapTex, transparent: true, depthTest: false, depthWrite: false });
       const mesh = new THREE.Mesh(this.plane, mat);
       mesh.scale.set(0.96, 0.96, 1);
       mesh.renderOrder = 3;
       group.add(mesh);
       group.position.set(s.x + 0.5, s.y + 0.5, 0.2);
-      return { group, kind: s.kind, baseMat: mat };
+      return { group, kind: s.kind, baseMat: mat, trapType: s.trapType ?? 'roadway' };
     }
     if (s.kind === 'wall') {
       const mat = new THREE.MeshBasicMaterial({ map: this.tex.wall, transparent: true, depthTest: false, depthWrite: false });
@@ -852,12 +927,14 @@ export class Renderer {
       return { group, kind: s.kind, baseMat: mat };
     }
     if (s.kind === 'turret') {
-      const baseMat = new THREE.MeshBasicMaterial({ map: this.tex.turretBases[s.config.frameId], transparent: true, depthTest: false, depthWrite: false });
+      const fallbackBase = this.tex.turretBases[s.config.frameId] ?? this.tex.turretBases.sentry;
+      const fallbackHead = this.tex.turretHeads[s.config.weaponId] ?? this.tex.turretHeads.autocannon;
+      const baseMat = new THREE.MeshBasicMaterial({ map: this.textureFor('turretBase', s.config.frameId, fallbackBase), transparent: true, depthTest: false, depthWrite: false });
       const base = new THREE.Mesh(this.plane, baseMat);
       base.scale.set(0.98, 0.98, 1);
       base.renderOrder = 4;
       group.add(base);
-      const headMat = new THREE.MeshBasicMaterial({ map: this.tex.turretHeads[s.config.weaponId], transparent: true, depthTest: false, depthWrite: false });
+      const headMat = new THREE.MeshBasicMaterial({ map: this.textureFor('turretHead', s.config.weaponId, fallbackHead), transparent: true, depthTest: false, depthWrite: false });
       const head = new THREE.Mesh(this.plane, headMat);
       head.scale.set(1.14, 1.14, 1);
       head.position.z = 0.01;
@@ -889,7 +966,7 @@ export class Renderer {
       }
       group.add(pipGroup);
       group.position.set(s.x + 0.5, s.y + 0.5, 0.3);
-      return { group, kind: s.kind, head, baseMat, headMat, pipGroup, pips, pipBackingMat };
+      return { group, kind: s.kind, head, baseMat, headMat, pipGroup, pips, pipBackingMat, frameId: s.config.frameId, weaponId: s.config.weaponId };
     }
     // Every Structure kind is handled above; this satisfies the return type.
     return { group, kind: 'wall' };
@@ -974,7 +1051,7 @@ export class Renderer {
   // -------------------------------------------------------------------------
 
   private createEnemyView(e: Enemy): EnemyView {
-    const mat = new THREE.MeshBasicMaterial({ map: this.tex.enemies[e.type], transparent: true, depthTest: false, depthWrite: false });
+    const mat = new THREE.MeshBasicMaterial({ map: this.textureFor('enemy', e.type, this.tex.enemies[e.type] ?? this.tex.enemies.scout), transparent: true, depthTest: false, depthWrite: false });
     const mesh = new THREE.Mesh(this.plane, mat);
     mesh.renderOrder = 6;
     this.scene.add(mesh);
@@ -985,7 +1062,7 @@ export class Renderer {
     const hpFg = new THREE.Mesh(this.barGeo, hpMat);
     hpFg.renderOrder = 8;
     this.scene.add(hpFg);
-    return { mesh, mat, hpBg, hpFg, hpMat, comps: new Map(), lastHp: e.hp, flash: 0, displaySize: e.size * 1.22 };
+    return { mesh, mat, hpBg, hpFg, hpMat, comps: new Map(), lastHp: e.hp, flash: 0, displaySize: e.size * 1.22, enemyType: e.type };
   }
 
   private removeEnemyView(v: EnemyView): void {
@@ -1121,7 +1198,7 @@ export class Renderer {
         const isSaw = p.family === 'saw';
         const mat = new THREE.MeshBasicMaterial({
           map: isSaw ? this.tex.sawBlade : this.tex.glow,
-          color: new THREE.Color(isSaw ? 0xffffff : WEAPONS[p.weaponId].color),
+          color: new THREE.Color(isSaw ? 0xffffff : (WEAPONS[p.weaponId]?.color ?? '#ffffff')),
           transparent: true,
           blending: isSaw ? THREE.NormalBlending : THREE.AdditiveBlending,
           depthTest: false,
@@ -1198,8 +1275,8 @@ export class Renderer {
         this.ghostPreviewHeadMat.color.setHex(tint);
         this.ghostPreviewHeadMat.opacity = pulse;
         if (ghost.tool === 'turret' && ghost.frameId && ghost.weaponId) {
-          setTex(this.ghostPreviewBaseMat, this.tex.turretBases[ghost.frameId]);
-          setTex(this.ghostPreviewHeadMat, this.tex.turretHeads[ghost.weaponId]);
+          setTex(this.ghostPreviewBaseMat, this.textureFor('turretBase', ghost.frameId, this.tex.turretBases[ghost.frameId] ?? this.tex.turretBases.sentry));
+          setTex(this.ghostPreviewHeadMat, this.textureFor('turretHead', ghost.weaponId, this.tex.turretHeads[ghost.weaponId] ?? this.tex.turretHeads.autocannon));
           this.ghostPreviewBase.visible = true;
           this.ghostPreviewBase.position.set(ghost.cx, ghost.cy, 0.8);
           this.ghostPreviewBase.scale.set(0.98, 0.98, 1);
@@ -1218,7 +1295,7 @@ export class Renderer {
           this.ghostPreviewBase.scale.set(0.96, 0.96, 1);
         } else if (ghost.tool === 'trap' || ghost.tool === 'roadway') {
           const trap = ghost.trap ?? 'roadway';
-          const tex =
+          const fallbackTrap =
             trap === 'tar_pit'
               ? this.tex.tarpit
               : trap === 'caltrops'
@@ -1226,7 +1303,7 @@ export class Renderer {
                 : trap === 'magnet_mine'
                   ? this.tex.magnetMine
                   : this.tex.roadway;
-          setTex(this.ghostPreviewBaseMat, tex);
+          setTex(this.ghostPreviewBaseMat, this.textureFor('trap', trap, fallbackTrap));
           this.ghostPreviewBase.visible = true;
           this.ghostPreviewBase.position.set(ghost.cx, ghost.cy, 0.8);
           this.ghostPreviewBase.scale.set(0.96, 0.96, 1);
@@ -1356,7 +1433,7 @@ export class Renderer {
     if (key !== this.tooltipKey) {
       this.tooltipKey = key;
       this.tooltipEl.classList.toggle('critical', w.critical);
-      this.tooltipTitle.textContent = `${w.title} — ${WEAPONS[s.config.weaponId].name}`;
+      this.tooltipTitle.textContent = `${w.title} — ${WEAPONS[s.config.weaponId]?.name ?? s.config.weaponId}`;
       this.tooltipDetail.textContent = w.detail;
       this.tooltipSuggest.textContent = `Suggested action: ${w.suggestion}`;
     }

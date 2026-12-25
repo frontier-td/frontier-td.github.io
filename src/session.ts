@@ -54,7 +54,7 @@ import {
   RESOURCE_INFO,
   cellKey,
 } from './sim/world';
-import { Renderer, type GhostInfo, type RenderSelection, type RenderState } from './render/Renderer';
+import { Renderer, type EntityTextureKind, type GhostInfo, type RenderSelection, type RenderState } from './render/Renderer';
 import { draggedGhostCell, ghostCellFromWorld, isTouchLikePointer, pointHitsFootprint } from './mobileInput';
 import { AudioFx, type SoundName } from './audio/audio';
 import { deleteSaveFromDb, saveGameToDb } from './save/db';
@@ -273,6 +273,18 @@ export interface SummaryInfo {
   totalWaves: number;
 }
 
+/** A registered non-core tower weapon offered in the Build panel. */
+export interface ModTowerOption {
+  id: string;
+  name: string;
+  description: string;
+  cost: number;
+  family: string;
+  tags: string[];
+  config: TurretConfig;
+  origin: 'community' | 'custom';
+}
+
 export interface Snapshot {
   revision: number;
   startingCredits: number;
@@ -298,6 +310,8 @@ export interface Snapshot {
   towerDraft: TurretConfig;
   towerDraftStats: TurretStats;
   towerDraftCost: number;
+  /** Community/custom towers registered through the content managers and offered for placement. */
+  modTowers: ModTowerOption[];
   hover: { x: number; y: number; valid: boolean; reason?: string; cost: number } | null;
   selection: Selection | null;
   selectedEnemy: EnemyPanelInfo | null;
@@ -378,6 +392,30 @@ function haptic(pattern: number | number[]): void {
   } catch {
     // Haptics are a progressive enhancement only.
   }
+}
+
+/** Builds the list of registered non-core tower weapons for the Build panel. */
+function collectModTowers(): ModTowerOption[] {
+  const out: ModTowerOption[] = [];
+  for (const rec of coreRegistry.towers.recordsOfKind('weapon')) {
+    if (rec.origin === 'core') continue;
+    const weapon = WEAPONS[rec.id];
+    if (!weapon) continue;
+    const rawPolicy = (rec.def as { defaultPolicy?: unknown }).defaultPolicy;
+    const policy: Policy = typeof rawPolicy === 'string' && (POLICIES as string[]).includes(rawPolicy) ? (rawPolicy as Policy) : 'closest';
+    const config: TurretConfig = { frameId: 'sentry', weaponId: rec.id, modifierId: 'none', policy };
+    out.push({
+      id: rec.id,
+      name: weapon.name,
+      description: weapon.description ?? '',
+      cost: turretCost(config),
+      family: weapon.family,
+      tags: [rec.origin === 'custom' ? 'Custom' : 'Community', weapon.family],
+      config,
+      origin: rec.origin === 'custom' ? 'custom' : 'community',
+    });
+  }
+  return out;
 }
 
 const mobileLayout = (): boolean => window.innerWidth < 900;
@@ -525,6 +563,7 @@ export class GameSession {
     document.addEventListener('visibilitychange', this.boundHandlers.visibility);
 
     this.initScriptRuntime();
+    void this.loadModEntityTextures();
 
     this.lastFrame = performance.now();
     this.raf = requestAnimationFrame(this.frame);
@@ -626,6 +665,41 @@ export class GameSession {
   // -------------------------------------------------------------------------
   // Mod script host
   // -------------------------------------------------------------------------
+
+  /** Applies custom texture/icon overrides declared by registered non-core entities. */
+  private async loadModEntityTextures(): Promise<void> {
+    try {
+      const manager = getModManager();
+      if (manager.listInstalled().length === 0) return;
+      for (const rec of coreRegistry.allRecords()) {
+        if (rec.origin === 'core' || !rec.sourceId) continue;
+        const assetPath = rec.assets.texture ?? rec.assets.icon;
+        if (!assetPath) continue;
+        const kind: EntityTextureKind | null =
+          rec.domain === 'enemies'
+            ? 'enemy'
+            : rec.domain === 'traps'
+              ? 'trap'
+              : rec.domain === 'towers'
+                ? rec.kind === 'frame'
+                  ? 'turretBase'
+                  : rec.kind === 'weapon'
+                    ? 'turretHead'
+                    : null
+                : null;
+        if (!kind) continue;
+        const resolved = await manager.assetResolver.resolve(rec.sourceId, assetPath);
+        if (!resolved?.objectUrl) continue;
+        try {
+          await this.renderer.loadEntityTexture(kind, rec.id, resolved.objectUrl);
+        } catch {
+          // Invalid image data: keep the procedural texture fallback.
+        }
+      }
+    } catch (err) {
+      console.warn('[FRONTIER] Custom entity textures could not be loaded:', err);
+    }
+  }
 
   private initScriptRuntime(): void {
     try {
@@ -2330,6 +2404,7 @@ export class GameSession {
       towerDraft: { ...this.towerDraft },
       towerDraftStats: draftStats,
       towerDraftCost: draftCost,
+      modTowers: collectModTowers(),
       hover: this.hoverInfo,
       selection: this.selection,
       selectedEnemy: panels.enemy,

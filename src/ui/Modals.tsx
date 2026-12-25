@@ -189,9 +189,11 @@ interface PauseMenuProps {
   onSave: () => void;
   onToggleAudio: () => void;
   onQuit: () => void;
+  onOpenMods: () => void;
+  onOpenStudio: () => void;
 }
 
-export function PauseMenu({ snap, onResume, onSave, onToggleAudio, onQuit }: PauseMenuProps) {
+export function PauseMenu({ snap, onResume, onSave, onToggleAudio, onQuit, onOpenMods, onOpenStudio }: PauseMenuProps) {
   return (
     <div className="modal-overlay" onMouseDown={(e) => e.target === e.currentTarget && onResume()}>
       <div className="modal pause-modal panel-frame" role="dialog" aria-modal="true" aria-labelledby="pause-modal-title">
@@ -226,6 +228,12 @@ export function PauseMenu({ snap, onResume, onSave, onToggleAudio, onQuit }: Pau
           </button>
           <button type="button" className="btn ghost" onClick={onQuit}>
             Save &amp; quit to menu
+          </button>
+          <button type="button" className="btn ghost" onClick={onOpenMods}>
+            Mod Manager
+          </button>
+          <button type="button" className="btn ghost" onClick={onOpenStudio}>
+            Mod Studio
           </button>
         </div>
 

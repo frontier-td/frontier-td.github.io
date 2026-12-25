@@ -270,6 +270,45 @@ export function BuildPanel({ snap, onClose, onPickTurret, onPickAirbase, onPickT
         </div>
       </div>
 
+      {snap.modTowers.length > 0 && (
+        <div className="panel-section">
+          <SectionLabel topic="workshop">Mod towers</SectionLabel>
+          <p className="field-help">Community and custom towers registered through the content managers. Their definitions, stats, abilities and assets come from the installed mod packages.</p>
+          <div className="build-list">
+            {snap.modTowers.map((mt) => {
+              const affordable = credits >= mt.cost;
+              return (
+                <button
+                  key={mt.id}
+                  type="button"
+                  className={`build-item mod-tower family-${mt.family} origin-${mt.origin} ${affordable ? '' : 'unaffordable'}`}
+                  onClick={() => onPickTurret(mt.config)}
+                  title={affordable ? `Place ${mt.name} (${formatCredits(mt.cost)})` : `Need ${formatCredits(mt.cost - credits)} more`}
+                >
+                  <span className="build-item-icon violet">
+                    <IconTurret size={20} />
+                  </span>
+                  <span className="build-item-text">
+                    <span className="build-item-title">
+                      <b>{mt.name}</b>
+                      <em>{formatCredits(mt.cost)}</em>
+                    </span>
+                    <span className="build-item-desc">{mt.description || 'Registered mod tower.'}</span>
+                    <span className="build-item-tags">
+                      {mt.tags.map((t) => (
+                        <span className="mini-tag" key={t}>
+                          {t}
+                        </span>
+                      ))}
+                    </span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       <div className="panel-section">
         <SectionLabel topic="traps">Traps</SectionLabel>
         <p className="field-help">Traps can be placed on any open cell. Line narrow paths with them to catch the biggest columns of enemies.</p>

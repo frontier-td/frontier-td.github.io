@@ -11,6 +11,8 @@ import { CombatPanel, GuidePanel } from './InfoPanels';
 import { InfoContext } from './InfoButton';
 import { useTutorial, type TutorialActionKind } from './useTutorial';
 import { useSheetDismiss } from './useSheetDismiss';
+import { ModManager } from './ModManager';
+import { ModStudio } from './ModStudio';
 import {
   IconBuild,
   IconChart,
@@ -61,10 +63,10 @@ function buildHint(snap: Snapshot): { label: string; text: string } | null {
   }
   if (tool.kind === 'trap') {
     const trap = TRAP_DEFS[tool.trap];
-    return { label: `${trap.name} · ${formatCredits(trap.cost)}`, text: 'Pick any open cell — narrow paths catch the most enemies.' };
+    return { label: `${trap?.name ?? tool.trap} · ${formatCredits(trap?.cost ?? 0)}`, text: 'Pick any open cell — narrow paths catch the most enemies.' };
   }
   const weapon = WEAPONS[tool.config.weaponId];
-  return { label: `${weapon.name} turret · ${formatCredits(turretCost(tool.config))}`, text: 'Move the preview over a clear grid cell to place the turret.' };
+  return { label: `${weapon?.name ?? tool.config.weaponId} turret · ${formatCredits(turretCost(tool.config))}`, text: 'Move the preview over a clear grid cell to place the turret.' };
 }
 
 export function GameScreen({ rules, save, audio, onExit, onRestart }: GameScreenProps) {
@@ -73,6 +75,8 @@ export function GameScreen({ rules, save, audio, onExit, onRestart }: GameScreen
   const [error, setError] = useState<string | null>(null);
   const [panel, setPanel] = useState<PanelId | null>(null);
   const [guideTopic, setGuideTopic] = useState<string | null>(null);
+  const [communityView, setCommunityView] = useState<'none' | 'mods' | 'studio'>('none');
+  const [studioReturn, setStudioReturn] = useState<'pause' | 'mods'>('pause');
   const sessionRef = useRef<GameSession | null>(null);
   const callbacksRef = useRef({ onExit, onRestart });
   callbacksRef.current = { onExit, onRestart };
@@ -789,11 +793,33 @@ export function GameScreen({ rules, save, audio, onExit, onRestart }: GameScreen
           <TowerCreatorModal snap={snap} onClose={() => s.closeModal()} onDraft={(patch) => s.setTowerDraft(patch)} onConfirm={() => s.confirmTowerDraft()} />
         )}
         {snap.modal === 'menu' && (
-          <PauseMenu snap={snap} onResume={() => s.closeModal()} onSave={() => void s.saveNow()} onToggleAudio={() => s.toggleAudio()} onQuit={() => void s.quitToMenu(true)} />
+          <PauseMenu
+            snap={snap}
+            onResume={() => s.closeModal()}
+            onSave={() => void s.saveNow()}
+            onToggleAudio={() => s.toggleAudio()}
+            onQuit={() => void s.quitToMenu(true)}
+            onOpenMods={() => setCommunityView('mods')}
+            onOpenStudio={() => {
+              setStudioReturn('pause');
+              setCommunityView('studio');
+            }}
+          />
         )}
         {snap.modal === 'summary' && snap.summary && (
           <SummaryModal summary={snap.summary} onRestart={() => s.restartWithRules()} onExit={() => void s.quitToMenu(false)} />
         )}
+        {communityView === 'mods' && (
+          <ModManager
+            inGame
+            onClose={() => setCommunityView('none')}
+            onOpenStudio={() => {
+              setStudioReturn('mods');
+              setCommunityView('studio');
+            }}
+          />
+        )}
+        {communityView === 'studio' && <ModStudio onClose={() => setCommunityView(studioReturn === 'mods' ? 'mods' : 'none')} />}
     </>,
   );
 }

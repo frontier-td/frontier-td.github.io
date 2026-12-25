@@ -5,6 +5,8 @@ import { WALL_COST } from '../sim/content';
 import { formatCredits, formatNumber } from '../format';
 import { IconPlay, IconTrash } from './icons';
 import { ServiceRecord } from './ServiceRecord';
+import { ModManager } from './ModManager';
+import { ModStudio } from './ModStudio';
 
 interface MainMenuProps {
   save: SaveGame | null;
@@ -84,6 +86,8 @@ export function MainMenu({ save, saveLoading, onDeploy, onContinue, onDiscardSav
   const [difficulty, setDifficulty] = useState<DifficultyId>('commander');
   const [customDraft, setCustomDraft] = useState<RulesDraft>({ ...DEFAULT_CUSTOM });
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [communityView, setCommunityView] = useState<'none' | 'mods' | 'studio'>('none');
+  const [studioReturn, setStudioReturn] = useState<'menu' | 'mods'>('menu');
 
   const active = DIFFICULTIES.find((d) => d.id === difficulty) ?? DIFFICULTIES[1];
   const rawDraft = difficulty === 'custom' ? customDraft : active.draft ?? DEFAULT_CUSTOM;
@@ -169,6 +173,28 @@ export function MainMenu({ save, saveLoading, onDeploy, onContinue, onDiscardSav
           )}
           {saveLoading && !save && <div className="continue-strip loading">Checking for a saved game…</div>}
         </header>
+
+        <nav className="menu-community" aria-label="Community content">
+          <div className="menu-community-copy">
+            <b>Community content</b>
+            <span>Inspect and install community mods and modpacks, or build your own towers, enemies and research trees in the Mod Studio.</span>
+          </div>
+          <div className="btn-row">
+            <button type="button" className="btn secondary small" onClick={() => setCommunityView('mods')}>
+              Mod Manager
+            </button>
+            <button
+              type="button"
+              className="btn ghost small"
+              onClick={() => {
+                setStudioReturn('menu');
+                setCommunityView('studio');
+              }}
+            >
+              Mod Studio
+            </button>
+          </div>
+        </nav>
 
         <main className="menu-layout">
           <section className="difficulty-section" aria-labelledby="difficulty-heading">
@@ -387,6 +413,17 @@ export function MainMenu({ save, saveLoading, onDeploy, onContinue, onDiscardSav
           <p>No monetisation, microtransactions or paid upgrades. All progression happens through play.</p>
         </footer>
       </div>
+
+      {communityView === 'mods' && (
+        <ModManager
+          onClose={() => setCommunityView('none')}
+          onOpenStudio={() => {
+            setStudioReturn('mods');
+            setCommunityView('studio');
+          }}
+        />
+      )}
+      {communityView === 'studio' && <ModStudio onClose={() => setCommunityView(studioReturn === 'mods' ? 'mods' : 'none')} />}
     </div>
   );
 }

@@ -6,6 +6,8 @@ A 2D top-down sci-fi tower-defence and battlefield-engineering game for the brow
 
 The interface is battle-first: a calm dark graphite HUD, contextual panels that appear only when something is selected, a central field guide and tip library, and ordinary player-facing language.
 
+Core game content is defined in repository JSON and loaded through isolated entity managers. A built-in **Mod Manager** and visual **Mod Studio** let players inspect, install, update and remove community mods and modpacks, and create their own towers, enemies and research trees — all in the browser. See [docs/MODDING.md](docs/MODDING.md) for the modding and scripting guide.
+
 ## Run it
 
 ```bash
@@ -49,6 +51,8 @@ Custom rules let you set starting credits, base health, wave count (or Endless),
 
 Top-bar buttons open the **Combat Report** (chart icon), the **Field Guide** (info icon) and **Settings**. Settings includes a toggle for floating damage numbers and the tutorial. All controls are native buttons and selects, reachable by keyboard with visible focus states.
 
+**Community content** is available from the main menu (**Mod Manager**, **Mod Studio**) and from the in-game Pause menu (**M** while paused). In-game, registered mod towers appear in **Build → Mod towers**.
+
 ## What is in the game
 
 - **Endless chunked world** — chunks are 32×32 cells generated lazily and deterministically from the run seed. Coordinates are global integers; camera and simulation are independent. Only visible chunks are drawn (data-texture ground shader), with pooled props and instanced rocks, crystals and glow meshes.
@@ -75,12 +79,23 @@ Top-bar buttons open the **Combat Report** (chart icon), the **Field Guide** (in
 - **Aircraft (opt-in)** — Airbase and up to three autonomous interceptors; enemy bombers attack walls and the base.
 - **Saves** — IndexedDB autosaves after every cleared wave plus manual saves from the pause menu. Save schema version 2 stores the world seed, base position, exploration radius, obstacle modifications, structures, wave state/telemetry and combat stats; version 1 saves are rejected cleanly.
 - **After-action report** — victory/defeat summary with damage by source, wave log, wall breaches, boss component kills and a plain-language diagnosis.
+- **Data-driven entity architecture** — all core content (tower weapons/frames/modifiers, enemies including the boss, walls/airbase, research techs and tree, resources, aircraft, traps, placeables, projectiles, terrain/biomes, environment, abilities, effects) lives as JSON under `src/Game/Content/core/` and is registered through isolated domain managers with namespaced ids (`core:…`), per-domain schema validation, cross-domain reference checks and structured diagnostics. Core content is bundled with the game build and never downloaded.
+- **Mod Manager** — inspect a mod or modpack before installing: metadata and author, source URL/provider, version, game compatibility, complete entity definitions, custom assets (with previews, formats, sizes, dimensions and hashes), scripts, requested permissions, dependencies/incompatibilities, individual asset sizes, total download size and checksum verification. Installing requires explicit acknowledgement of the security notice; version/script changes require fresh acknowledgement. Installed mods and modpacks can be updated, removed (with dependency, modpack and saved-game warnings), and reviewed in an installation history. A diagnostics tab shows validation/registration/script/network errors per mod, domain, entity and file.
+- **Modpacks** — JSON modpacks reference external mod sources pinned by version and SHA-256 manifest checksum. Inspection resolves every mod and the resulting content fingerprint; installation is transactional and reproducible (canonical JSON checksum verification, per-file and per-asset hashes, rollback on failure).
+- **Browser-native assets & caching** — PNG, JPEG and SVG icons/textures for towers, walls, traps, enemies and other placeable content. Assets are validated (size, dimensions, format, decode sanity, SVG sanitisation that rejects scripts/embedded content and strips event handlers/external references), content-addressed by SHA-256, deduplicated and cached in IndexedDB/Cache API with eviction/quota handling and recovery from retained package bytes. Installed content loads from local cache without contacting its source.
+- **Scriptable mods** — mods can ship JavaScript behaviours executed in a Web Worker through a documented, permissioned `frontier` API (`events`, `state.read`, `combat`, `enemy-control`, `resources`, `research`, `spawning`) with argument clamping, async lifecycle, error diagnostics and disposal. An inline fallback exists for environments without Workers and is explicitly reported as non-isolated.
+- **Mod Studio** — visual creation of towers (name, description, icon/texture, damage, range, attack speed, cost, targeting, projectile, upgrade path, research requirement, special abilities), enemies (health, speed, armour, bounty, attacks, size, threat, air/saboteur), research technologies and a drag-and-drop visual research tree editor (costs, prerequisites, branches, preview), plus validated PNG/JPEG/SVG asset import. Creations export as standard mod packages and install through the normal mod loader as `custom:` content; installed custom towers are playable from Build → Mod towers.
+- **Custom tower achievements** — First Custom Tower, Field Test, Custom Calibration, Bespoke Firepower, Home-Grown Defence, Tower Architect and Community Defender are tracked through the existing lifetime profile. Creating a tower in the Mod Studio is tracked separately from installing community content, and unique ids are never double-counted.
 
 ### Design and architecture
 
+- `src/Game/Content/` is the data-driven content layer: per-domain entity managers, schema validation, diagnostics, the shared loader/registry, and all core content as repository JSON (`src/Game/Content/core/`). `src/sim/content.ts` and `src/sim/world.ts` remain compatibility facades so simulation, UI and renderers read core and registered mod content through the same lookups.
+- `src/Game/Assets/`, `src/Game/Security/`, `src/Game/Storage/` provide PNG/JPEG/SVG validation and SVG sanitisation, content-addressed asset caching (IndexedDB + Cache API), canonical JSON, SHA-256 hashing and deterministic fingerprints.
+- `src/Game/Mods/` implements mod manifests, HTTP and GitHub providers, pre-install inspection, dependency/conflict resolution, transactional install/update/remove, offline hydration, modpacks with checksum/fingerprint verification, installation history and saved-game reference checks.
+- `src/Game/ModRuntime/` implements the permissioned `GameApi`, Web Worker script transport, inline fallback, and script diagnostics. `src/Game/ModStudio/` holds the draft/editor model, standard package export/import, and `src/Game/Achievements/` bridges custom tower events into the existing lifetime profile.
 - `src/sim/` is a pure TypeScript simulation with no React or Three.js imports: fixed timestep (1/60 s), seeded RNG, deterministic chunks, biomes, obstacles, deposits, unbounded A*, congestion routing, combat telemetry and serialization.
 - `src/render/` owns Three.js rendering: orthographic camera, chunk ground shader (biomes/terrain/exploration grid), instanced formation rocks and deposit crystals/glows, structure and enemy views, pooled effects, damage-number overlay and warning tooltip.
-- `src/ui/` owns React components: main menu, deployment screen, battle HUD, contextual panels (tower, build, research, base, credits, wave, settings, combat, field guide), modals and tutorial prompts.
+- `src/ui/` owns React components: main menu, deployment screen, battle HUD, contextual panels (tower, build, research, base, credits, wave, settings, combat, field guide), modals, tutorial prompts, the Mod Manager (`ModManager.tsx`) and Mod Studio (`ModStudio.tsx`). The Renderer applies registered custom entity textures and the Build panel lists registered mod towers.
 - `src/session.ts` glues simulation, renderer, input, audio and UI snapshots together; UI panels never touch simulation internals directly.
 - `src/save/` provides IndexedDB persistence with a versioned migration entry point (`migrateSave`).
 - `src/audio/` synthesises all sounds at runtime with WebAudio; no audio assets are shipped.
@@ -140,6 +155,13 @@ FRONTIER is installable as a standalone app on Android/iOS and tuned for phones:
 - modular turret stats, upgrades/caps, sell refunds, payloads, rule preset sanitisation
 - save round-trip (version 2) and schema validation
 - mobile gesture helpers (ghost footprint hit-testing, offset-preserving ghost drag cells including centered 4×3 Airbase footprints and float-boundary robustness, touch cell conversion, sheet-drag dismiss thresholds) and lifelong profile/achievement logic (batch folding, per-type kills, normalisation, unlock progress)
+- data-driven core content loading through every domain manager with namespaced ids, origin stamping, schema/reference/duplicate validation and diagnostics
+- asset validation (PNG/JPEG/SVG magic, dimensions, size limits, SVG rejection/sanitisation) plus content-addressed cache dedupe, eviction, missing-asset recovery and invalid-asset diagnostics
+- canonical JSON determinism, SHA-256 vectors (Web Crypto + fallback), manifest checksum verification, tamper detection and order-independent content fingerprints
+- mod inspection and transactional install/update/remove: security acknowledgement, dependency resolution, duplicate/core-overwrite rejection, origin spoofing, invalid-content isolation, rollback on failure, offline launch hydration, saved-game removal blockers, install history, modpack checksum/fingerprint/reproducibility/rollback, and Mod Studio local package installs
+- script runtime: permission enforcement (main-thread and worker), argument bounds, load/runtime diagnostics, worker message transport, generated worker bootstrap, inline fallback and disposal
+- Mod Studio: asset import/sanitisation, standard JSON generation for towers/enemies/research, validation errors, package round-trip export/decode and install through the normal loader
+- custom tower achievement tracking: creation vs installation, de-duplication, placement/upgrade/kill/match events, community tower usage and new achievement definitions
 
 Optional browser checks live in `scripts/` and use Playwright locally:
 
@@ -154,6 +176,8 @@ node scripts/smoke.mjs http://localhost:5199
 
 FRONTIER is built incrementally. The current build includes the endless chunked world, seven biomes with buildable rough terrain, multi-cell formations, player-chosen base deployment, colour-coded deposits, free waves and upkeep removal, independent always-on enemy routing, 12 weapon systems, upgrade markers, four drivable traps, saboteur sabotage targets, rebalanced bosses and economy, live combat telemetry, warning triangles with explanations, damage numbers, info buttons and the field-guide/tips library.
 
+Modding is implemented in this slice: repository-JSON core content, the Mod Manager, Mod Studio, modpacks with checksum/fingerprint verification, browser-native asset caching, the permissioned script runtime and custom tower achievements. Multiplayer networking and community server registries are intentionally out of scope for now.
+
 Systems that are **not** implemented in this slice (their UI hooks are intentionally absent rather than faked):
 
 - mining/extraction facilities, haulers, rail/pipelines/quantum logistics, and any resource-income use for deposits
@@ -161,5 +185,6 @@ Systems that are **not** implemented in this slice (their UI hooks are intention
 - power infrastructure and energy budgets
 - enemy factions beyond the shared roster, or game modes beyond wave-survival/Endless
 - replay/combat-history viewers beyond the after-action report and live combat panel
+- multiplayer networking, community server browsers or a hosted server registry (the modpack compatibility boundary is ready for future integration)
 
 No monetisation, microtransactions or paid upgrades exist or are planned.
