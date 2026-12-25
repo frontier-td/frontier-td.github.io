@@ -195,6 +195,7 @@ export function MainMenu({ save, saveLoading, onDeploy, onContinue, onDiscardSav
                   onContinue={onContinue}
                   onDiscardSave={onDiscardSave}
                   onDeployArcade={deployArcade}
+                  onOpenResearch={() => go('research')}
                 />
               )}
               {lobby.activeSection === 'research' && (

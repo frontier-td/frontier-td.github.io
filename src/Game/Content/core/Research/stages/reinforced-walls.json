@@ -1,0 +1,22 @@
+{
+  "id": "core:reinforced-walls",
+  "kind": "stage",
+  "name": "Reinforced Walls",
+  "description": "Composite wall panels increase the durability of every wall by 20%.",
+  "icon": "wall",
+  "category": "Walls",
+  "cost": 0,
+  "effects": [
+    {
+      "type": "hp",
+      "domain": "walls",
+      "value": 20,
+      "unit": "percent"
+    }
+  ],
+  "positionHint": {
+    "preferredDirection": 0.0,
+    "preferredBranch": "walls"
+  },
+  "assets": {}
+}

@@ -12,6 +12,8 @@ export type DiagnosticCode =
   | 'missing_dependency'
   | 'invalid_reference'
   | 'dependency_cycle'
+  | 'research_cycle'
+  | 'research_dependency'
   | 'version_incompatible'
   | 'mod_conflict'
   | 'missing_asset'

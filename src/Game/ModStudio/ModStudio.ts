@@ -110,12 +110,37 @@ export interface ResearchTreeDraft {
   nodes: ResearchTreeNodeDraft[];
 }
 
+export interface ResearchEffectDraft {
+  type: string;
+  domain: string;
+  target: string;
+  value: number;
+  unit: 'percent' | 'flat' | 'multiplier';
+}
+
+export interface ResearchStageDraft {
+  id: string;
+  name: string;
+  description: string;
+  /** Built-in icon key or selected asset path. */
+  icon: string;
+  iconAsset: string;
+  category: string;
+  cost: number;
+  prerequisites: string[];
+  effects: ResearchEffectDraft[];
+  preferredDirection: number;
+  preferredBranch: string;
+  priority: number;
+}
+
 export interface ModDraft {
   manifest: StudioManifestDraft;
   towers: TowerDraft[];
   enemies: EnemyDraft[];
   researchTechs: ResearchTechDraft[];
   researchTrees: ResearchTreeDraft[];
+  researchStages: ResearchStageDraft[];
   assets: Record<string, StudioAsset>;
 }
 
@@ -177,6 +202,7 @@ export function createEmptyModDraft(): ModDraft {
     enemies: [],
     researchTechs: [],
     researchTrees: [],
+    researchStages: [],
     assets: {},
   };
 }
@@ -252,6 +278,23 @@ export function createResearchTreeDraft(index = 1): ResearchTreeDraft {
   };
 }
 
+export function createResearchStageDraft(index = 1): ResearchStageDraft {
+  return {
+    id: `custom:custom-research-${index}`,
+    name: `Custom Research ${index}`,
+    description: 'A persistent research stage designed in the Mod Studio.',
+    icon: 'flask',
+    iconAsset: '',
+    category: 'general',
+    cost: 1,
+    prerequisites: [],
+    effects: [{ type: 'damage', domain: 'towers', target: '', value: 5, unit: 'percent' }],
+    preferredDirection: 0,
+    preferredBranch: '',
+    priority: 0,
+  };
+}
+
 export function cloneDraft(draft: ModDraft): ModDraft {
   return {
     manifest: { ...draft.manifest },
@@ -259,6 +302,11 @@ export function cloneDraft(draft: ModDraft): ModDraft {
     enemies: draft.enemies.map((e) => ({ ...e })),
     researchTechs: draft.researchTechs.map((t) => ({ ...t })),
     researchTrees: draft.researchTrees.map((t) => ({ ...t, nodes: t.nodes.map((n) => ({ ...n, prerequisites: [...n.prerequisites] })) })),
+    researchStages: draft.researchStages.map((stage) => ({
+      ...stage,
+      prerequisites: [...stage.prerequisites],
+      effects: stage.effects.map((e) => ({ ...e })),
+    })),
     assets: { ...draft.assets },
   };
 }
@@ -325,6 +373,9 @@ export function removeStudioAsset(draft: ModDraft, path: string): void {
   for (const e of draft.enemies) {
     if (e.iconAsset === path) e.iconAsset = '';
     if (e.textureAsset === path) e.textureAsset = '';
+  }
+  for (const stage of draft.researchStages) {
+    if (stage.iconAsset === path) stage.iconAsset = '';
   }
 }
 
@@ -441,6 +492,36 @@ export function researchTreeDraftToDef(tree: ResearchTreeDraft): Record<string, 
   };
 }
 
+export function researchStageDraftToDef(stage: ResearchStageDraft): Record<string, unknown> {
+  const effects = stage.effects
+    .filter((e) => e.type && e.domain && Number.isFinite(Number(e.value)))
+    .map((e) => ({
+      type: e.type,
+      domain: e.domain,
+      value: Number(e.value),
+      unit: e.unit,
+      ...(e.target.trim() ? { target: e.target.trim().includes(':') ? e.target.trim() : `core:${e.target.trim()}` } : {}),
+    }));
+  const def: Record<string, unknown> = {
+    id: studioEntityId(stage.id),
+    kind: 'stage',
+    name: stage.name.trim(),
+    description: stage.description,
+    icon: stage.iconAsset.trim() || stage.icon.trim() || 'flask',
+    category: stage.category.trim() || 'general',
+    cost: Math.max(0, Math.round(Number(stage.cost) || 0)),
+    effects,
+    positionHint: {
+      ...(Number.isFinite(Number(stage.preferredDirection)) && Number(stage.preferredDirection) !== 0 ? { preferredDirection: Math.max(-1, Math.min(1, Number(stage.preferredDirection))) } : {}),
+      ...(stage.preferredBranch.trim() ? { preferredBranch: stage.preferredBranch.trim() } : {}),
+      ...(Number(stage.priority) !== 0 ? { priority: Number(stage.priority) } : {}),
+    },
+    assets: stage.iconAsset.trim() ? { icon: stage.iconAsset.trim() } : {},
+  };
+  if (stage.prerequisites.length > 0) def.prerequisites = stage.prerequisites.map((p) => (p.includes(':') ? p : `core:${p}`));
+  return def;
+}
+
 /** Builds the standard entity files represented by the current draft. */
 export function buildStudioEntities(draft: ModDraft): StudioEntityFile[] {
   const out: StudioEntityFile[] = [];
@@ -463,6 +544,10 @@ export function buildStudioEntities(draft: ModDraft): StudioEntityFile[] {
   for (const tree of draft.researchTrees) {
     const def = researchTreeDraftToDef(tree);
     out.push({ domain: 'research', kind: 'tree', id: String(def.id), path: fileFor('research', tree.id), def });
+  }
+  for (const stage of draft.researchStages) {
+    const def = researchStageDraftToDef(stage);
+    out.push({ domain: 'research', kind: 'stage', id: String(def.id), path: fileFor('research', stage.id), def });
   }
   return out;
 }
@@ -508,7 +593,7 @@ export function validateStudioDraft(draft: ModDraft): StudioIssue[] {
     const refs: Array<{ field: string; id: string }> = [];
     if (typeof entity.def.projectileRef === 'string') refs.push({ field: 'projectileRef', id: entity.def.projectileRef });
     if (Array.isArray(entity.def.abilityRefs)) for (const a of entity.def.abilityRefs as string[]) refs.push({ field: 'abilityRefs', id: a });
-    if (entity.kind === 'tech') {
+    if (entity.kind === 'tech' || entity.kind === 'stage') {
       for (const p of (entity.def.prerequisites as string[] | undefined) ?? []) if (!p.startsWith('core:')) refs.push({ field: 'prerequisites', id: p });
     }
     if (entity.kind === 'tree') {
@@ -533,6 +618,29 @@ export function validateStudioDraft(draft: ModDraft): StudioIssue[] {
       if (techId.startsWith('custom:') && !localTechs.has(techId)) {
         issues.push({ severity: 'error', message: `${tree.name}: research node references missing technology "${techId}"`, field: tree.id });
       }
+    }
+  }
+  // Reject circular prerequisites between research stages declared in this mod.
+  const stageMap = new Map(draft.researchStages.map((stage) => [studioEntityId(stage.id), stage]));
+  const visiting = new Set<string>();
+  const visited = new Set<string>();
+  const hasCycle = (id: string): boolean => {
+    if (visiting.has(id)) return true;
+    if (visited.has(id)) return false;
+    const stage = stageMap.get(id);
+    if (!stage) return false;
+    visiting.add(id);
+    for (const prereq of stage.prerequisites) {
+      const target = prereq.includes(':') ? prereq : `core:${prereq}`;
+      if (target !== id && stageMap.has(target) && hasCycle(target)) return true;
+    }
+    visiting.delete(id);
+    visited.add(id);
+    return false;
+  };
+  for (const stage of draft.researchStages) {
+    if (hasCycle(studioEntityId(stage.id))) {
+      issues.push({ severity: 'error', message: `${stage.name || stage.id}: circular research prerequisites are not allowed`, field: studioEntityId(stage.id) });
     }
   }
   if (entities.length === 0 && Object.keys(draft.assets).length === 0) {

@@ -1,0 +1,24 @@
+{
+  "id": "core:rapid-loaders",
+  "kind": "stage",
+  "name": "Rapid Loaders",
+  "description": "Faster reload mechanisms increase tower fire rate by 6%.",
+  "icon": "rate",
+  "category": "Towers",
+  "cost": 1,
+  "effects": [
+    {
+      "type": "fireRate",
+      "domain": "towers",
+      "value": 6,
+      "unit": "percent"
+    }
+  ],
+  "positionHint": {
+    "preferredBranch": "towers"
+  },
+  "assets": {},
+  "prerequisites": [
+    "core:tower-foundry"
+  ]
+}

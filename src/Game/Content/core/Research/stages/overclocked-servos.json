@@ -1,0 +1,24 @@
+{
+  "id": "core:overclocked-servos",
+  "kind": "stage",
+  "name": "Overclocked Servos",
+  "description": "High-output servos increase tower fire rate by a further 8%.",
+  "icon": "rate",
+  "category": "Towers",
+  "cost": 2,
+  "effects": [
+    {
+      "type": "fireRate",
+      "domain": "towers",
+      "value": 8,
+      "unit": "percent"
+    }
+  ],
+  "positionHint": {
+    "preferredBranch": "towers"
+  },
+  "assets": {},
+  "prerequisites": [
+    "core:rapid-loaders"
+  ]
+}

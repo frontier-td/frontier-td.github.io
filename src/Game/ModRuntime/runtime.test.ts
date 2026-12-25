@@ -31,6 +31,17 @@ function makeHost() {
       state.spawned.push(enemyId);
       return { ok: true, enemyId: 42 };
     },
+    getPlayerInfo: () => ({
+      id: 'test-player',
+      username: 'Tester',
+      level: 2,
+      experience: 10,
+      experienceToNextLevel: 150,
+      totalExperienceEarned: 110,
+      availableResearchPoints: 1,
+      totalResearchPointsEarned: 1,
+      unlockedResearch: [],
+    }),
   };
   return { host, state };
 }
@@ -38,6 +49,19 @@ function makeHost() {
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe('controlled script API', () => {
+  it('exposes read-only player progression and never lets mods overwrite it', async () => {
+    const { host } = makeHost();
+    const api = new GameApi(host, () => ['state.read']);
+    const info = await api.handleRpc('community:reader', 'player.info', []);
+    expect(info.ok).toBe(true);
+    expect(info.result).toMatchObject({ username: 'Tester', level: 2, availableResearchPoints: 1, totalExperienceEarned: 110 });
+    // No API method exists for awarding XP or changing protected progression fields.
+    expect((await api.handleRpc('community:reader', 'player.setLevel', [99])).code).toBe('unknown_method');
+    expect((await api.handleRpc('community:reader', 'player.awardExperience', [99999])).code).toBe('unknown_method');
+    // Unlocking through the API still requires the research permission and uses normal point validation.
+    expect((await api.handleRpc('community:reader', 'research.unlock', ['core:tower-foundry'])).code).toBe('permission_denied');
+  });
+
   it('executes permissioned scripts, delivers events and reports diagnostics', async () => {
     const { host, state } = makeHost();
     const diagnostics = new ContentDiagnostics();

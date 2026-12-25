@@ -1,0 +1,25 @@
+{
+  "id": "core:incendiary-research",
+  "kind": "stage",
+  "name": "Incendiary Research",
+  "description": "Refined incendiaries increase burn ability effectiveness by 10%.",
+  "icon": "flame",
+  "category": "Abilities",
+  "cost": 1,
+  "effects": [
+    {
+      "type": "burn",
+      "domain": "abilities",
+      "value": 10,
+      "unit": "percent"
+    }
+  ],
+  "positionHint": {
+    "preferredDirection": -1.55,
+    "preferredBranch": "abilities"
+  },
+  "assets": {},
+  "prerequisites": [
+    "core:ballistics-lab"
+  ]
+}

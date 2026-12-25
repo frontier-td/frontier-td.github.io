@@ -61,7 +61,7 @@ export const DOMAIN_KINDS: Record<ContentDomain, readonly string[]> = {
   towers: ['weapon', 'frame', 'modifier'],
   enemies: ['enemy'],
   walls: ['wall', 'airbase'],
-  research: ['tech', 'tree'],
+  research: ['tech', 'tree', 'stage'],
   resources: ['resource'],
   vehicles: ['aircraft', 'vehicle'],
   traps: ['trap'],
@@ -214,4 +214,29 @@ export interface ResearchTechDef extends EntityDef {
 export interface ResearchTreeDef extends EntityDef {
   kind: 'tree';
   nodes: Array<{ techRef: string; prerequisites?: string[]; cost?: number }>;
+}
+
+export interface ResearchEffectDef {
+  type: string;
+  domain: string;
+  target?: string;
+  value: number;
+  unit?: 'percent' | 'flat' | 'multiplier';
+}
+
+export interface ResearchPositionHintDef {
+  preferredDirection?: number;
+  preferredBranch?: string;
+  priority?: number;
+}
+
+/** Persistent progression research stage (distinct from in-match upgrade "tech"). */
+export interface ResearchStageDef extends EntityDef {
+  kind: 'stage';
+  icon: string;
+  category: string;
+  cost: number;
+  prerequisites?: string[];
+  effects: ResearchEffectDef[];
+  positionHint?: ResearchPositionHintDef;
 }

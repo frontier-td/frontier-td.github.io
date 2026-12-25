@@ -1,0 +1,24 @@
+{
+  "id": "core:cryo-stabilizers",
+  "kind": "stage",
+  "name": "Cryo Stabilizers",
+  "description": "Stabilised cryo compounds increase slow ability effectiveness by 10%.",
+  "icon": "cryo",
+  "category": "Abilities",
+  "cost": 2,
+  "effects": [
+    {
+      "type": "slow",
+      "domain": "abilities",
+      "value": 10,
+      "unit": "percent"
+    }
+  ],
+  "positionHint": {
+    "preferredBranch": "abilities"
+  },
+  "assets": {},
+  "prerequisites": [
+    "core:incendiary-research"
+  ]
+}

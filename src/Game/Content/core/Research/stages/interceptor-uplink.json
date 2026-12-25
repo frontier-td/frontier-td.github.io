@@ -1,0 +1,24 @@
+{
+  "id": "core:interceptor-uplink",
+  "kind": "stage",
+  "name": "Interceptor Uplink",
+  "description": "Direct telemetry links increase interceptor damage by 10%.",
+  "icon": "aircraft",
+  "category": "Vehicles",
+  "cost": 2,
+  "effects": [
+    {
+      "type": "damage",
+      "domain": "vehicles",
+      "value": 10,
+      "unit": "percent"
+    }
+  ],
+  "positionHint": {
+    "preferredBranch": "vehicles"
+  },
+  "assets": {},
+  "prerequisites": [
+    "core:flight-control"
+  ]
+}

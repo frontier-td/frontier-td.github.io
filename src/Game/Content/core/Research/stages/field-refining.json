@@ -1,0 +1,22 @@
+{
+  "id": "core:field-refining",
+  "kind": "stage",
+  "name": "Field Refining",
+  "description": "Improved field refining increases resource yield by 10%.",
+  "icon": "crystal",
+  "category": "Resources",
+  "cost": 0,
+  "effects": [
+    {
+      "type": "yield",
+      "domain": "resources",
+      "value": 10,
+      "unit": "percent"
+    }
+  ],
+  "positionHint": {
+    "preferredDirection": 2.2,
+    "preferredBranch": "resources"
+  },
+  "assets": {}
+}

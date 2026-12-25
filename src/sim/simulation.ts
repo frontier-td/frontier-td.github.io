@@ -85,7 +85,8 @@ import {
 } from './world';
 import { bfsReach, cellId, findPath, type AStarResult, type Cell } from './pathfinding';
 import { RNG } from './rng';
-import { localId } from '../Game/Content/ContentIdentifier';
+import { localId, canonicalId } from '../Game/Content/ContentIdentifier';
+import { getCostResearchModifiers } from '../Game/Progression/researchEffects';
 
 export const FIXED_DT = 1 / 60;
 const BLOCK_SENTINEL = -2;
@@ -514,18 +515,24 @@ export class Simulation {
   }
 
   costFor(kind: BuildableKind, config?: TurretConfig, trapType?: TrapKind): number {
-    if (kind === 'wall') return WALL_COST;
-    if (kind === 'airbase') return AIRBASE_COST;
-    if (kind === 'roadway') return TRAP_DEFS.roadway.cost;
-    if (kind === 'trap') return TRAP_DEFS[trapType ?? 'roadway'].cost;
+    if (kind === 'wall') return Math.max(0, Math.round(WALL_COST * getCostResearchModifiers('walls', 'core:wall').costMult));
+    if (kind === 'airbase') return Math.max(0, Math.round(AIRBASE_COST * getCostResearchModifiers('walls', 'core:airbase').costMult));
+    if (kind === 'roadway') return Math.max(0, Math.round(TRAP_DEFS.roadway.cost * getCostResearchModifiers('traps', 'core:roadway').costMult));
+    if (kind === 'trap') {
+      const chosen = trapType ?? 'roadway';
+      return Math.max(0, Math.round(TRAP_DEFS[chosen].cost * getCostResearchModifiers('traps', canonicalId(chosen)).costMult));
+    }
     return config ? turretCost(config) : 0;
   }
 
   hpFor(kind: BuildableKind, config?: TurretConfig, trapType?: TrapKind): number {
-    if (kind === 'wall') return WALL_HP;
-    if (kind === 'airbase') return AIRBASE_HP;
-    if (kind === 'roadway') return TRAP_DEFS.roadway.hp;
-    if (kind === 'trap') return TRAP_DEFS[trapType ?? 'roadway'].hp;
+    if (kind === 'wall') return Math.round(WALL_HP * getCostResearchModifiers('walls', 'core:wall').hpMult);
+    if (kind === 'airbase') return Math.round(AIRBASE_HP * getCostResearchModifiers('walls', 'core:airbase').hpMult);
+    if (kind === 'roadway') return Math.round(TRAP_DEFS.roadway.hp * getCostResearchModifiers('traps', 'core:roadway').hpMult);
+    if (kind === 'trap') {
+      const chosen = trapType ?? 'roadway';
+      return Math.round(TRAP_DEFS[chosen].hp * getCostResearchModifiers('traps', canonicalId(chosen)).hpMult);
+    }
     return config ? FRAMES[config.frameId].hp : 0;
   }
 

@@ -1,0 +1,24 @@
+{
+  "id": "core:hair-trigger",
+  "kind": "stage",
+  "name": "Hair-Trigger Mechanisms",
+  "description": "Sensitive triggers increase trap durability by 15%.",
+  "icon": "trap",
+  "category": "Traps",
+  "cost": 1,
+  "effects": [
+    {
+      "type": "hp",
+      "domain": "traps",
+      "value": 15,
+      "unit": "percent"
+    }
+  ],
+  "positionHint": {
+    "preferredBranch": "traps"
+  },
+  "assets": {},
+  "prerequisites": [
+    "core:trap-calibration"
+  ]
+}

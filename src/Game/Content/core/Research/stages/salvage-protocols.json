@@ -1,0 +1,30 @@
+{
+  "id": "core:salvage-protocols",
+  "kind": "stage",
+  "name": "Salvage Protocols",
+  "description": "Battlefield salvage recovers more material. Resource yield rises 8% and tower costs fall 4%.",
+  "icon": "crystal",
+  "category": "Resources",
+  "cost": 1,
+  "effects": [
+    {
+      "type": "yield",
+      "domain": "resources",
+      "value": 8,
+      "unit": "percent"
+    },
+    {
+      "type": "cost",
+      "domain": "towers",
+      "value": -4,
+      "unit": "percent"
+    }
+  ],
+  "positionHint": {
+    "preferredBranch": "resources"
+  },
+  "assets": {},
+  "prerequisites": [
+    "core:field-refining"
+  ]
+}

@@ -66,6 +66,10 @@ import { ScriptRuntime } from './Game/ModRuntime/ScriptRuntime';
 import type { ScriptHost } from './Game/ModRuntime/GameApi';
 import { utf8Decode } from './Game/Security/Bytes';
 import { getSettings, nextFrameSchedule, subscribeSettings, updateSettings, type FrameRateLimit, type GameSettings } from './settings';
+import { PROGRESSION_CONFIG } from './Game/Progression/progressionConfig';
+import { awardExperience, getPlayerProfile, getPublicPlayerInfo, getProgressionRevision, subscribeProgression } from './Game/Progression/profileService';
+import { researchManager } from './Game/Progression/ResearchService';
+import { syncProgressionAchievements } from './Game/Progression/achievementsBridge';
 
 export type BuildTool = { kind: 'wall' } | { kind: 'turret'; config: TurretConfig } | { kind: 'airbase' } | { kind: 'trap'; trap: TrapKind };
 
@@ -495,6 +499,14 @@ export class GameSession {
   private frameRateLimit: FrameRateLimit = 0;
   private nextFrameAt = 0;
   private unsubscribeSettings: () => void = () => {};
+  private readonly sessionId = `match-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  private eventBatchSeq = 0;
+  private unsubscribeProgression: () => void = () => {};
+  private lastProgressionRevision = 0;
+  private lastPlayerLevel = 1;
+  private lastPlayerXp = 0;
+  private lastUnlockedResearch: string[] = [];
+  private seenAchievements = new Set<string>();
 
   private boundHandlers: {
     down: (e: PointerEvent) => void;
@@ -566,6 +578,13 @@ export class GameSession {
     document.addEventListener('visibilitychange', this.boundHandlers.visibility);
 
     this.initScriptRuntime();
+    this.lastProgressionRevision = getProgressionRevision();
+    const initialProfile = getPlayerProfile();
+    this.lastPlayerLevel = initialProfile.level;
+    this.lastPlayerXp = initialProfile.totalExperienceEarned;
+    this.lastUnlockedResearch = [...initialProfile.unlockedResearch];
+    this.seenAchievements = new Set(initialProfile.achievements.map((a) => a.id));
+    this.unsubscribeProgression = subscribeProgression(() => this.forwardProgressionEvents());
     void this.loadModEntityTextures();
 
     this.lastFrame = performance.now();
@@ -677,6 +696,7 @@ export class GameSession {
     window.removeEventListener('blur', this.boundHandlers.blur);
     document.removeEventListener('visibilitychange', this.boundHandlers.visibility);
     this.unsubscribeSettings();
+    this.unsubscribeProgression();
     this.scriptRuntime?.dispose();
     this.scriptRuntime = null;
     this.renderer.dispose();
@@ -774,15 +794,67 @@ export class GameSession {
         return { ok: true };
       },
       isResearchUnlocked: (techId) => {
-        const rec = coreRegistry.resolveIn('research', techId);
-        return !!rec && rec.kind === 'tech';
+        const id = techId.includes(':') ? techId : `core:${techId}`;
+        return getPlayerProfile().unlockedResearch.includes(id);
       },
       unlockResearch: (techId) => {
-        const rec = coreRegistry.resolveIn('research', techId);
-        return rec && rec.kind === 'tech' ? { ok: true } : { ok: false, reason: 'Unknown research technology' };
+        const id = techId.includes(':') ? techId : `core:${techId}`;
+        const res = researchManager.unlock(id, 'mod-script');
+        return res.ok ? { ok: true } : { ok: false, reason: res.reason ?? 'Research could not be unlocked' };
       },
+      getPlayerInfo: () => getPublicPlayerInfo(),
       spawnEnemy: (enemyId, options) => this.sim.scriptSpawnEnemy(enemyId, { x: options?.x, y: options?.y }),
     };
+  }
+
+  /** Dispatches progression lifecycle events to installed mod scripts. */
+  private forwardProgressionEvents(): void {
+    const rev = getProgressionRevision();
+    if (rev === this.lastProgressionRevision) return;
+    this.lastProgressionRevision = rev;
+    const runtime = this.scriptRuntime;
+    const profile = getPlayerProfile();
+    if (!runtime) {
+      this.lastPlayerLevel = profile.level;
+      this.lastPlayerXp = profile.totalExperienceEarned;
+      this.lastUnlockedResearch = [...profile.unlockedResearch];
+      this.seenAchievements = new Set(profile.achievements.map((a) => a.id));
+      return;
+    }
+    if (profile.level > this.lastPlayerLevel) {
+      runtime.dispatchEvent('player:level-up', {
+        fromLevel: this.lastPlayerLevel,
+        toLevel: profile.level,
+        researchPoints: profile.level - this.lastPlayerLevel,
+        level: profile.level,
+        researchPointsAvailable: profile.researchPoints,
+      });
+    }
+    // Level-up feedback is centralised here so rewards from any source notify the player once.
+    if (profile.level > this.lastPlayerLevel) {
+      const gained = profile.level - this.lastPlayerLevel;
+      this.pushToast(
+        `LEVEL UP — Level ${this.lastPlayerLevel} → ${profile.level} · +${gained} research point${gained === 1 ? '' : 's'} earned`,
+        'good',
+      );
+    }
+    if (profile.totalExperienceEarned > this.lastPlayerXp) {
+      runtime.dispatchEvent('player:experience', {
+        gained: profile.totalExperienceEarned - this.lastPlayerXp,
+        totalExperience: profile.totalExperienceEarned,
+        level: profile.level,
+      });
+    }
+    for (const id of profile.unlockedResearch) {
+      if (!this.lastUnlockedResearch.includes(id)) runtime.dispatchEvent('research:unlocked', { researchId: id });
+    }
+    for (const achievement of profile.achievements) {
+      if (!this.seenAchievements.has(achievement.id)) runtime.dispatchEvent('player:achievement', { achievementId: achievement.id });
+    }
+    this.lastPlayerLevel = profile.level;
+    this.lastPlayerXp = profile.totalExperienceEarned;
+    this.lastUnlockedResearch = [...profile.unlockedResearch];
+    this.seenAchievements = new Set(profile.achievements.map((a) => a.id));
   }
 
   private forwardEventsToScripts(events: SimEvent[]): void {
@@ -883,6 +955,53 @@ export class GameSession {
     if (victories > 0) batch.victories = victories;
     if (defeats > 0) batch.defeats = defeats;
     if (Object.keys(batch).length > 0) recordLifetime(batch);
+    if (this.sim.stats.kills > 0 || this.sim.stats.wavesCleared > 0 || batch.bossKills || batch.victories) syncProgressionAchievements();
+  }
+
+  /** Awards configured experience for qualifying gameplay events through the central reward service. */
+  private awardGameplayExperience(events: SimEvent[]): void {
+    this.eventBatchSeq++;
+    let combatXp = 0;
+    let combatReasons = new Set<string>();
+    for (const ev of events) {
+      if (ev.type === 'kill') {
+        combatXp += ev.boss ? PROGRESSION_CONFIG.rewards.bossDefeat : PROGRESSION_CONFIG.rewards.enemyDefeat;
+        combatReasons.add(ev.boss ? 'boss' : 'enemy');
+        awardExperience({
+          source: 'discovery',
+          amount: PROGRESSION_CONFIG.rewards.newEnemyDiscovery,
+          reason: `New enemy discovered: ${ev.enemyType}`,
+          idempotencyKey: `discover:${ev.enemyType}`,
+        });
+      } else if (ev.type === 'waveClear') {
+        awardExperience({
+          source: 'gameplay',
+          amount: PROGRESSION_CONFIG.rewards.waveClear,
+          reason: `Wave ${ev.wave} completed`,
+          idempotencyKey: `${this.sessionId}:wave:${ev.wave}:clear`,
+          matchId: this.sessionId,
+        });
+      } else if (ev.type === 'gameOver') {
+        const res = awardExperience({
+          source: 'gameplay',
+          amount: ev.victory ? PROGRESSION_CONFIG.rewards.matchVictory : PROGRESSION_CONFIG.rewards.matchDefeat,
+          reason: ev.victory ? 'Career match victory' : 'Career match completed',
+          idempotencyKey: `${this.sessionId}:game-over`,
+          matchId: this.sessionId,
+        });
+        if (res.ok && res.awarded) this.pushToast(`+${res.awarded} XP · ${ev.victory ? 'Match victory' : 'Match complete'}`, 'good');
+      }
+    }
+    if (combatXp > 0) {
+      awardExperience({
+        source: 'gameplay',
+        amount: combatXp,
+        reason: 'Enemy defeats',
+        idempotencyKey: `${this.sessionId}:combat:${this.eventBatchSeq}`,
+        matchId: this.sessionId,
+        metadata: { kinds: Array.from(combatReasons) },
+      });
+    }
   }
 
   /** Every few seconds, fold cumulative run totals (damage, earnings, play time) into the profile. */
@@ -903,9 +1022,11 @@ export class GameSession {
       creditsEarned: Math.max(0, Math.round(credits)),
       playTimeSec: Math.max(0, seconds),
     });
+    syncProgressionAchievements();
   }
 
   private processEvents(events: SimEvent[]): void {
+    this.awardGameplayExperience(events);
     this.recordLifetimeEvents(events);
     this.forwardEventsToScripts(events);
     this.recordTowerLifecycle(events);

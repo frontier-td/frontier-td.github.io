@@ -1,0 +1,24 @@
+{
+  "id": "core:entrenchment",
+  "kind": "stage",
+  "name": "Entrenchment",
+  "description": "Prepared earthworks increase wall durability by 10%.",
+  "icon": "terrain",
+  "category": "Terrain",
+  "cost": 1,
+  "effects": [
+    {
+      "type": "hp",
+      "domain": "walls",
+      "value": 10,
+      "unit": "percent"
+    }
+  ],
+  "positionHint": {
+    "preferredBranch": "terrain"
+  },
+  "assets": {},
+  "prerequisites": [
+    "core:field-surveying"
+  ]
+}

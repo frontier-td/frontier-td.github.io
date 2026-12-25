@@ -11,7 +11,7 @@ This document covers the data-driven content system, community mod packages, mod
 | Entry point | Location | What it does |
 |---|---|---|
 | **Mod Manager** | Main menu → Community content → **Mod Manager**; in-game → Pause menu → **Mod Manager** | Browse installed mods/modpacks, inspect, add, update, remove, view history and diagnostics |
-| **Mod Studio** | Main menu → **Mod Studio**; in-game → Pause menu → **Mod Studio**; and from Mod Manager → **Open Mod Studio** | Visually create towers, enemies, research trees and assets; export or install a standard package |
+| **Mod Studio** | Main menu → **Mod Studio**; in-game → Pause menu → **Mod Studio**; and from Mod Manager → **Open Mod Studio** | Visually create towers, enemies, research trees, persistent research stages and assets; export or install a standard package |
 | **Mod towers** | In-game → Build panel → **Mod towers** | Registered community/custom tower weapons can be placed like core towers |
 | **Diagnostics** | Mod Manager → **Diagnostics** tab | Schema, reference, asset, checksum, script and registration diagnostics per mod, domain, entity and file |
 
@@ -35,7 +35,7 @@ src/Game/Content/
     ├── Towers/{weapons,frames,modifiers}/
     ├── Enemies/enemies/
     ├── Walls/
-    ├── Research/{techs,trees}/
+    ├── Research/{techs,trees,stages}/
     ├── Resources/resources/
     ├── Vehicles/aircraft/
     ├── Traps/
@@ -96,7 +96,7 @@ Supported kinds:
 | `Towers` | `weapon`, `frame`, `modifier` | combat stats, `innateModifier`, `projectileRef`, `abilityRefs`, `researchRef`, `upgradePath` |
 | `Enemies` | `enemy` | stats, `air`, `saboteur`, `boss.components`, `movement`, optional `spawn {minWave,maxCount,gap}` for automatic wave inclusion |
 | `Walls` | `wall`, `airbase` | `cost`, `hp`; airbase also `w`, `h`, `aircraftCapacity`, `aircraftCost`, `aircraftUpkeep` |
-| `Research` | `tech`, `tree` | `tech`: `maxLevel`, `effect {stat,perLevel,label}`, `prerequisites`, `weaponRefs`; `tree`: `nodes [{techRef, prerequisites, cost, position}]` |
+| `Research` | `tech`, `tree`, `stage` | `tech`: in-match upgrade tech; `tree`: legacy upgrade tree; `stage`: persistent radial-tree progression with mandatory `icon`, `category`, `cost` (research points), `prerequisites`, declarative `effects [{type, domain, target?, value, unit?}]` and optional `positionHint` |
 | `Resources` | `resource` | `color` (number), `css`, `order`, `tier` |
 | `Vehicles` | `aircraft`, `vehicle` | `speed`, `cost`, `capacity`, `upkeep` |
 | `Traps` | `trap` | `cost`, `hp`, `short`, `tags`, `behaviour` |
@@ -292,11 +292,11 @@ Permissions:
 | Permission | Grants |
 |---|---|
 | `events` | Subscribe to game events with `frontier.on()` |
-| `state.read` | `frontier.state.snapshot()`, `frontier.research.isUnlocked()` |
+| `state.read` | `frontier.state.snapshot()`, `frontier.player.getInfo()`, `frontier.research.isUnlocked()` |
 | `combat` | `frontier.combat.damage()`, `frontier.combat.effect()` |
 | `enemy-control` | `frontier.enemies.status()` |
 | `resources` | `frontier.resources.add()` / `spend()` |
-| `research` | `frontier.research.unlock()` |
+| `research` | `frontier.research.unlock()` — spends the player's earned research points under normal prerequisite/cost validation |
 | `spawning` | `frontier.spawn.enemy()` |
 
 Calling a method without its permission throws inside the script and produces a `permission_denied` diagnostic (reported once with mod id and script path). The main-thread `GameApi` independently re-checks every permission — a compromised worker cannot bypass it.
@@ -334,13 +334,14 @@ frontier.on('enemy:killed', async (event, api) => {
 | `frontier.mod.id` | — | Owning mod id |
 | `frontier.on(event, handler)` | `events` | Subscribe; returns an unsubscribe function. Handler receives `(payload, api)`; promises are awaited for rejection reporting |
 | `frontier.state.snapshot()` | `state.read` | Read-only snapshot: `{ credits, wave, waveActive, status, time, enemies, towers, research }` |
+| `frontier.player.getInfo()` | `state.read` | Read-only public progression: `{ id, username, level, experience, experienceToNextLevel, totalExperienceEarned, availableResearchPoints, totalResearchPointsEarned, unlockedResearch }` |
 | `frontier.combat.damage(enemyId, amount, { source?, armorPen? })` | `combat` | Deal damage to a live enemy (armour/shield rules apply). `amount` must be `> 0` and `≤ 1,000,000`; `armorPen` is clamped to 0–1 |
 | `frontier.combat.effect(enemyId, effect, value?, duration?)` | `combat` | Apply `burn`/`ignite` (value = damage/s, default 8) or `chill`/`slow` (value = speed factor 0.1–1, default 0.6) for `duration` seconds (0–120) |
 | `frontier.enemies.status(enemyId, effect, value?, duration?)` | `enemy-control` | Same effect vocabulary as `combat.effect`, via the enemy-control permission |
 | `frontier.resources.add(amount)` | `resources` | Add credits (0–1,000,000, rounded down). Returns `{ ok: true }` |
 | `frontier.resources.spend(amount)` | `resources` | Spend credits if available; rejects with a host error when credits are insufficient |
-| `frontier.research.isUnlocked(techId)` | `state.read` | True when the tech id resolves to a registered research technology |
-| `frontier.research.unlock(techId)` | `research` | Validates the technology exists (game currently has no persistent research-unlock store; hook is reserved for progression systems) |
+| `frontier.research.isUnlocked(researchId)` | `state.read` | True when the stage id is unlocked on the persistent player profile |
+| `frontier.research.unlock(researchId)` | `research` | Validates the stage exists, prerequisites are met and the player has enough research points, then unlocks it atomically |
 | `frontier.spawn.enemy(enemyId, { x?, y? })` | `spawning` | Spawn a registered enemy (`core:scout`, a mod enemy id, …). Without coordinates the host searches for a reachable spawn point around the base. Returns `{ ok, enemyId }` or rejects with a reason |
 | `frontier.log(...args)` | — | Records a log entry for the Mod Manager (last 200 per runtime) |
 
@@ -374,6 +375,38 @@ Events are JSON-cloneable plain objects; scripts should treat them as read-only 
 Scripts are stored with their mod package and re-hydrated from cached bytes on launch; updates require inspection and security acknowledgement again.
 
 ---
+
+
+### Persistent research stages in mods
+
+Mods can ship `Research/stages/*.json` (or any file under `Research/` with a `stage` definition). A stage is validated by the shared schema and registered through the normal loader, which stamps `community` or `custom` origin from the trusted package — never from the JSON. Identifiers must be namespaced (`community:…` / `custom:…`), `icon` is mandatory, `cost` is a non-negative integer number of research points, and `effects` must use supported domains and types:
+
+```json
+{
+  "id": "community:crystal-logistics",
+  "kind": "stage",
+  "name": "Crystal Logistics",
+  "description": "Refined crystal handling improves resource yield.",
+  "icon": "Assets/Icons/crystal.png",
+  "category": "resources",
+  "cost": 2,
+  "prerequisites": ["core:field-refining"],
+  "effects": [
+    { "type": "yield", "domain": "resources", "value": 12, "unit": "percent" }
+  ],
+  "positionHint": { "preferredDirection": 0.5, "preferredBranch": "resources" },
+  "assets": { "icon": "Assets/Icons/crystal.png" }
+}
+```
+
+- **Domains:** `towers`, `walls`, `traps`, `weapons`, `projectiles`, `resources`, `vehicles`, `terrain`, `environment`, `abilities`, `general`.
+- **Effect types:** `damage`, `range`, `fireRate`, `cost`, `hp`, `armorPen`, `splash`, `projectileSpeed`, `burn`, `slow`, `movement`, `yield`, `capacity`, `ability`.
+- **Units:** `percent` (additive percentage), `flat` (additive scalar) or `multiplier` (multiplicative). Multiple stages stack deterministically by stage id.
+- **Prerequisites** may reference core stages, stages from the same mod, or stages from installed declared dependencies. Missing prerequisites or circular chains mark the affected stages unavailable and report diagnostics; they are never silently removed.
+- **Layout:** the tree layout is generated at runtime with the same deterministic radial algorithm used by Mod Studio's preview. Each mod with research gets its own region around the central hub; mods without research occupy none.
+- **Mod Studio:** the **Research tree** tab includes a *Persistent research stages* editor (identity, mandatory icon or uploaded asset, category, RP cost, prerequisite picker, structured effects editor, optional layout hints) and a live procedural preview. Export and installation use the existing package pipeline.
+- **Player progression events:** subscribe with `frontier.on('player:level-up', …)`, `player:experience`, `player:achievement`, and `research:unlocked` (requires the `events` permission). Payloads contain plain data such as `{ gained, totalExperience, level }` or `{ researchId }`.
+- **Reward safety:** mod scripts cannot grant experience or overwrite level, XP, research points or unlocks directly. They can read `frontier.player.getInfo()` and request stage unlocks only through the normal `frontier.research.unlock()` permission and point validation.
 
 ## 8. Mod Studio
 

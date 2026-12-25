@@ -1,0 +1,22 @@
+{
+  "id": "core:field-command",
+  "kind": "stage",
+  "name": "Field Command",
+  "description": "Establish the frontier command doctrine. All tower construction costs are reduced by 5%.",
+  "icon": "command",
+  "category": "General",
+  "cost": 0,
+  "effects": [
+    {
+      "type": "cost",
+      "domain": "towers",
+      "value": -5,
+      "unit": "percent"
+    }
+  ],
+  "positionHint": {
+    "preferredDirection": -0.5,
+    "preferredBranch": "general"
+  },
+  "assets": {}
+}

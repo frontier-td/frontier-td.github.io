@@ -11,6 +11,7 @@ import type {
   EntityRecord,
   EntityRegistrationContext,
   EnemyEntityDef,
+  ResearchStageDef,
   ResearchTechDef,
   ResearchTreeDef,
   TowerFrameDef,
@@ -226,6 +227,15 @@ export class ResearchManager extends EntityManager<EntityDef> {
   getTree(id: string): ResearchTreeDef | undefined {
     const def = this.get(id);
     return def?.kind === 'tree' ? (def as ResearchTreeDef) : undefined;
+  }
+
+  stages(): ResearchStageDef[] {
+    return this.byKind('stage') as ResearchStageDef[];
+  }
+
+  getStage(id: string): ResearchStageDef | undefined {
+    const def = this.get(id);
+    return def?.kind === 'stage' ? (def as ResearchStageDef) : undefined;
   }
 }
 

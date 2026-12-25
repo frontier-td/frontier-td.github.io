@@ -33,6 +33,7 @@ import { RNG } from './rng';
 import { coreRegistry } from '../Game/Content/coreContent';
 import { localId } from '../Game/Content/ContentIdentifier';
 import type { EnemyEntityDef, EntityRecord, TowerWeaponDef } from '../Game/Content/domainTypes';
+import { getTowerCostResearchMultiplier, getTowerResearchModifiers } from '../Game/Progression/researchEffects';
 
 const registry = coreRegistry;
 
@@ -376,7 +377,8 @@ export function turretCost(config: TurretConfig): number {
   const frame = FRAMES[config.frameId];
   const weapon = WEAPONS[config.weaponId];
   const modifier = MODIFIERS[config.modifierId];
-  return (frame?.cost ?? 0) + (weapon?.cost ?? 0) + (modifier?.cost ?? 0);
+  const base = (frame?.cost ?? 0) + (weapon?.cost ?? 0) + (modifier?.cost ?? 0);
+  return Math.max(0, Math.round(base * getTowerCostResearchMultiplier(config.weaponId)));
 }
 
 export function turretUpkeep(totalCost: number): number {
@@ -399,15 +401,16 @@ export function computeTurretStats(config: TurretConfig, upgrades: TurretUpgrade
   const dmgMult = frame.damageMult * modifier.damageMult * (1 + UPGRADE_INFO.damage.perLevel * upgrades.damage);
   const rateMult = frame.rateMult * (1 + UPGRADE_INFO.rate.perLevel * upgrades.rate);
   const rangeMult = frame.rangeMult * (1 + UPGRADE_INFO.range.perLevel * upgrades.range);
-  const damage = weapon.damage * dmgMult;
-  const fireRate = weapon.fireRate * rateMult;
+  const research = getTowerResearchModifiers(weapon.id, config.frameId);
+  const damage = weapon.damage * dmgMult * research.damageMult;
+  const fireRate = weapon.fireRate * rateMult * research.fireRateMult;
   return {
     damage,
     fireRate,
-    range: weapon.range * rangeMult,
+    range: weapon.range * rangeMult * research.rangeMult,
     projectileSpeed: weapon.projectileSpeed,
     splash: weapon.splash,
-    armorPen: weapon.armorPen + (localId(weapon.id) === 'saw_blades' ? upgrades.damage * 0.1 : 0),
+    armorPen: Math.min(1, weapon.armorPen + (localId(weapon.id) === 'saw_blades' ? upgrades.damage * 0.1 : 0) + research.armorPenFlat),
     critChance: weapon.critChance,
     critMult: weapon.critMult,
     canHitAir: weapon.canHitAir,

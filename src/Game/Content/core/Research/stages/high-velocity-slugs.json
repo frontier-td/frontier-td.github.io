@@ -1,0 +1,30 @@
+{
+  "id": "core:high-velocity-slugs",
+  "kind": "stage",
+  "name": "High-Velocity Slugs",
+  "description": "Lighter sabots add 4% tower damage and 15% projectile speed.",
+  "icon": "projectile",
+  "category": "Weapons & Projectiles",
+  "cost": 2,
+  "effects": [
+    {
+      "type": "damage",
+      "domain": "towers",
+      "value": 4,
+      "unit": "percent"
+    },
+    {
+      "type": "projectileSpeed",
+      "domain": "towers",
+      "value": 15,
+      "unit": "percent"
+    }
+  ],
+  "positionHint": {
+    "preferredBranch": "weapons"
+  },
+  "assets": {},
+  "prerequisites": [
+    "core:ballistics-lab"
+  ]
+}

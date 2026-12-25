@@ -5,6 +5,7 @@
 
 import type { ContentDiagnostics } from '../Content/ContentDiagnostics';
 import type { ScriptPermission } from '../Mods/ModManifest';
+import type { PublicPlayerInfo } from '../Progression/types';
 
 export interface EnemySpawnOptions {
   x?: number;
@@ -27,6 +28,8 @@ export interface ScriptHost {
   isResearchUnlocked(techId: string): boolean;
   unlockResearch(techId: string): { ok: boolean; reason?: string };
   spawnEnemy(enemyId: string, options?: EnemySpawnOptions): { ok: boolean; enemyId?: number; reason?: string };
+  /** Read-only public progression snapshot. */
+  getPlayerInfo(): PublicPlayerInfo;
 }
 
 /** Methods callable from the worker and the permission each requires. */
@@ -39,6 +42,7 @@ export const RPC_PERMISSIONS: Record<string, ScriptPermission> = {
   'resources.spend': 'resources',
   'research.isUnlocked': 'state.read',
   'research.unlock': 'research',
+  'player.info': 'state.read',
   'spawn.enemy': 'spawning',
 };
 
@@ -63,6 +67,7 @@ export interface ScriptFrontierApi {
   enemies: { status(enemyId: number, effect: string, value?: number, duration?: number): Promise<{ ok: boolean; reason?: string }> };
   resources: { add(amount: number): Promise<{ ok: boolean; reason?: string }>; spend(amount: number): Promise<{ ok: boolean; reason?: string }> };
   research: { isUnlocked(techId: string): Promise<boolean>; unlock(techId: string): Promise<{ ok: boolean; reason?: string }> };
+  player: { getInfo(): Promise<PublicPlayerInfo> };
   spawn: { enemy(enemyId: string, options?: EnemySpawnOptions): Promise<{ ok: boolean; enemyId?: number; reason?: string }> };
   log(...args: unknown[]): void;
 }
@@ -219,6 +224,8 @@ export class GameApi {
         if (typeof techId !== 'string' || techId.length > 120) return { ok: false, code: 'invalid_arguments', error: 'research.unlock(techId: string)' };
         return this.hostAction(this.host.unlockResearch(techId));
       }
+      case 'player.info':
+        return { ok: true, result: this.host.getPlayerInfo() };
       case 'spawn.enemy': {
         const enemyId = args[0];
         if (typeof enemyId !== 'string' || enemyId.length > 120) return { ok: false, code: 'invalid_arguments', error: 'spawn.enemy(enemyId: string, options?: object)' };

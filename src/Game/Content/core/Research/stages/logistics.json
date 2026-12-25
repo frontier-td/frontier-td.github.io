@@ -1,0 +1,30 @@
+{
+  "id": "core:logistics",
+  "kind": "stage",
+  "name": "Frontier Logistics",
+  "description": "Streamline supply lines across the frontier. Tower costs fall by another 5% and walls cost 10% less.",
+  "icon": "command",
+  "category": "General",
+  "cost": 1,
+  "effects": [
+    {
+      "type": "cost",
+      "domain": "towers",
+      "value": -5,
+      "unit": "percent"
+    },
+    {
+      "type": "cost",
+      "domain": "walls",
+      "value": -10,
+      "unit": "percent"
+    }
+  ],
+  "positionHint": {
+    "preferredBranch": "general"
+  },
+  "assets": {},
+  "prerequisites": [
+    "core:field-command"
+  ]
+}

@@ -324,6 +324,12 @@ export class ScriptRuntime {
           return rpc('research.unlock', [techId]) as Promise<{ ok: boolean; reason?: string }>;
         },
       },
+      player: {
+        getInfo: () => {
+          requirePermission('state.read');
+          return rpc('player.info', []) as Promise<import('../Progression/types').PublicPlayerInfo>;
+        },
+      },
       spawn: {
         enemy: (enemyId, options) => {
           requirePermission('spawning');

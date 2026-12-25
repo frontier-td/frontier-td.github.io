@@ -117,6 +117,12 @@ function makeApi(modId, scriptPath, permissions) {
         return call('research.unlock', [techId]);
       }
     },
+    player: {
+      getInfo: function () {
+        requirePermission('state.read');
+        return call('player.info', []);
+      }
+    },
     spawn: {
       enemy: function (enemyId, options) {
         requirePermission('spawning');

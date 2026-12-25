@@ -1,0 +1,22 @@
+{
+  "id": "core:tower-foundry",
+  "kind": "stage",
+  "name": "Tower Foundry",
+  "description": "Standardised turret assemblies. All towers deal 5% more damage.",
+  "icon": "tower",
+  "category": "Towers",
+  "cost": 0,
+  "effects": [
+    {
+      "type": "damage",
+      "domain": "towers",
+      "value": 5,
+      "unit": "percent"
+    }
+  ],
+  "positionHint": {
+    "preferredDirection": -0.7,
+    "preferredBranch": "towers"
+  },
+  "assets": {}
+}

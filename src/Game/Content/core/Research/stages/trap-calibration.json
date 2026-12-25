@@ -1,0 +1,22 @@
+{
+  "id": "core:trap-calibration",
+  "kind": "stage",
+  "name": "Trap Calibration",
+  "description": "Standardised trap mechanisms reduce trap construction costs by 10%.",
+  "icon": "trap",
+  "category": "Traps",
+  "cost": 0,
+  "effects": [
+    {
+      "type": "cost",
+      "domain": "traps",
+      "value": -10,
+      "unit": "percent"
+    }
+  ],
+  "positionHint": {
+    "preferredDirection": 0.7,
+    "preferredBranch": "traps"
+  },
+  "assets": {}
+}

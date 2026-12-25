@@ -15,6 +15,8 @@ import {
 } from '../lobby';
 import { formatCredits, formatNumber } from '../format';
 import { LOBBY_ART } from './lobbyArt';
+import { dismissProgressionNotice } from '../Game/Progression/profileService';
+import { useProgression } from '../Game/Progression/useProgression';
 import { ModePopout } from './ModePopout';
 import { IconCheck, IconChevronDown, IconLock, IconPlay, IconTrash, IconUsers } from './icons';
 
@@ -28,9 +30,14 @@ interface LobbyPlayProps {
   onContinue: (save: SaveGame) => void;
   onDiscardSave: () => void;
   onDeployArcade: (rules: GameRules) => void;
+  onOpenResearch: () => void;
 }
 
-export function LobbyPlay({ state, save, saveLoading, onChange, onStartCareer, onNewCareer, onContinue, onDiscardSave, onDeployArcade }: LobbyPlayProps) {
+export function LobbyPlay({ state, save, saveLoading, onChange, onStartCareer, onNewCareer, onContinue, onDiscardSave, onDeployArcade, onOpenResearch }: LobbyPlayProps) {
+  const progression = useProgression();
+  const profile = progression.profile;
+  const latestLevelUp = progression.notices[progression.notices.length - 1];
+  const xpRatio = Math.min(1, profile.experience / Math.max(1, profile.experienceToNextLevel));
   const [modeOpen, setModeOpen] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const closeMode = useCallback(() => setModeOpen(false), []);
@@ -84,6 +91,40 @@ export function LobbyPlay({ state, save, saveLoading, onChange, onStartCareer, o
   return (
     <section className="lobby-play" aria-label="Play lobby">
       <div className="lobby-play-main">
+        {latestLevelUp && (
+          <div className="levelup-banner" role="status" aria-live="polite">
+            <span className="levelup-mark" aria-hidden="true">★</span>
+            <div className="levelup-copy">
+              <b>LEVEL UP!</b>
+              <span>
+                Level {latestLevelUp.fromLevel} → Level {latestLevelUp.toLevel} · +{latestLevelUp.researchPoints} Research Point{latestLevelUp.researchPoints === 1 ? '' : 's'} earned
+              </span>
+            </div>
+            <div className="levelup-actions">
+              <button type="button" className="levelup-open" onClick={onOpenResearch}>Open Research</button>
+              <button type="button" className="levelup-dismiss" onClick={() => dismissProgressionNotice(latestLevelUp.id)}>Dismiss</button>
+            </div>
+          </div>
+        )}
+
+        <div className="lobby-progress" aria-label="Player progression">
+          <div className="lp-level">
+            <span>Level</span>
+            <b>{profile.level}</b>
+          </div>
+          <div className="lp-xp">
+            <div className="lp-xp-row">
+              <span>Progress to level {profile.level + 1}</span>
+              <b>{formatNumber(profile.experience)} / {formatNumber(profile.experienceToNextLevel)} XP</b>
+            </div>
+            <span className="lp-bar" aria-hidden="true"><i style={{ width: `${Math.round(xpRatio * 100)}%` }} /></span>
+          </div>
+          <button type="button" className="lp-rp" onClick={onOpenResearch} title="Open the research tree">
+            <b>{profile.researchPoints}</b>
+            <span>Research Point{profile.researchPoints === 1 ? '' : 's'}</span>
+          </button>
+        </div>
+
         <div className="lobby-mode-block">
           <p className="lobby-mode-meta">
             <span className="lobby-mode-pill">{summary.modeLabel}</span>

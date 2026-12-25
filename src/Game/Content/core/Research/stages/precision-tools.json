@@ -1,0 +1,24 @@
+{
+  "id": "core:precision-tools",
+  "kind": "stage",
+  "name": "Precision Tools",
+  "description": "Machined barrels and improved optics increase tower range by 8%.",
+  "icon": "crosshair",
+  "category": "Towers",
+  "cost": 1,
+  "effects": [
+    {
+      "type": "range",
+      "domain": "towers",
+      "value": 8,
+      "unit": "percent"
+    }
+  ],
+  "positionHint": {
+    "preferredBranch": "towers"
+  },
+  "assets": {},
+  "prerequisites": [
+    "core:tower-foundry"
+  ]
+}

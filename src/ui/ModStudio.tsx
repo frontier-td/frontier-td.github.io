@@ -5,16 +5,19 @@ import { mimeForFormat } from '../Game/Assets/AssetValidator';
 import { bytesToBase64 } from '../Game/Security/Bytes';
 import { SECURITY_NOTICE } from '../Game/Mods/ModInspection';
 import { customTowerTracker } from '../Game/Achievements/CustomTowerTracker';
+import { generateResearchLayout, HUB_ID, type LayoutStageInput } from '../Game/Progression/researchLayout';
 import {
   cloneDraft,
   createEmptyModDraft,
   createEnemyDraft,
+  createResearchStageDraft,
   createResearchTechDraft,
   createResearchTreeDraft,
   createTowerDraft,
   exportStudioPackage,
   importStudioAsset,
   removeStudioAsset,
+  researchStageDraftToDef,
   studioEntityId,
   validateStudioDraft,
   type ModDraft,
@@ -108,6 +111,7 @@ export function ModStudio({ onClose }: ModStudioProps) {
   const [selectedEnemy, setSelectedEnemy] = useState(0);
   const [selectedTech, setSelectedTech] = useState(0);
   const [selectedTree, setSelectedTree] = useState(0);
+  const [selectedStage, setSelectedStage] = useState(0);
   const [selectedNode, setSelectedNode] = useState(0);
   const [assetRole, setAssetRole] = useState<StudioAssetRole>('icon');
   const [studioAck, setStudioAck] = useState(false);
@@ -160,6 +164,46 @@ export function ModStudio({ onClose }: ModStudioProps) {
     return out;
   }, [draft.researchTechs, coreTechs]);
 
+  const stageOptions = useMemo(() => {
+    const out: Array<{ id: string; name: string; source: string }> = [];
+    const seen = new Set<string>();
+    for (const s of draft.researchStages) {
+      const id = studioEntityId(s.id);
+      if (seen.has(id)) continue;
+      seen.add(id);
+      out.push({ id, name: s.name || id, source: 'This mod' });
+    }
+    for (const rec of coreRegistry.research.allRecords()) {
+      if (rec.kind !== 'stage' || seen.has(rec.id)) continue;
+      seen.add(rec.id);
+      out.push({ id: rec.id, name: rec.def.name, source: rec.origin === 'core' ? 'Core' : `Mod ${rec.modId ?? rec.sourceId}` });
+    }
+    return out;
+  }, [draft.researchStages]);
+
+  const stageLayout = useMemo(() => {
+    const inputs: LayoutStageInput[] = [];
+    for (const rec of coreRegistry.research.allRecords()) {
+      if (rec.kind !== 'stage') continue;
+      const def = rec.def as unknown as { category?: string; prerequisites?: string[]; positionHint?: LayoutStageInput['positionHint'] };
+      inputs.push({ id: rec.id, category: def.category ?? 'general', origin: rec.origin, modId: rec.modId, sourceId: rec.sourceId, prerequisites: def.prerequisites, positionHint: def.positionHint });
+    }
+    for (const stage of draft.researchStages) {
+      const def = researchStageDraftToDef(stage);
+      inputs.push({
+        id: String(def.id),
+        category: String(def.category ?? 'general'),
+        origin: 'custom',
+        modId: studioEntityId(draft.manifest.id),
+        sourceId: studioEntityId(draft.manifest.id),
+        prerequisites: (def.prerequisites as string[] | undefined) ?? [],
+        positionHint: def.positionHint as LayoutStageInput['positionHint'],
+      });
+    }
+    return generateResearchLayout(inputs);
+  }, [draft.researchStages, draft.manifest.id]);
+  const stageLayoutNodes = useMemo(() => new Map(stageLayout.nodes.map((n) => [n.id, n])), [stageLayout]);
+
   // -------------------------------------------------------------------------
   // Draft operations
   // -------------------------------------------------------------------------
@@ -209,6 +253,18 @@ export function ModStudio({ onClose }: ModStudioProps) {
     setSelectedTree(working.researchTrees.length - 1);
     setSelectedNode(0);
     setTab('research');
+  };
+
+  const addStage = (): void => {
+    const working = cloneDraft(draftRef.current);
+    let n = working.researchStages.length + 1;
+    const taken = new Set(working.researchStages.map((t) => studioEntityId(t.id)));
+    while (taken.has(`custom:custom-research-${n}`)) n++;
+    working.researchStages.push(createResearchStageDraft(n));
+    setDraft(working);
+    setSelectedStage(working.researchStages.length - 1);
+    setTab('research');
+    setNotice({ tone: 'info', text: 'Created a research stage. Set its icon, prerequisites and effects, then check the procedural preview.' });
   };
 
   const importAsset = async (file: File | undefined, role: StudioAssetRole, apply?: (target: ModDraft, asset: StudioAsset) => void): Promise<void> => {
@@ -434,6 +490,8 @@ export function ModStudio({ onClose }: ModStudioProps) {
   const enemy = draft.enemies[selectedEnemy];
   const tech = draft.researchTechs[selectedTech];
 
+  const stage = draft.researchStages[Math.max(0, Math.min(selectedStage, draft.researchStages.length - 1))];
+
   const issueRow = (issue: StudioIssue, i: number) => (
     <li key={`${issue.message}-${i}`} className={`mm-issue ${issue.severity}`}>
       <span className="mm-issue-dot" aria-hidden="true" />
@@ -465,7 +523,7 @@ export function ModStudio({ onClose }: ModStudioProps) {
               {t.label}
               {t.id === 'towers' && draft.towers.length > 0 && <span className="mm-count">{draft.towers.length}</span>}
               {t.id === 'enemies' && draft.enemies.length > 0 && <span className="mm-count">{draft.enemies.length}</span>}
-              {t.id === 'research' && draft.researchTrees.length > 0 && <span className="mm-count">{draft.researchTrees.length}</span>}
+              {t.id === 'research' && (draft.researchTrees.length + draft.researchStages.length) > 0 && <span className="mm-count">{draft.researchTrees.length + draft.researchStages.length}</span>}
               {t.id === 'assets' && assets.length > 0 && <span className="mm-count">{assets.length}</span>}
             </button>
           ))}
@@ -537,7 +595,7 @@ export function ModStudio({ onClose }: ModStudioProps) {
                   <span>Custom enemies</span>
                 </div>
                 <div className="studio-summary-card">
-                  <b>{draft.researchTechs.length + draft.researchTrees.length}</b>
+                  <b>{draft.researchTechs.length + draft.researchTrees.length + draft.researchStages.length}</b>
                   <span>Research definitions</span>
                 </div>
                 <div className="studio-summary-card">
@@ -1189,6 +1247,232 @@ export function ModStudio({ onClose }: ModStudioProps) {
             </div>
           )}
 
+          {tab === 'research' && (
+            <div className="mm-tab-panel studio-stage-panel">
+              <h3 className="mm-section-title studio-tree-heading">Persistent research stages</h3>
+              <p className="mm-help">Research stages are permanent progression entries in the radial technology tree. They use the same schema as core stages and install through the normal Mod Loader with trusted <code>custom:</code> origin.</p>
+              <div className="studio-split">
+                <aside className="studio-list" aria-label="Research stages">
+                  <button type="button" className="btn secondary small" onClick={addStage}>
+                    + New research stage
+                  </button>
+                  {draft.researchStages.map((item, i) => (
+                    <button key={i} type="button" className={`studio-list-item ${i === Math.min(selectedStage, draft.researchStages.length - 1) ? 'active' : ''}`} onClick={() => setSelectedStage(i)}>
+                      <b>{item.name || 'Unnamed stage'}</b>
+                      <code>{studioEntityId(item.id)}</code>
+                      <span className="mm-muted">{item.cost} RP · {item.effects.length} effect{item.effects.length === 1 ? '' : 's'}</span>
+                    </button>
+                  ))}
+                  {draft.researchStages.length === 0 && <p className="mm-muted">No persistent research stages yet. Create one to design a node for the radial research tree.</p>}
+                </aside>
+                <div className="studio-editor">
+                  {stage && (
+                    <>
+                      <div className="studio-editor-head">
+                        <div>
+                          <h3>{stage.name || 'Unnamed stage'}</h3>
+                          <code>{studioEntityId(stage.id)}</code>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn danger small"
+                          onClick={() => {
+                            mutate((d) => {
+                              d.researchStages.splice(selectedStage, 1);
+                            });
+                            setSelectedStage(Math.max(0, selectedStage - 1));
+                          }}
+                        >
+                          <IconTrash size={14} /> Delete stage
+                        </button>
+                      </div>
+                      <div className="studio-grid">
+                        <StudioField label="Name *">
+                          <input className="mm-input" value={stage.name} onChange={(e) => mutate((d) => void (d.researchStages[selectedStage].name = e.target.value))} />
+                        </StudioField>
+                        <StudioField label="Unique identifier *" hint="Minted as custom:<id>">
+                          <input className="mm-input" value={stage.id} onChange={(e) => mutate((d) => void (d.researchStages[selectedStage].id = e.target.value))} />
+                        </StudioField>
+                        <StudioField label="Category *">
+                          <select className="mm-input" value={['general', 'towers', 'walls', 'traps', 'weapons', 'resources', 'vehicles', 'terrain', 'environment', 'abilities'].includes(stage.category) ? stage.category : 'general'} onChange={(e) => mutate((d) => void (d.researchStages[selectedStage].category = e.target.value))}>
+                            {['general', 'towers', 'walls', 'traps', 'weapons', 'resources', 'vehicles', 'terrain', 'environment', 'abilities'].map((c) => (
+                              <option key={c} value={c}>{c}</option>
+                            ))}
+                          </select>
+                        </StudioField>
+                        <StudioField label="Research cost (RP) *" hint="Integer 0–1000">
+                          <input type="number" className="mm-input" min={0} max={1000} step={1} value={stage.cost} onChange={(e) => mutate((d) => void (d.researchStages[selectedStage].cost = Number(e.target.value)))} />
+                        </StudioField>
+                        <StudioField label="Description *" wide>
+                          <textarea className="mm-input" rows={2} value={stage.description} onChange={(e) => mutate((d) => void (d.researchStages[selectedStage].description = e.target.value))} />
+                        </StudioField>
+                      </div>
+
+                      <h4>Icon *</h4>
+                      <div className="studio-grid">
+                        <StudioField label="Built-in glyph" hint="Fallback icon when no custom image is selected">
+                          <select className="mm-input" value={stage.icon} onChange={(e) => mutate((d) => { d.researchStages[selectedStage].icon = e.target.value; d.researchStages[selectedStage].iconAsset = ''; })}>
+                            {['flask', 'command', 'tower', 'crosshair', 'rate', 'pierce', 'projectile', 'wall', 'trap', 'crystal', 'aircraft', 'terrain', 'environment', 'flame', 'cryo', 'shield'].map((glyph) => (
+                              <option key={glyph} value={glyph}>{glyph}</option>
+                            ))}
+                          </select>
+                        </StudioField>
+                        <StudioField label="Custom icon asset" hint="PNG, JPEG or SVG — imported and validated through the asset library">
+                          <select className="mm-input" value={stage.iconAsset} onChange={(e) => mutate((d) => { d.researchStages[selectedStage].iconAsset = e.target.value; if (e.target.value) d.researchStages[selectedStage].icon = e.target.value; })}>
+                            <option value="">Use built-in glyph</option>
+                            {assets.map((a) => (
+                              <option key={a.path} value={a.path}>{a.path}</option>
+                            ))}
+                          </select>
+                          <input
+                            type="file"
+                            className="studio-file"
+                            accept="image/png,image/jpeg,image/svg+xml"
+                            aria-label="Upload research icon"
+                            onChange={(e) => {
+                              const [file] = selectFiles(e);
+                              void importAsset(file, 'icon', (d, asset) => {
+                                d.researchStages[selectedStage].iconAsset = asset.path;
+                                d.researchStages[selectedStage].icon = asset.path;
+                              });
+                            }}
+                          />
+                        </StudioField>
+                      </div>
+                      {(stage.iconAsset || stage.icon) && (
+                        <div className="studio-preview-row">
+                          <div className="studio-preview">
+                            {stage.iconAsset && draft.assets[stage.iconAsset] ? <img src={assetUrl(draft.assets[stage.iconAsset]) ?? undefined} alt="Research icon preview" /> : <span className="studio-glyph-preview" aria-hidden="true">{stage.icon.slice(0, 2)}</span>}
+                            <span>{stage.iconAsset || `Built-in glyph: ${stage.icon}`}</span>
+                          </div>
+                        </div>
+                      )}
+
+                      <h4>Prerequisites *</h4>
+                      <p className="mm-help">Available core research, this mod's stages and installed mod research appear here. Circular relationships are rejected by validation.</p>
+                      <div className="studio-prereq-list">
+                        {stageOptions
+                          .filter((o) => o.id !== studioEntityId(stage.id))
+                          .map((o) => {
+                            const checked = stage.prerequisites.includes(o.id);
+                            return (
+                              <label key={o.id} className="mm-check">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={(e) =>
+                                    mutate((d) => {
+                                      const target = d.researchStages[selectedStage];
+                                      if (e.target.checked) {
+                                        if (!target.prerequisites.includes(o.id)) target.prerequisites.push(o.id);
+                                      } else {
+                                        target.prerequisites = target.prerequisites.filter((p) => p !== o.id);
+                                      }
+                                    })
+                                  }
+                                />
+                                <span>{o.name} <em>({o.source})</em></span>
+                              </label>
+                            );
+                          })}
+                      </div>
+
+                      <h4>Declarative effects *</h4>
+                      <div className="studio-effect-list">
+                        {stage.effects.map((effect, ei) => (
+                          <div className="studio-effect-row" key={ei}>
+                            <StudioField label="Domain">
+                              <select className="mm-input" value={effect.domain} onChange={(e) => mutate((d) => void (d.researchStages[selectedStage].effects[ei].domain = e.target.value))}>
+                                {['towers', 'walls', 'traps', 'weapons', 'projectiles', 'resources', 'vehicles', 'terrain', 'environment', 'abilities', 'general'].map((v) => (
+                                  <option key={v} value={v}>{v}</option>
+                                ))}
+                              </select>
+                            </StudioField>
+                            <StudioField label="Effect">
+                              <select className="mm-input" value={effect.type} onChange={(e) => mutate((d) => void (d.researchStages[selectedStage].effects[ei].type = e.target.value))}>
+                                {['damage', 'range', 'fireRate', 'cost', 'hp', 'armorPen', 'splash', 'projectileSpeed', 'burn', 'slow', 'movement', 'yield', 'capacity', 'ability'].map((v) => (
+                                  <option key={v} value={v}>{v}</option>
+                                ))}
+                              </select>
+                            </StudioField>
+                            <StudioField label="Value">
+                              <input type="number" className="mm-input" step={effect.unit === 'flat' ? 0.01 : 1} value={effect.value} onChange={(e) => mutate((d) => void (d.researchStages[selectedStage].effects[ei].value = Number(e.target.value)))} />
+                            </StudioField>
+                            <StudioField label="Unit">
+                              <select className="mm-input" value={effect.unit} onChange={(e) => mutate((d) => void (d.researchStages[selectedStage].effects[ei].unit = e.target.value as 'percent' | 'flat' | 'multiplier'))}>
+                                <option value="percent">percent</option>
+                                <option value="flat">flat</option>
+                                <option value="multiplier">multiplier</option>
+                              </select>
+                            </StudioField>
+                            <StudioField label="Target" hint="Optional entity id; blank = all in domain">
+                              <input className="mm-input" value={effect.target} placeholder="All" onChange={(e) => mutate((d) => void (d.researchStages[selectedStage].effects[ei].target = e.target.value))} />
+                            </StudioField>
+                            <button type="button" className="btn ghost small" onClick={() => mutate((d) => void d.researchStages[selectedStage].effects.splice(ei, 1))} aria-label="Remove effect">
+                              <IconTrash size={13} />
+                            </button>
+                          </div>
+                        ))}
+                        <button type="button" className="btn secondary small" onClick={() => mutate((d) => void d.researchStages[selectedStage].effects.push({ type: 'damage', domain: 'towers', target: '', value: 5, unit: 'percent' }))}>
+                          + Add effect
+                        </button>
+                      </div>
+
+                      <h4>Layout hints (optional)</h4>
+                      <div className="studio-grid four">
+                        <StudioField label="Preferred direction" hint="-1 to 1 nudge">
+                          <input type="number" className="mm-input" min={-1} max={1} step={0.1} value={stage.preferredDirection} onChange={(e) => mutate((d) => void (d.researchStages[selectedStage].preferredDirection = Number(e.target.value)))} />
+                        </StudioField>
+                        <StudioField label="Preferred branch">
+                          <input className="mm-input" value={stage.preferredBranch} placeholder="e.g. defence" onChange={(e) => mutate((d) => void (d.researchStages[selectedStage].preferredBranch = e.target.value))} />
+                        </StudioField>
+                        <StudioField label="Priority">
+                          <input type="number" className="mm-input" step={1} value={stage.priority} onChange={(e) => mutate((d) => void (d.researchStages[selectedStage].priority = Number(e.target.value)))} />
+                        </StudioField>
+                      </div>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              <h3 className="mm-section-title studio-tree-heading">Procedural tree preview</h3>
+              <p className="mm-help">Rendered with the same radial layout generator as the live research tree. This mod's region is highlighted; core and other mods provide layout context.</p>
+              <div className="studio-stage-preview">
+                <svg viewBox={`${stageLayout.bounds.minX} ${stageLayout.bounds.minY} ${stageLayout.bounds.width} ${stageLayout.bounds.height}`} role="img" aria-label="Procedural preview of how this mod's research stages fit into the overall research tree">
+                  {stageLayout.edges.map((edge) => {
+                    const to = stageLayoutNodes.get(edge.to);
+                    const from = edge.from === HUB_ID ? stageLayout.hub : stageLayoutNodes.get(edge.from);
+                    if (!to || !from) return null;
+                    return <line key={`${edge.from}-${edge.to}`} x1={from.x} y1={from.y} x2={to.x} y2={to.y} className={edge.crossGroup ? 'cross' : ''} />;
+                  })}
+                  {stageLayoutNodes.get(HUB_ID) === undefined && (
+                    <g transform={`translate(${stageLayout.hub.x} ${stageLayout.hub.y})`} className="stage-preview-hub">
+                      <circle r={30} />
+                      <text y={5} textAnchor="middle">✦</text>
+                    </g>
+                  )}
+                  {stageLayout.nodes.map((node) => {
+                    const custom = node.origin !== 'core';
+                    const selectedStageId = stage ? studioEntityId(stage.id) : '';
+                    const option = stageOptions.find((o) => o.id === node.id);
+                    return (
+                      <g key={node.id} transform={`translate(${node.x} ${node.y})`} className={`stage-preview-node ${custom ? 'mod' : 'core'} ${node.id === selectedStageId ? 'selected' : ''} ${node.modId && node.modId === studioEntityId(draft.manifest.id) ? 'own' : ''}`}>
+                        <circle r={custom ? 26 : 20} />
+                        <text y={5} textAnchor="middle">{custom ? '★' : '•'}</text>
+                        <title>{option?.name ?? node.id}</title>
+                      </g>
+                    );
+                  })}
+                </svg>
+                <div className="studio-stage-preview-legend">
+                  <span><i className="dot core" /> Core</span>
+                  <span><i className="dot own" /> This mod</span>
+                  <span><i className="dot other" /> Other mods</span>
+                </div>
+              </div>
+            </div>
+          )}
+
           {tab === 'assets' && (
             <div className="mm-tab-panel">
               <h3 className="mm-section-title">Asset library</h3>
@@ -1283,7 +1567,7 @@ export function ModStudio({ onClose }: ModStudioProps) {
                   <span>Enemies</span>
                 </div>
                 <div className="studio-summary-card">
-                  <b>{draft.researchTechs.length + draft.researchTrees.length}</b>
+                  <b>{draft.researchTechs.length + draft.researchTrees.length + draft.researchStages.length}</b>
                   <span>Research definitions</span>
                 </div>
                 <div className="studio-summary-card">
@@ -1325,7 +1609,7 @@ export function ModStudio({ onClose }: ModStudioProps) {
                   </div>
                   <div>
                     <dt>Research</dt>
-                    <dd>{(draft.researchTechs.length + draft.researchTrees.length) > 0 ? 'included' : 'none'}</dd>
+                    <dd>{(draft.researchTechs.length + draft.researchTrees.length + draft.researchStages.length) > 0 ? 'included' : 'none'}</dd>
                   </div>
                 </dl>
                 <div className="btn-row">

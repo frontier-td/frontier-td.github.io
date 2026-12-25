@@ -1,6 +1,8 @@
 import { createRoot } from 'react-dom/client';
 import App from './App';
 import { initializeModSystem } from './Game/bootstrap';
+import { initializeProgression } from './Game/Progression/profileService';
+import { syncProgressionAchievements } from './Game/Progression/achievementsBridge';
 import './styles.css';
 
 const rootEl = document.getElementById('root');
@@ -19,6 +21,12 @@ async function start(): Promise<void> {
     if (errors.length > 0 && import.meta.env.DEV) console.warn('[FRONTIER] Content diagnostics:', errors);
   } catch (err) {
     console.error('[FRONTIER] Mod system failed to initialise; continuing with core content only', err);
+  }
+  try {
+    await initializeProgression();
+    syncProgressionAchievements();
+  } catch (err) {
+    console.error('[FRONTIER] Player profile failed to load; using a safe local profile', err);
   }
   root.render(<App />);
 }

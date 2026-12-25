@@ -1,0 +1,24 @@
+{
+  "id": "core:layered-bastions",
+  "kind": "stage",
+  "name": "Layered Bastions",
+  "description": "Layered armour belts increase wall durability by a further 25%.",
+  "icon": "wall",
+  "category": "Walls",
+  "cost": 2,
+  "effects": [
+    {
+      "type": "hp",
+      "domain": "walls",
+      "value": 25,
+      "unit": "percent"
+    }
+  ],
+  "positionHint": {
+    "preferredBranch": "walls"
+  },
+  "assets": {},
+  "prerequisites": [
+    "core:reinforced-walls"
+  ]
+}

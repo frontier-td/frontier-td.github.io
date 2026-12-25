@@ -1,0 +1,22 @@
+{
+  "id": "core:field-surveying",
+  "kind": "stage",
+  "name": "Field Surveying",
+  "description": "Survey teams map safer routes, improving friendly movement across terrain by 5%.",
+  "icon": "terrain",
+  "category": "Terrain",
+  "cost": 0,
+  "effects": [
+    {
+      "type": "movement",
+      "domain": "terrain",
+      "value": 5,
+      "unit": "percent"
+    }
+  ],
+  "positionHint": {
+    "preferredDirection": 3.0,
+    "preferredBranch": "terrain"
+  },
+  "assets": {}
+}

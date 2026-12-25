@@ -62,6 +62,8 @@ export function collectReferences(domain: ContentDomain, def: EntityDef): Refere
     if (def.kind === 'tech') {
       pushList('prerequisites', 'research', def.prerequisites);
       pushList('weaponRefs', 'towers', def.weaponRefs);
+    } else if (def.kind === 'stage') {
+      pushList('prerequisites', 'research', def.prerequisites);
     } else if (def.kind === 'tree' && Array.isArray(def.nodes)) {
       def.nodes.forEach((node, i) => {
         if (typeof node !== 'object' || node === null) return;
@@ -263,8 +265,19 @@ export class ContentRegistry {
       else failed++;
     }
     const broken: EntityRecord[] = [];
+    const softMissing: Array<{ record: EntityRecord; edges: ReferenceEdge[] }> = [];
     for (const record of registered) {
-      if (!this.validateReferences(record, false)) broken.push(record);
+      const missing = collectReferences(record.domain, record.def).filter((edge) => !this.resolveReference(edge.targetDomain, edge.id));
+      if (missing.length === 0) continue;
+      // A research stage whose only broken references are research prerequisites stays
+      // registered: the ResearchManager marks it unavailable with a reason instead of
+      // silently dropping the dependency or failing unrelated content in the batch.
+      const onlySoft =
+        record.domain === 'research' &&
+        record.kind === 'stage' &&
+        missing.every((edge) => edge.targetDomain === 'research' && edge.field.startsWith('prerequisites'));
+      if (onlySoft) softMissing.push({ record, edges: missing });
+      else broken.push(record);
     }
     if (broken.length > 0) {
       // Remove everything added during this batch, then report the reference failures.
@@ -274,6 +287,15 @@ export class ContentRegistry {
         if (!beforeIds.has(id)) this.removeById(id);
       }
       return { registered: [], failed: failed + registered.length };
+    }
+    for (const { record, edges } of softMissing) {
+      for (const edge of edges) {
+        this.diagnostics.warn(
+          'missing_dependency',
+          `${edge.field} references "${edge.id}" which is not installed; the research stage will be unavailable until that prerequisite is present`,
+          { domain: record.domain, entityId: record.id, origin: record.origin, modId: record.modId, file: record.file, detail: { field: edge.field, targetDomain: edge.targetDomain, targetId: edge.id } },
+        );
+      }
     }
     return { registered, failed };
   }

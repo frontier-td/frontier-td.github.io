@@ -1,0 +1,31 @@
+{
+  "id": "core:ballistics-lab",
+  "kind": "stage",
+  "name": "Ballistics Lab",
+  "description": "A dedicated ballistics lab. All towers deal 4% more damage and gain 0.03 armour penetration.",
+  "icon": "projectile",
+  "category": "Weapons & Projectiles",
+  "cost": 1,
+  "effects": [
+    {
+      "type": "damage",
+      "domain": "towers",
+      "value": 4,
+      "unit": "percent"
+    },
+    {
+      "type": "armorPen",
+      "domain": "towers",
+      "value": 0.03,
+      "unit": "flat"
+    }
+  ],
+  "positionHint": {
+    "preferredDirection": -1.0,
+    "preferredBranch": "weapons"
+  },
+  "assets": {},
+  "prerequisites": [
+    "core:tower-foundry"
+  ]
+}

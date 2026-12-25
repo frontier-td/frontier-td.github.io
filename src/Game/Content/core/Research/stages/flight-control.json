@@ -1,0 +1,25 @@
+{
+  "id": "core:flight-control",
+  "kind": "stage",
+  "name": "Flight Control",
+  "description": "Modernised flight control increases aircraft durability by 15%.",
+  "icon": "aircraft",
+  "category": "Vehicles",
+  "cost": 1,
+  "effects": [
+    {
+      "type": "hp",
+      "domain": "vehicles",
+      "value": 15,
+      "unit": "percent"
+    }
+  ],
+  "positionHint": {
+    "preferredDirection": 1.55,
+    "preferredBranch": "vehicles"
+  },
+  "assets": {},
+  "prerequisites": [
+    "core:tower-foundry"
+  ]
+}

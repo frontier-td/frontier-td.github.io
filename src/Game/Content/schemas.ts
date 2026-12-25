@@ -263,6 +263,40 @@ function validateResearch(v: Validator, raw: Record<string, unknown>, kind: stri
     v.stringArray(raw, 'weaponRefs', { optional: true, maxItems: 64 });
     v.stringArray(raw, 'prerequisites', { optional: true, maxItems: 16 });
     v.number(raw, 'tier', { optional: true, min: 0, max: 20, integer: true });
+  } else if (kind === 'stage') {
+    v.string(raw, 'icon', { minLength: 1, maxLength: 200 });
+    v.string(raw, 'category', { minLength: 1, maxLength: 60 });
+    v.number(raw, 'cost', { min: 0, max: 1000, integer: true });
+    v.stringArray(raw, 'prerequisites', { optional: true, maxItems: 32 });
+    if (!Array.isArray(raw.effects)) {
+      v.fail('effects', 'must be an array (may be empty)');
+    } else if (raw.effects.length > 16) {
+      v.fail('effects', 'must have at most 16 entries');
+    } else {
+      raw.effects.forEach((effect, i) => {
+        if (!v.isRecord(effect)) {
+          v.fail(`effects[${i}]`, 'must be an object');
+          return;
+        }
+        v.string(effect, 'type', {
+          enum: ['damage', 'range', 'fireRate', 'cost', 'hp', 'armorPen', 'splash', 'projectileSpeed', 'burn', 'slow', 'movement', 'yield', 'capacity', 'ability'],
+        });
+        v.string(effect, 'domain', {
+          enum: ['towers', 'walls', 'traps', 'weapons', 'projectiles', 'resources', 'vehicles', 'terrain', 'environment', 'abilities', 'general'],
+        });
+        v.string(effect, 'target', { optional: true, maxLength: 120 });
+        v.number(effect, 'value', { min: -1000, max: 1000 });
+        v.string(effect, 'unit', { optional: true, enum: ['percent', 'flat', 'multiplier'] });
+      });
+    }
+    if (raw.positionHint !== undefined) {
+      if (!v.isRecord(raw.positionHint)) v.fail('positionHint', 'must be an object');
+      else {
+        v.number(raw.positionHint, 'preferredDirection', { optional: true, min: -7, max: 7 });
+        v.string(raw.positionHint, 'preferredBranch', { optional: true, maxLength: 60 });
+        v.number(raw.positionHint, 'priority', { optional: true, min: -1000, max: 1000 });
+      }
+    }
   } else if (kind === 'tree') {
     if (!Array.isArray(raw.nodes) || raw.nodes.length === 0 || raw.nodes.length > 200) {
       v.fail('nodes', 'must be a non-empty array of research nodes (max 200)');
