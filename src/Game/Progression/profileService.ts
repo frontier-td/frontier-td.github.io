@@ -21,7 +21,7 @@ import type {
 // ---------------------------------------------------------------------------
 
 export const PROFILE_DB_NAME = 'frontier-profile';
-export const PROFILE_DB_VERSION = 1;
+export const PROFILE_DB_VERSION = 2;
 export const PROFILE_STORE = 'profile';
 export const PROFILE_KEY = 'current';
 export const PROFILE_FALLBACK_KEY = 'frontier-profile-v1';
@@ -202,7 +202,7 @@ export function initializeProgression(): Promise<PlayerProfile> {
     initialized = true;
     // Normalising an older/malformed record writes the repaired schema once.
     if (raw === null) queuePersist(currentRecord);
-    else if ((raw as { version?: unknown })?.version !== 1) queuePersist(currentRecord);
+    else if ((raw as { version?: unknown })?.version !== 2) queuePersist(currentRecord);
     emit();
     return currentRecord.profile;
   })();
@@ -352,6 +352,23 @@ export function unlockResearchWithProfile(
   }
   commitRecord(finalRecord, notice);
   return { ...purchased.result, profile: finalRecord.profile };
+}
+
+/** Marks already-unlocked legacy lifetime achievements as seen without awarding XP. */
+export function markAchievementsBaseline(ids: readonly string[], now = Date.now()): number {
+  if (ids.length === 0) return 0;
+  const base = snapshotRecord(currentRecord);
+  let added = 0;
+  for (const id of ids) {
+    if (!id || base.achievementsClaimed.includes(id)) continue;
+    base.achievementsClaimed.push(id);
+    const existing = base.profile.achievements.find((a) => a.id === id);
+    if (!existing) base.profile.achievements.push({ id, completedAt: now, rewardProcessedAt: now });
+    else if (existing.rewardProcessedAt === undefined) existing.rewardProcessedAt = now;
+    added++;
+  }
+  if (added > 0) commitRecord(base);
+  return added;
 }
 
 /** Test helper: replaces in-memory state without touching persistent storage. */

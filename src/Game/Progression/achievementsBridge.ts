@@ -2,7 +2,7 @@
 // Achievements award their configured XP exactly once through awardAchievement.
 
 import { achievementStatuses, loadLifetimeStats, type LifetimeStats } from '../../achievements';
-import { awardAchievement, getProgressionRecord } from './profileService';
+import { awardAchievement, getProgressionRecord, markAchievementsBaseline } from './profileService';
 
 export function syncProgressionAchievements(stats: LifetimeStats = loadLifetimeStats(), now = Date.now()): number {
   const claimed = new Set(getProgressionRecord().achievementsClaimed);
@@ -13,4 +13,15 @@ export function syncProgressionAchievements(stats: LifetimeStats = loadLifetimeS
     processed++;
   }
   return processed;
+}
+
+/**
+ * Startup-safe baseline: records achievements that were already completed
+ * before the persistent progression schema existed without granting XP.
+ */
+export function baselineProgressionAchievements(stats: LifetimeStats = loadLifetimeStats(), now = Date.now()): number {
+  const eligible = achievementStatuses(stats)
+    .filter((status) => status.unlocked)
+    .map((status) => status.id);
+  return markAchievementsBaseline(eligible, now);
 }

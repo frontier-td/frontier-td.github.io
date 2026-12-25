@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type WheelEvent as ReactWheelEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { getModManager } from '../Game/bootstrap';
 import { coreRegistry } from '../Game/Content/coreContent';
 import type { ResearchStageDef } from '../Game/Content/domainTypes';
@@ -8,9 +8,9 @@ import { useProgression } from '../Game/Progression/useProgression';
 import type { ResolvedResearchModifier } from '../Game/Progression/researchEffects';
 import { IconArrowLeft, IconCheck, IconLock, IconWarning } from './icons';
 
-const MIN_ZOOM = 0.32;
+const MIN_ZOOM = 0.24;
 const MAX_ZOOM = 2.4;
-const DEFAULT_ZOOM = 0.88;
+const DEFAULT_ZOOM = 0.6;
 const NODE_RADIUS = 38;
 
 const ICON_GLYPHS: Record<string, string> = {
@@ -134,9 +134,14 @@ export function ResearchScreen({ onBackToPlay }: ResearchScreenProps) {
   const [feedback, setFeedback] = useState<{ tone: 'good' | 'bad'; text: string } | null>(null);
   const [iconUrls, setIconUrls] = useState<Record<string, string>>({});
   const viewportRef = useRef<HTMLDivElement>(null);
+  const worldRef = useRef<SVGGElement>(null);
   const [viewport, setViewport] = useState({ w: 880, h: 620 });
   const [view, setView] = useState<ViewState>({ cx: 0, cy: 0, zoom: DEFAULT_ZOOM });
+  const viewRef = useRef(view);
+  const pointersRef = useRef(new Map<number, { x: number; y: number }>());
   const dragRef = useRef<{ pointerId: number; x: number; y: number; cx: number; cy: number } | null>(null);
+  const pinchRef = useRef<{ dist: number; zoom: number; ax: number; ay: number } | null>(null);
+  const commitTimer = useRef<number | null>(null);
 
   useEffect(() => researchManager.subscribe(() => setResearchTick((t) => t + 1)), []);
 
@@ -190,68 +195,168 @@ export function ResearchScreen({ onBackToPlay }: ResearchScreenProps) {
     return () => ro.disconnect();
   }, []);
 
-  const vbW = viewport.w / view.zoom;
-  const vbH = viewport.h / view.zoom;
-  const vbX = view.cx - vbW / 2;
-  const vbY = view.cy - vbH / 2;
+  /**
+   * Imperative viewport transform: panning/zooming updates one <g> transform
+   * directly at display rate. React re-renders (culling + LOD) are committed at
+   * most every ~80 ms during gestures and immediately when a gesture ends.
+   */
+  const applyWorldTransform = useCallback((next: ViewState): void => {
+    const el = worldRef.current;
+    const host = viewportRef.current;
+    if (!el || !host) return;
+    const w = host.clientWidth || viewport.w;
+    const h = host.clientHeight || viewport.h;
+    el.setAttribute('transform', `translate(${(w / 2).toFixed(1)} ${(h / 2).toFixed(1)}) scale(${next.zoom.toFixed(4)}) translate(${(-next.cx).toFixed(1)} ${(-next.cy).toFixed(1)})`);
+  }, [viewport.h, viewport.w]);
 
-  const centerOn = useCallback((x: number, y: number, zoom?: number) => {
-    setView((prev) => ({ cx: x, cy: y, zoom: zoom ?? prev.zoom }));
+  const scheduleCommit = useCallback((): void => {
+    if (commitTimer.current !== null) return;
+    commitTimer.current = window.setTimeout(() => {
+      commitTimer.current = null;
+      setView({ ...viewRef.current });
+    }, 80);
   }, []);
+
+  const commitView = useCallback(
+    (next: ViewState | ((prev: ViewState) => ViewState)): void => {
+      const resolved = typeof next === 'function' ? next(viewRef.current) : next;
+      viewRef.current = resolved;
+      applyWorldTransform(resolved);
+      if (commitTimer.current !== null) {
+        window.clearTimeout(commitTimer.current);
+        commitTimer.current = null;
+      }
+      setView(resolved);
+    },
+    [applyWorldTransform],
+  );
+
+  useLayoutEffect(() => {
+    viewRef.current = view;
+    applyWorldTransform(view);
+  }, [view, viewport, applyWorldTransform]);
+
+  // Native non-passive wheel listener so the page never scrolls while zooming.
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const onWheel = (event: WheelEvent): void => {
+      event.preventDefault();
+      const rect = el.getBoundingClientRect();
+      const v = viewRef.current;
+      const mx = event.clientX - rect.left - rect.width / 2;
+      const my = event.clientY - rect.top - rect.height / 2;
+      const worldX = v.cx + mx / v.zoom;
+      const worldY = v.cy + my / v.zoom;
+      const factor = Math.exp(-event.deltaY * 0.0013);
+      const zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, v.zoom * factor));
+      const next = { cx: worldX - mx / zoom, cy: worldY - my / zoom, zoom };
+      viewRef.current = next;
+      applyWorldTransform(next);
+      scheduleCommit();
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [applyWorldTransform, scheduleCommit]);
+
+  useEffect(
+    () => () => {
+      if (commitTimer.current !== null) window.clearTimeout(commitTimer.current);
+    },
+    [],
+  );
+
+  const centerOn = useCallback(
+    (x: number, y: number, zoom?: number) => {
+      commitView((prev) => ({ ...prev, cx: x, cy: y, zoom: zoom ?? prev.zoom }));
+    },
+    [commitView],
+  );
 
   const fitTree = useCallback(() => {
-    const pad = 80;
+    const pad = 110;
     const w = Math.max(120, layout.bounds.width + pad * 2);
     const h = Math.max(120, layout.bounds.height + pad * 2);
-    const z = Math.max(MIN_ZOOM, Math.min(1.4, Math.min(viewport.w / w, viewport.h / h)));
-    setView({ cx: (layout.bounds.minX + layout.bounds.maxX) / 2, cy: (layout.bounds.minY + layout.bounds.maxY) / 2, zoom: z });
-  }, [layout, viewport]);
+    const dims = viewportRef.current;
+    const vw = dims?.clientWidth || viewport.w;
+    const vh = dims?.clientHeight || viewport.h;
+    const z = Math.max(MIN_ZOOM, Math.min(1.15, Math.min(vw / w, vh / h)));
+    commitView({ cx: (layout.bounds.minX + layout.bounds.maxX) / 2, cy: (layout.bounds.minY + layout.bounds.maxY) / 2, zoom: z });
+  }, [layout, viewport, commitView]);
 
-  const zoomBy = useCallback((factor: number) => {
-    setView((prev) => ({ ...prev, zoom: Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, prev.zoom * factor)) }));
-  }, []);
+  const zoomBy = useCallback(
+    (factor: number) => {
+      commitView((prev) => ({ ...prev, zoom: Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, prev.zoom * factor)) }));
+    },
+    [commitView],
+  );
 
   const focusStage = useCallback(
     (id: string) => {
       setSelectedId(id);
       const node = layoutNodeById.get(id);
-      if (node) centerOn(node.x, node.y, Math.max(view.zoom, 0.92));
+      if (node) commitView((prev) => ({ ...prev, cx: node.x, cy: node.y, zoom: Math.max(prev.zoom, 0.92) }));
       setFeedback(null);
     },
-    [layoutNodeById, centerOn, view.zoom],
+    [layoutNodeById, commitView],
   );
-
-  const onWheel = (event: ReactWheelEvent<SVGSVGElement>): void => {
-    event.preventDefault();
-    const rect = event.currentTarget.getBoundingClientRect();
-    const px = ((event.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
-    const py = ((event.clientY - rect.top) / Math.max(1, rect.height)) * 2 - 1;
-    const worldX = view.cx + (px * viewport.w) / (2 * view.zoom);
-    const worldY = view.cy + (py * viewport.h) / (2 * view.zoom);
-    const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12;
-    const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, view.zoom * factor));
-    const nx = worldX - (px * viewport.w) / (2 * nextZoom);
-    const ny = worldY - (py * viewport.h) / (2 * nextZoom);
-    setView({ cx: nx, cy: ny, zoom: nextZoom });
-  };
 
   const onPointerDown = (event: ReactPointerEvent<SVGSVGElement>): void => {
     if ((event.target as Element).closest('.rt-node')) return;
-    dragRef.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, cx: view.cx, cy: view.cy };
     event.currentTarget.setPointerCapture?.(event.pointerId);
+    pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    const v = viewRef.current;
+    if (pointersRef.current.size === 1) {
+      dragRef.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, cx: v.cx, cy: v.cy };
+      pinchRef.current = null;
+    } else if (pointersRef.current.size === 2) {
+      const pts = Array.from(pointersRef.current.values());
+      const rect = event.currentTarget.getBoundingClientRect();
+      const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) || 1;
+      const midX = (pts[0].x + pts[1].x) / 2 - rect.left - rect.width / 2;
+      const midY = (pts[0].y + pts[1].y) / 2 - rect.top - rect.height / 2;
+      dragRef.current = null;
+      pinchRef.current = { dist, zoom: v.zoom, ax: v.cx + midX / v.zoom, ay: v.cy + midY / v.zoom };
+    }
   };
 
   const onPointerMove = (event: ReactPointerEvent<SVGSVGElement>): void => {
-    const drag = dragRef.current;
-    if (!drag || drag.pointerId !== event.pointerId) return;
-    const rect = event.currentTarget.getBoundingClientRect();
-    const dx = ((event.clientX - drag.x) / Math.max(1, rect.width)) * (viewport.w / view.zoom);
-    const dy = ((event.clientY - drag.y) / Math.max(1, rect.height)) * (viewport.h / view.zoom);
-    setView((prev) => ({ ...prev, cx: drag.cx - dx, cy: drag.cy - dy }));
+    if (!pointersRef.current.has(event.pointerId)) return;
+    pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    const current = viewRef.current;
+    let next: ViewState | null = null;
+    if (pointersRef.current.size >= 2 && pinchRef.current) {
+      const pts = Array.from(pointersRef.current.values());
+      const rect = event.currentTarget.getBoundingClientRect();
+      const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) || 1;
+      const pinch = pinchRef.current;
+      const zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, pinch.zoom * (dist / pinch.dist)));
+      const midX = (pts[0].x + pts[1].x) / 2 - rect.left - rect.width / 2;
+      const midY = (pts[0].y + pts[1].y) / 2 - rect.top - rect.height / 2;
+      next = { zoom, cx: pinch.ax - midX / zoom, cy: pinch.ay - midY / zoom };
+    } else {
+      const drag = dragRef.current;
+      if (!drag || drag.pointerId !== event.pointerId) return;
+      next = { ...current, cx: drag.cx - (event.clientX - drag.x) / current.zoom, cy: drag.cy - (event.clientY - drag.y) / current.zoom };
+    }
+    viewRef.current = next;
+    applyWorldTransform(next);
+    scheduleCommit();
   };
 
   const endDrag = (event: ReactPointerEvent<SVGSVGElement>): void => {
-    if (dragRef.current?.pointerId === event.pointerId) dragRef.current = null;
+    pointersRef.current.delete(event.pointerId);
+    if (pointersRef.current.size === 0) {
+      dragRef.current = null;
+      pinchRef.current = null;
+      commitView({ ...viewRef.current });
+    } else if (pointersRef.current.size === 1) {
+      pinchRef.current = null;
+      const [pointerId, pt] = Array.from(pointersRef.current.entries())[0];
+      const v = viewRef.current;
+      dragRef.current = { pointerId, x: pt.x, y: pt.y, cx: v.cx, cy: v.cy };
+      commitView({ ...v });
+    }
   };
 
   const onNodeKeyDown = (event: KeyboardEvent<SVGGElement>, id: string): void => {
@@ -264,8 +369,14 @@ export function ResearchScreen({ onBackToPlay }: ResearchScreenProps) {
   const selected = selectedId ? stageById.get(selectedId) : undefined;
   const selectedState = selected ? states[selected.id] : undefined;
   const unlockCheck = selected ? researchManager.canUnlock(selected.id) : { ok: false };
-  const visiblePad = 110;
-  const inView = (x: number, y: number): boolean => x >= vbX - visiblePad && x <= vbX + vbW + visiblePad && y >= vbY - visiblePad && y <= vbY + vbH + visiblePad;
+  const lod: 'low' | 'mid' | 'high' = view.zoom >= 0.9 ? 'high' : view.zoom >= 0.5 ? 'mid' : 'low';
+  const nodeRadius = lod === 'low' ? 17 : lod === 'mid' ? 30 : NODE_RADIUS;
+  const worldW = viewport.w / view.zoom;
+  const worldH = viewport.h / view.zoom;
+  const cullPad = 130 / view.zoom;
+  const vbX = view.cx - worldW / 2;
+  const vbY = view.cy - worldH / 2;
+  const inView = (x: number, y: number): boolean => x >= vbX - cullPad && x <= vbX + worldW + cullPad && y >= vbY - cullPad && y <= vbY + worldH + cullPad;
   const visibleNodes = layout.nodes.filter((n) => inView(n.x, n.y));
   const visibleEdges = layout.edges.filter((edge) => {
     const to = layoutNodeById.get(edge.to);
@@ -284,8 +395,8 @@ export function ResearchScreen({ onBackToPlay }: ResearchScreenProps) {
     const dx = to.x - from.x;
     const dy = to.y - from.y;
     const len = Math.hypot(dx, dy) || 1;
-    const startPad = edge.from === HUB_ID ? 54 : NODE_RADIUS + 4;
-    const endPad = NODE_RADIUS + 8;
+    const startPad = edge.from === HUB_ID ? (lod === 'low' ? 34 : 54) : nodeRadius + 4;
+    const endPad = nodeRadius + 8;
     const x1 = from.x + (dx / len) * startPad;
     const y1 = from.y + (dy / len) * startPad;
     const x2 = to.x - (dx / len) * endPad;
@@ -390,23 +501,23 @@ export function ResearchScreen({ onBackToPlay }: ResearchScreenProps) {
               </div>
             ) : (
               <svg
-                className="rt-svg"
+                className={`rt-svg lod-${lod}`}
                 role="application"
-                aria-label="Interactive procedural research tree. Drag to pan and use the wheel to zoom."
-                viewBox={`${vbX} ${vbY} ${vbW} ${vbH}`}
-                onWheel={onWheel}
+                aria-label="Interactive procedural research tree. Drag to pan, pinch or scroll to zoom, and select a node for details."
+                viewBox={`0 0 ${viewport.w} ${viewport.h}`}
                 onPointerDown={onPointerDown}
                 onPointerMove={onPointerMove}
                 onPointerUp={endDrag}
                 onPointerCancel={endDrag}
-                onDoubleClick={() => centerOn(0, 0)}
+                onDoubleClick={() => centerOn(0, 0, Math.max(DEFAULT_ZOOM, viewRef.current.zoom))}
               >
                 <defs>
                   <radialGradient id="rt-hub-glow">
-                    <stop offset="0%" stopColor="#42ddf5" stopOpacity="0.32" />
-                    <stop offset="100%" stopColor="#42ddf5" stopOpacity="0" />
+                    <stop offset="0%" stopColor="#a4bd70" stopOpacity="0.3" />
+                    <stop offset="100%" stopColor="#a4bd70" stopOpacity="0" />
                   </radialGradient>
                 </defs>
+                <g ref={worldRef} className="rt-world">
                 <g className="rt-groups">
                   {groupLabels.map((g) => (
                     <text key={g.key} x={g.x} y={g.y} textAnchor="middle" className={`rt-group-label ${g.mod ? 'mod' : ''}`}>
@@ -457,26 +568,28 @@ export function ResearchScreen({ onBackToPlay }: ResearchScreenProps) {
                         onClick={() => focusStage(node.id)}
                         onKeyDown={(e) => onNodeKeyDown(e, node.id)}
                       >
-                        {selectedNode && <circle r={NODE_RADIUS + 9} className="rt-node-select" />}
-                        <circle r={NODE_RADIUS} className="rt-node-ring" />
-                        <circle r={NODE_RADIUS - 6} className="rt-node-body" />
-                        {url ? (
-                          <image href={url} x={-22} y={-22} width={44} height={44} preserveAspectRatio="xMidYMid meet" />
+                        <circle r={nodeRadius + 12} fill="transparent" />
+                        {selectedNode && <circle r={nodeRadius + 9} className="rt-node-select" />}
+                        <circle r={nodeRadius} className="rt-node-ring" />
+                        <circle r={nodeRadius - 6} className="rt-node-body" />
+                        {url && lod !== 'low' ? (
+                          <image href={url} x={-nodeRadius * 0.58} y={-nodeRadius * 0.58} width={nodeRadius * 1.16} height={nodeRadius * 1.16} preserveAspectRatio="xMidYMid meet" />
                         ) : (
-                          <text y="9" textAnchor="middle" className="rt-node-glyph">{stageGlyph(stage)}</text>
+                          <text y={lod === 'low' ? 0 : Math.round(nodeRadius * 0.24)} textAnchor="middle" className="rt-node-glyph">{stageGlyph(stage)}</text>
                         )}
-                        <g className="rt-node-badge" transform={`translate(${NODE_RADIUS - 8} ${-NODE_RADIUS + 6})`}>
+                        <g className="rt-node-badge" transform={`translate(${nodeRadius - 8} ${-nodeRadius + 6})`}>
                           <circle r="12" />
                           <text y="4.5" textAnchor="middle">{stateGlyph(state.state)}</text>
                         </g>
-                        {node.origin !== 'core' && <circle r={NODE_RADIUS + 4} className="rt-node-mod-ring" />}
-                        <text y={NODE_RADIUS + 23} textAnchor="middle" className="rt-node-label">{shortName}</text>
+                        {node.origin !== 'core' && <circle r={nodeRadius + 4} className="rt-node-mod-ring" />}
+                        <text y={nodeRadius + 23} textAnchor="middle" className="rt-node-label">{shortName}</text>
                         {stage.cost > 0 && (
-                          <text y={NODE_RADIUS + 40} textAnchor="middle" className="rt-node-cost">{stage.cost} RP</text>
+                          <text y={nodeRadius + 40} textAnchor="middle" className="rt-node-cost">{stage.cost} RP</text>
                         )}
                       </g>
                     );
                   })}
+                </g>
                 </g>
               </svg>
             )}

@@ -19,35 +19,41 @@ import {
 import { analyzeResearchStages, researchManager } from './ResearchService';
 import { generateResearchLayout, HUB_ID, type LayoutStageInput } from './researchLayout';
 import { resolveModifiersForStages, getTowerResearchModifiers } from './researchEffects';
+import { baselineProgressionAchievements, syncProgressionAchievements } from './achievementsBridge';
+import { createEmptyLifetimeStats } from '../../achievements';
 
 beforeEach(() => {
   replaceProgressionForTests(createInitialRecord(1000));
 });
 
 describe('player progression', () => {
-  it('starts new players at level 1 with zero XP and research points', () => {
+  it('starts new players at level 0 with zero XP and research points', () => {
     const p = getPlayerProfile();
     expect(p.username).toBe('DemoPlayer');
-    expect(p.level).toBe(1);
+    expect(p.level).toBe(0);
     expect(p.experience).toBe(0);
+    expect(p.totalExperienceEarned).toBe(0);
     expect(p.researchPoints).toBe(0);
+    expect(p.totalResearchPointsEarned).toBe(0);
+    expect(p.totalResearchPointsSpent).toBe(0);
+    expect(p.unlockedResearch).toEqual([]);
     expect(p.experienceToNextLevel).toBe(100);
-    expect(publicPlayerInfo(p)).toMatchObject({ level: 1, availableResearchPoints: 0, experienceToNextLevel: 100 });
+    expect(publicPlayerInfo(p)).toMatchObject({ level: 0, availableResearchPoints: 0, experienceToNextLevel: 100 });
   });
 
-  it('uses the configurable XP curve (100 + 50 × (L−1))', () => {
-    expect([1, 2, 3, 4, 5, 10].map((l) => xpForLevel(l))).toEqual([100, 150, 200, 250, 300, 550]);
+  it('uses the configurable level-zero XP curve (100 + 50 × L)', () => {
+    expect([0, 1, 2, 3, 4, 5, 9].map((l) => xpForLevel(l))).toEqual([100, 150, 200, 250, 300, 350, 550]);
     const custom = { ...PROGRESSION_CONFIG, curve: { ...PROGRESSION_CONFIG.curve, baseXp: 20, perLevelXp: 10 } };
     const { result } = applyExperienceReward(createInitialRecord(1), { source: 'test', amount: 25, reason: 'custom curve' }, 2, custom);
     expect(result.ok).toBe(true);
     expect(result.levelsGained).toBe(1);
   });
 
-  it('processes multiple level-ups individually with one research point each (350 XP → level 3, 100 XP, 2 RP)', () => {
+  it('processes multiple level-ups individually with one research point each (350 XP from L0 → level 2, 100 XP, 2 RP)', () => {
     const record = createInitialRecord(1);
     const { record: next, result, notice } = applyExperienceReward(record, { source: 'match', amount: 350, reason: 'Match reward', idempotencyKey: 'match-1' }, 2);
     expect(result.ok).toBe(true);
-    expect(next.profile.level).toBe(3);
+    expect(next.profile.level).toBe(2);
     expect(next.profile.experience).toBe(100);
     expect(next.profile.experienceToNextLevel).toBe(200);
     expect(next.profile.researchPoints).toBe(2);
@@ -55,8 +61,8 @@ describe('player progression', () => {
     expect(next.profile.totalExperienceEarned).toBe(350);
     const earned = next.transactions.filter((t) => t.type === 'earned');
     expect(earned).toHaveLength(2);
-    expect(earned.map((t) => t.level).sort()).toEqual([2, 3]);
-    expect(notice).toMatchObject({ fromLevel: 1, toLevel: 3, researchPoints: 2 });
+    expect(earned.map((t) => t.level).sort()).toEqual([1, 2]);
+    expect(notice).toMatchObject({ fromLevel: 0, toLevel: 2, researchPoints: 2 });
     // Experience and points are never split across separate transactions.
     expect(next.transactions.length).toBe(2);
   });
@@ -84,21 +90,54 @@ describe('player progression', () => {
     expect(second.duplicate).toBe(true);
     expect(getPlayerProfile().achievements.find((a) => a.id === 'first-blood')?.rewardProcessedAt).toBe(10);
     expect(getPlayerProfile().totalExperienceEarned).toBe(PROGRESSION_CONFIG.achievementXp['first-blood']);
-    expect(getPlayerProfile().level).toBeGreaterThanOrEqual(1);
+    expect(getPlayerProfile().level).toBe(0);
   });
 
-  it('migrates malformed/outdated profiles and repairs interrupted level accounting', () => {
-    const initial = normalizeProgressionRecord({ version: 0, profile: { level: 'oops', experience: -50, researchPoints: '3' } }, 50);
-    expect(initial.profile.level).toBe(1);
-    expect(initial.profile.experience).toBe(0);
-    expect(initial.profile.experienceToNextLevel).toBe(100);
-    expect(initial.profile.researchPoints).toBe(0);
-    // A level recorded without its awarded point is repaired against total XP.
-    const repaired = normalizeProgressionRecord({ version: 1, profile: { level: 1, experience: 0, totalExperienceEarned: 350, researchPoints: 0, totalResearchPointsEarned: 0 } }, 60);
-    expect(repaired.profile.level).toBe(3);
+  it('migrates legacy/malformed profiles without inventing progression and repairs v2 from earned XP', () => {
+    const legacy = normalizeProgressionRecord({ version: 1, profile: { level: 7, experience: 820, totalExperienceEarned: 5000, researchPoints: 6, unlockedResearch: ['core:tower-foundry'] } }, 50);
+    expect(legacy.profile.level).toBe(0);
+    expect(legacy.profile.experience).toBe(0);
+    expect(legacy.profile.experienceToNextLevel).toBe(100);
+    expect(legacy.profile.researchPoints).toBe(0);
+    expect(legacy.profile.totalExperienceEarned).toBe(0);
+    expect(legacy.profile.unlockedResearch).toEqual([]);
+    const malformed = normalizeProgressionRecord({ version: 0, profile: { level: 'oops', experience: -50, researchPoints: '3' } }, 50);
+    expect(malformed.profile.level).toBe(0);
+    expect(malformed.profile.experience).toBe(0);
+    expect(malformed.profile.researchPoints).toBe(0);
+    // A v2 profile with a mismatched stored level is rebuilt from its earned XP only.
+    const repaired = normalizeProgressionRecord({ version: 2, profile: { level: 7, experience: 820, totalExperienceEarned: 350, researchPoints: 99, totalResearchPointsSpent: 0 } }, 60);
+    expect(repaired.profile.level).toBe(2);
     expect(repaired.profile.experience).toBe(100);
     expect(repaired.profile.researchPoints).toBe(2);
     expect(repaired.profile.totalResearchPointsEarned).toBe(2);
+    // No level/XP is invented from a bare level value with no earned XP.
+    const invented = normalizeProgressionRecord({ version: 2, profile: { level: 7, experience: 500, researchPoints: 6, totalExperienceEarned: 0 } }, 60);
+    expect(invented.profile.level).toBe(0);
+    expect(invented.profile.researchPoints).toBe(0);
+    expect(invented.profile.experience).toBe(0);
+  });
+});
+
+describe('startup progression safety', () => {
+  it('baselines historical achievements without XP and only rewards new completions', () => {
+    const legacyStats = createEmptyLifetimeStats();
+    legacyStats.totalKills = 5;
+    legacyStats.killsByType.scout = 5;
+    const baselined = baselineProgressionAchievements(legacyStats, 100);
+    expect(baselined).toBe(1); // First Blood was already complete before progression existed.
+    expect(getPlayerProfile().level).toBe(0);
+    expect(getPlayerProfile().totalExperienceEarned).toBe(0);
+    expect(getPlayerProfile().researchPoints).toBe(0);
+    expect(getPlayerProfile().achievements.map((a) => a.id)).toEqual(['first-blood']);
+    // Running sync again never backfills XP for the historical achievement.
+    expect(syncProgressionAchievements(legacyStats, 200)).toBe(0);
+    expect(getPlayerProfile().totalExperienceEarned).toBe(0);
+    // A genuinely new completion is rewarded exactly once.
+    legacyStats.totalKills = 100;
+    expect(syncProgressionAchievements(legacyStats, 300)).toBe(1); // Pest Control
+    expect(getPlayerProfile().totalExperienceEarned).toBeGreaterThan(0);
+    expect(syncProgressionAchievements(legacyStats, 400)).toBe(0);
   });
 });
 
@@ -135,8 +174,8 @@ describe('research points and unlocks', () => {
   });
 
   it('unlocks via the central service, applies effects and awards research-unlock XP', () => {
-    awardExperience({ source: 'test', amount: 300, reason: 'fund research' }); // level 3, 2 RP
-    expect(getPlayerProfile().level).toBe(3);
+    awardExperience({ source: 'test', amount: 300, reason: 'fund research' }); // level 2, 2 RP
+    expect(getPlayerProfile().level).toBe(2);
     expect(getPlayerProfile().researchPoints).toBe(2);
     const beforeCost = turretCost({ frameId: 'sentry', weaponId: 'autocannon', modifierId: 'none', policy: 'closest' });
     const beforeDamage = computeTurretStats({ frameId: 'sentry', weaponId: 'autocannon', modifierId: 'none', policy: 'closest' }, emptyUpgrades()).damage;
@@ -266,6 +305,42 @@ describe('research content and procedural layout', () => {
     }
     // Core stages remain present and deterministic.
     expect(withMods.nodes.filter((n) => n.origin === 'core').length).toBe(base.nodes.length);
+  });
+
+  it('lays out hundreds of core and mod stages without overlaps and keeps the space generous', () => {
+    const inputs: LayoutStageInput[] = [];
+    const categories = ['towers', 'walls', 'traps', 'weapons', 'resources', 'terrain'];
+    for (let m = 0; m < 4; m++) {
+      for (let b = 0; b < 6; b++) {
+        for (let d = 0; d < 15; d++) {
+          const id = `${m === 0 ? 'core' : `community:mod-${m}`}:${categories[b]}-${d}`;
+          const prev = d === 0 ? undefined : `${m === 0 ? 'core' : `community:mod-${m}`}:${categories[b]}-${d - 1}`;
+          inputs.push({
+            id,
+            category: categories[b],
+            origin: m === 0 ? 'core' : 'community',
+            modId: m === 0 ? undefined : `community:mod-${m}`,
+            prerequisites: prev ? [prev] : [],
+          });
+        }
+      }
+    }
+    const started = Date.now();
+    const layout = generateResearchLayout(inputs);
+    const elapsed = Date.now() - started;
+    expect(layout.nodes).toHaveLength(360);
+    expect(elapsed).toBeLessThan(1500);
+    // Nodes never stack on top of one another.
+    for (let i = 0; i < layout.nodes.length; i++) {
+      for (let j = i + 1; j < layout.nodes.length; j++) {
+        const a = layout.nodes[i];
+        const b = layout.nodes[j];
+        expect(Math.hypot(a.x - b.x, a.y - b.y)).toBeGreaterThan(70);
+      }
+    }
+    // Chain depth expands outward with generous ring spacing (no compact grid).
+    const depth3 = layout.nodes.filter((n) => n.id.endsWith('-3'));
+    expect(Math.min(...depth3.map((n) => n.radius))).toBeGreaterThan(700);
   });
 
   it('stacks declarative modifiers deterministically by domain and validates supported effects on core stages', () => {

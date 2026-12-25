@@ -15,7 +15,7 @@ import type {
   UnlockResult,
 } from './types';
 
-export const PROFILE_VERSION = 1;
+export const PROFILE_VERSION = 2;
 export const DEFAULT_PLAYER_USERNAME = 'DemoPlayer';
 export const DEFAULT_PLAYER_ID = 'local-demoplayer';
 
@@ -53,9 +53,9 @@ export function createInitialProfile(now = Date.now()): PlayerProfile {
     version: PROFILE_VERSION,
     id: DEFAULT_PLAYER_ID,
     username: DEFAULT_PLAYER_USERNAME,
-    level: 1,
+    level: 0,
     experience: 0,
-    experienceToNextLevel: xpForLevel(1),
+    experienceToNextLevel: xpForLevel(0),
     totalExperienceEarned: 0,
     researchPoints: 0,
     totalResearchPointsEarned: 0,
@@ -121,53 +121,49 @@ function normalizeTransactions(raw: unknown, config: ProgressionConfig): Researc
   return out;
 }
 
-/** Validates and migrates arbitrary stored data into a safe progression record. */
+/**
+ * Validates and migrates stored progression. Schema v1 was the initial
+ * development schema whose startup backfill could invent progression, so v1
+ * records migrate to a clean level-0 progression state. Schema v2 is validated
+ * against its earned-experience total; malformed level/XP values never invent
+ * progression.
+ */
 export function normalizeProgressionRecord(raw: unknown, now = Date.now(), config: ProgressionConfig = PROGRESSION_CONFIG): ProgressionRecord {
   const initial = createInitialRecord(now);
   if (!raw || typeof raw !== 'object') return initial;
   const r = raw as Record<string, unknown>;
-  // Future schema migrations branch on r.version here; v1 is current.
+  const version = typeof r.version === 'number' ? r.version : 0;
+  // Legacy development schema (v0/v1): reset invalid progression rather than preserving it.
+  if (version !== PROFILE_VERSION) return initial;
   const p = r.profile && typeof r.profile === 'object' ? (r.profile as Record<string, unknown>) : {};
+  const totalExperienceEarned = nonNegInt(p.totalExperienceEarned, 0);
+  // Derive level and current-level XP strictly from earned experience.
+  let level = 0;
+  let experience = totalExperienceEarned;
+  let earnedPoints = 0;
+  while (level < config.curve.maxLevel && experience >= xpForLevel(level, config)) {
+    experience -= xpForLevel(level, config);
+    level++;
+    earnedPoints++;
+  }
+  if (level >= config.curve.maxLevel) experience = 0;
+  const spent = Math.min(nonNegInt(p.totalResearchPointsSpent, 0), earnedPoints);
   const profile: PlayerProfile = {
     version: PROFILE_VERSION,
     id: cleanString(p.id, DEFAULT_PLAYER_ID, 120),
     username: cleanString(p.username, DEFAULT_PLAYER_USERNAME, 48),
-    level: Math.max(1, nonNegInt(p.level, 1)),
-    experience: nonNegInt(p.experience, 0),
-    experienceToNextLevel: xpForLevel(Math.max(1, nonNegInt(p.level, 1)), config),
-    totalExperienceEarned: nonNegInt(p.totalExperienceEarned, 0),
-    researchPoints: nonNegInt(p.researchPoints, 0),
-    totalResearchPointsEarned: nonNegInt(p.totalResearchPointsEarned, 0),
-    totalResearchPointsSpent: nonNegInt(p.totalResearchPointsSpent, 0),
+    level,
+    experience,
+    experienceToNextLevel: xpForLevel(level, config),
+    totalExperienceEarned,
+    researchPoints: earnedPoints - spent,
+    totalResearchPointsEarned: earnedPoints,
+    totalResearchPointsSpent: spent,
     achievements: normalizeAchievements(p.achievements),
     unlockedResearch: cleanIdList(p.unlockedResearch, config.limits.maxUnlockedResearch),
     createdAt: nonNegInt(p.createdAt, now),
     lastPlayedAt: nonNegInt(p.lastPlayedAt, now),
   };
-  // Repair a save that was interrupted between level-up and point accounting.
-  let expectedLevel = 1;
-  let pool = profile.totalExperienceEarned;
-  while (expectedLevel < config.curve.maxLevel && pool >= xpForLevel(expectedLevel, config)) {
-    pool -= xpForLevel(expectedLevel, config);
-    expectedLevel++;
-  }
-  if (expectedLevel > profile.level) {
-    const missingLevels = expectedLevel - profile.level;
-    profile.level = expectedLevel;
-    profile.experience = pool;
-    profile.researchPoints += missingLevels;
-    profile.totalResearchPointsEarned += missingLevels;
-  }
-  profile.experienceToNextLevel = xpForLevel(profile.level, config);
-  // Ensure experience is never above the next-level threshold after migration.
-  while (profile.experience >= profile.experienceToNextLevel) {
-    profile.experience -= profile.experienceToNextLevel;
-    profile.level += 1;
-    profile.researchPoints += 1;
-    profile.totalResearchPointsEarned += 1;
-    profile.experienceToNextLevel = xpForLevel(profile.level, config);
-  }
-  profile.totalResearchPointsEarned = Math.max(profile.totalResearchPointsEarned, profile.researchPoints + profile.totalResearchPointsSpent);
   return {
     version: PROFILE_VERSION,
     profile,

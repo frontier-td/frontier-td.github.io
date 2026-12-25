@@ -7,7 +7,7 @@ export interface PlayerAchievement {
 }
 
 export interface PlayerProfile {
-  version: 1;
+  version: 2;
   id: string;
   username: string;
   level: number;
@@ -53,7 +53,7 @@ export interface LevelUpNotice {
 }
 
 export interface ProgressionRecord {
-  version: 1;
+  version: 2;
   profile: PlayerProfile;
   transactions: ResearchTransaction[];
   processedRewardIds: string[];

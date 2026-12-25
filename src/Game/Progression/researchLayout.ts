@@ -42,10 +42,10 @@ export interface ResearchLayout {
 }
 
 export const HUB_ID = '__hub__';
-export const RESEARCH_RING_GAP = 108;
-const CORE_BASE_RADIUS = 178;
-const MOD_BASE_RADIUS = 228;
-const MIN_NODE_DISTANCE = 82;
+export const RESEARCH_RING_GAP = 170;
+const CORE_BASE_RADIUS = 250;
+const MOD_BASE_RADIUS = 350;
+const MIN_NODE_DISTANCE = 132;
 
 const CORE_ANCHOR_DEG: Record<string, number> = {
   general: 270,
@@ -309,7 +309,7 @@ export function generateResearchLayout(stages: readonly LayoutStageInput[]): Res
         }
       }
       if (!clash) break;
-      radius += 26;
+      radius += 46;
       x = Math.cos(n.angle) * radius;
       y = Math.sin(n.angle) * radius;
     }

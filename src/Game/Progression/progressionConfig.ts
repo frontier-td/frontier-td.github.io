@@ -78,10 +78,10 @@ export const PROGRESSION_CONFIG: ProgressionConfig = {
   },
 };
 
-/** XP(L) = 100 + 50 × (L − 1). */
+/** XP needed to advance from current level L: XP(L) = 100 + 50 × L (L0→L1 = 100, L1→L2 = 150, …). */
 export function xpForLevel(level: number, config: ProgressionConfig = PROGRESSION_CONFIG): number {
-  const l = Math.max(1, Math.floor(Number.isFinite(level) ? level : 1));
-  return Math.max(config.curve.minXp, Math.round(config.curve.baseXp + config.curve.perLevelXp * (l - 1)));
+  const l = Math.max(0, Math.floor(Number.isFinite(level) ? level : 0));
+  return Math.max(config.curve.minXp, Math.round(config.curve.baseXp + config.curve.perLevelXp * l));
 }
 
 export function achievementXp(id: string): number {

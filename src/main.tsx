@@ -2,7 +2,7 @@ import { createRoot } from 'react-dom/client';
 import App from './App';
 import { initializeModSystem } from './Game/bootstrap';
 import { initializeProgression } from './Game/Progression/profileService';
-import { syncProgressionAchievements } from './Game/Progression/achievementsBridge';
+import { baselineProgressionAchievements } from './Game/Progression/achievementsBridge';
 import './styles.css';
 
 const rootEl = document.getElementById('root');
@@ -24,7 +24,8 @@ async function start(): Promise<void> {
   }
   try {
     await initializeProgression();
-    syncProgressionAchievements();
+    // Never grant startup XP: mark historical achievements as seen only.
+    baselineProgressionAchievements();
   } catch (err) {
     console.error('[FRONTIER] Player profile failed to load; using a safe local profile', err);
   }
