@@ -12,6 +12,7 @@
 
 import { spawn, spawnSync } from 'node:child_process';
 import http from 'node:http';
+import https from 'node:https';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
@@ -28,7 +29,7 @@ const tunnelEnvOn = env.TUNNEL === '1' || /^(1|true|yes)$/i.test(env.TUNNEL ?? '
 const wantTunnel = args.has('--no-tunnel')
   ? false
   : hasTls
-    ? args.has('--tunnel')
+    ? !tunnelEnvOff
     : args.has('--tunnel')
       ? true
       : tunnelEnvOff
@@ -90,7 +91,8 @@ function waitForServer(timeoutMs = 8000) {
     const attempt = () => {
       if (shuttingDown) return resolve(false);
       if (!serverChild || serverChild.exitCode !== null) return resolve(false);
-      const req = http.get({ host: '127.0.0.1', port, path: '/health', timeout: 600 }, (res) => {
+      const client = hasTls ? https : http;
+      const req = client.get({ host: '127.0.0.1', port, path: '/health', timeout: 600, ...(hasTls ? { rejectUnauthorized: false } : {}) }, (res) => {
         res.resume();
         if (res.statusCode === 200) resolve(true);
         else retry();

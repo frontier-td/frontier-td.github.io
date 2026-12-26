@@ -550,28 +550,45 @@ export function GameScreen({ rules, save, network, audio, onExit, onRestart }: G
             </div>
 
             <div className="hud-right">
-              <button
-                type="button"
-                className={`icon-btn ${snap.paused ? 'active' : ''}`}
-                onClick={() => s.togglePause()}
-                aria-label={snap.paused ? 'Resume simulation' : 'Pause simulation'}
-                title={snap.paused ? 'Resume (Space)' : 'Pause (Space)'}
+              {!snap.connection && (
+                <button
+                  type="button"
+                  className={`icon-btn ${snap.paused ? 'active' : ''}`}
+                  onClick={() => s.togglePause()}
+                  aria-label={snap.paused ? 'Resume simulation' : 'Pause simulation'}
+                  title={snap.paused ? 'Resume (Space)' : 'Pause (Space)'}
+                >
+                  {snap.paused ? <IconPlay size={17} /> : <IconPause size={17} />}
+                </button>
+              )}
+              <div
+                className={`speed-group ${snap.connection ? 'shared' : ''}`}
+                role="group"
+                aria-label={snap.connection ? 'Shared game speed' : 'Simulation speed'}
+                title={
+                  snap.connection
+                    ? snap.connection.permissions.changeSpeed
+                      ? 'Shared game speed — applies to everyone in the room'
+                      : 'Shared game speed — you do not have permission to change it'
+                    : 'Simulation speed'
+                }
               >
-                {snap.paused ? <IconPlay size={17} /> : <IconPause size={17} />}
-              </button>
-              <div className="speed-group" role="group" aria-label="Simulation speed">
-                {[1, 2, 3].map((n) => (
-                  <button
-                    key={n}
-                    type="button"
-                    className={`speed-btn ${!snap.paused && snap.speed === n ? 'active' : ''}`}
-                    onClick={() => s.setSpeed(n)}
-                    aria-pressed={!snap.paused && snap.speed === n}
-                    title={`${n}× speed`}
-                  >
-                    {n}×
-                  </button>
-                ))}
+                {[1, 2, 3].map((n) => {
+                  const speedLocked = Boolean(snap.connection && !snap.connection.permissions.changeSpeed);
+                  return (
+                    <button
+                      key={n}
+                      type="button"
+                      className={`speed-btn ${!snap.paused && snap.speed === n ? 'active' : ''}`}
+                      onClick={() => s.setSpeed(n)}
+                      disabled={speedLocked}
+                      aria-pressed={!snap.paused && snap.speed === n}
+                      title={speedLocked ? `${n}× shared speed (permission required)` : snap.connection ? `${n}× shared speed` : `${n}× speed`}
+                    >
+                      {n}×
+                    </button>
+                  );
+                })}
               </div>
               <button
                 type="button"

@@ -18,7 +18,7 @@ import { getModManager } from '../../Game/bootstrap';
 import { formatNumber } from '../../engine/format';
 import { IconCheck, IconClose, IconGlobe, IconLock, IconPlay, IconUsers, IconWarning } from '../common/icons';
 
-const ACCENT_SWATCHES = ['#6fe7ff', '#ffb648', '#b388ff', '#74e39a', '#ff7b8a', '#f4ecff'];
+const ACCENT_SWATCHES = ['#879d55', '#c9dba8', '#9aad6a', '#cf6c63', '#9d9a7a', '#e5e8e2'];
 
 interface DraftSettings {
   name: string;
@@ -33,6 +33,7 @@ interface DraftSettings {
   enabledMods: string[];
   minLevel: number;
   maxPlayers: number;
+  speed: number;
 }
 
 type LobbyView = 'main' | 'chat' | 'card' | 'settings';
@@ -52,6 +53,7 @@ function draftFromSettings(settings: LobbySettings): DraftSettings {
     enabledMods: [...settings.enabledMods],
     minLevel: settings.minLevel,
     maxPlayers: settings.maxPlayers,
+    speed: settings.speed,
   };
 }
 
@@ -71,6 +73,7 @@ function inputFromDraft(d: DraftSettings): LobbySettingsInput {
     enabledMods: [...d.enabledMods],
     minLevel: d.minLevel,
     maxPlayers: d.maxPlayers,
+    speed: d.speed,
   };
 }
 
@@ -180,6 +183,8 @@ export function PreGameLobby({ conn, onUpdateSettings, onStartGame, onSendChat, 
 
   const you = lobby?.players.find((p) => p.id === conn.playerId) ?? null;
   const isHost = Boolean(lobby && conn.playerId && lobby.hostId === conn.playerId);
+  const canEditSettings = Boolean(you?.permissions.editSettings);
+  const canStartGame = Boolean(you?.permissions.startGame);
   const cardSeed = you?.card ?? getLocalPlayerCard();
   const [cardDraft, setCardDraft] = useState<PlayerCardDraft>(() => ({
     username: cardSeed.username,
@@ -278,8 +283,8 @@ export function PreGameLobby({ conn, onUpdateSettings, onStartGame, onSendChat, 
   }
 
   const hostName = lobby.players.find((p) => p.id === lobby.hostId)?.card.username ?? 'Host';
-  const activePreset = PRESETS.find((p) => p.id === (isHost && draft ? draft.presetId : lobby.settings.rules.presetId));
-  const shown = isHost && draft ? draft : draftFromSettings(lobby.settings);
+  const activePreset = PRESETS.find((p) => p.id === (canEditSettings && draft ? draft.presetId : lobby.settings.rules.presetId));
+  const shown = canEditSettings && draft ? draft : draftFromSettings(lobby.settings);
 
   const sendChat = (text: string, kind: 'text' | 'preset' = 'text') => {
     const clean = text.trim();
@@ -395,7 +400,9 @@ export function PreGameLobby({ conn, onUpdateSettings, onStartGame, onSendChat, 
             <p className="pgl-hero-sub">
               {isHost
                 ? 'You are the host. Open Match settings to choose rules, world seed, mods and join rules — then start when ready.'
-                : `Waiting for ${hostName} to start the match. Say hello in lobby chat or update your player card in the meantime.`}
+                : canEditSettings || canStartGame
+                  ? `You have been granted ${[canEditSettings ? 'lobby settings' : '', canStartGame ? 'match start' : ''].filter(Boolean).join(' and ')} access. ${canStartGame ? 'Start when ready or wait for others.' : 'Update the lobby before the match starts.'}`
+                  : `Waiting for ${hostName} to start the match. Say hello in lobby chat or update your player card in the meantime.`}
             </p>
             <div className="pgl-hero-chips">
               <span className="pgl-hero-chip"><IconUsers size={13} aria-hidden="true" /> {lobby.players.length}/{lobby.settings.maxPlayers} players</span>
@@ -403,7 +410,7 @@ export function PreGameLobby({ conn, onUpdateSettings, onStartGame, onSendChat, 
                 <span className="pgl-hero-chip gate"><IconLock size={12} aria-hidden="true" /> Level {lobby.settings.minLevel}+ only</span>
               )}
               <span className="pgl-hero-chip">Room code <b>{lobby.id}</b></span>
-              <span className="pgl-hero-chip">{shown.presetName || activePreset?.name || 'Custom Rules'} · {shown.totalWaves === 0 ? 'Endless' : `${shown.totalWaves} waves`} · {'\u00A3'}{shown.startingCredits} start</span>
+              <span className="pgl-hero-chip">{shown.presetName || activePreset?.name || 'Custom Rules'} · {shown.totalWaves === 0 ? 'Endless' : `${shown.totalWaves} waves`} · {'\u00A3'}{shown.startingCredits} · {shown.speed}× speed start</span>
             </div>
           </div>
 
@@ -430,11 +437,11 @@ export function PreGameLobby({ conn, onUpdateSettings, onStartGame, onSendChat, 
                 <em>{cardDraft.username} · LV {cardDraft.stats.level}</em>
               </button>
               <button type="button" className="pgl-menu-btn" onClick={() => setView('settings')}>
-                <b>{isHost ? 'Match settings' : 'View settings'}</b>
-                <em>{isHost ? (dirty ? 'Unsaved changes' : `${shown.presetName || 'Custom'} · seed ${shown.seed}`) : `${shown.presetName || 'Custom'} · seed ${shown.seed}`}</em>
+                <b>{canEditSettings ? 'Match settings' : 'View settings'}</b>
+                <em>{canEditSettings ? (dirty ? 'Unsaved changes' : `${shown.presetName || 'Custom'} · seed ${shown.seed}`) : `${shown.presetName || 'Custom'} · seed ${shown.seed}`}</em>
               </button>
             </div>
-            {isHost ? (
+            {canStartGame ? (
               <button
                 type="button"
                 className="pgl-start-btn"
@@ -620,7 +627,7 @@ export function PreGameLobby({ conn, onUpdateSettings, onStartGame, onSendChat, 
 
               {view === 'settings' && (
                 <div className="pgl-settings">
-                  {!isHost && (
+                  {!canEditSettings && (
                     <div className="pgl-waiting">
                       <IconLock size={15} aria-hidden="true" />
                       <span>Waiting for <b>{hostName}</b> to start the match. Only the host can change these settings.</span>
@@ -635,7 +642,7 @@ export function PreGameLobby({ conn, onUpdateSettings, onStartGame, onSendChat, 
                           key={preset.id}
                           type="button"
                           className={`pgl-rule-preset ${shown.presetId === preset.id ? 'selected' : ''}`}
-                          disabled={!isHost}
+                          disabled={!canEditSettings}
                           onClick={() => applyPreset(preset.id)}
                           title={preset.description}
                         >
@@ -654,7 +661,7 @@ export function PreGameLobby({ conn, onUpdateSettings, onStartGame, onSendChat, 
                         type="text"
                         maxLength={LOBBY_LIMITS.nameMax}
                         value={shown.name}
-                        disabled={!isHost}
+                        disabled={!canEditSettings}
                         onChange={(e) => markDraft({ name: e.target.value })}
                         placeholder="My lobby"
                       />
@@ -667,7 +674,7 @@ export function PreGameLobby({ conn, onUpdateSettings, onStartGame, onSendChat, 
                         max={5000}
                         step={50}
                         value={shown.startingCredits}
-                        disabled={!isHost}
+                        disabled={!canEditSettings}
                         onChange={(e) => markDraft({ startingCredits: safeInt(e.target.value, shown.startingCredits) })}
                       />
                     </label>
@@ -679,7 +686,7 @@ export function PreGameLobby({ conn, onUpdateSettings, onStartGame, onSendChat, 
                         max={10000}
                         step={100}
                         value={shown.baseHealth}
-                        disabled={!isHost}
+                        disabled={!canEditSettings}
                         onChange={(e) => markDraft({ baseHealth: safeInt(e.target.value, shown.baseHealth) })}
                       />
                     </label>
@@ -691,7 +698,7 @@ export function PreGameLobby({ conn, onUpdateSettings, onStartGame, onSendChat, 
                         max={50}
                         step={1}
                         value={shown.totalWaves}
-                        disabled={!isHost}
+                        disabled={!canEditSettings}
                         onChange={(e) => markDraft({ totalWaves: safeInt(e.target.value, shown.totalWaves) })}
                       />
                     </label>
@@ -703,7 +710,7 @@ export function PreGameLobby({ conn, onUpdateSettings, onStartGame, onSendChat, 
                         max={1.5}
                         step={0.05}
                         value={shown.enemyScaling}
-                        disabled={!isHost}
+                        disabled={!canEditSettings}
                         onChange={(e) => markDraft({ enemyScaling: safeFloat(e.target.value, shown.enemyScaling) })}
                       />
                     </label>
@@ -711,11 +718,30 @@ export function PreGameLobby({ conn, onUpdateSettings, onStartGame, onSendChat, 
                       <input
                         type="checkbox"
                         checked={shown.aircraftEnabled}
-                        disabled={!isHost}
+                        disabled={!canEditSettings}
                         onChange={(e) => markDraft({ aircraftEnabled: e.target.checked })}
                       />
                       <span><b>Aircraft operations</b><em>Enables the Airbase, interceptors and enemy bombers. Runways and jets are always available.</em></span>
                     </label>
+                  </div>
+
+                  <div className="pgl-setting-block">
+                    <h3>Shared game speed</h3>
+                    <div className="pgl-speed-row" role="group" aria-label="Shared game speed">
+                      {[1, 2, 3].map((n) => (
+                        <button
+                          key={n}
+                          type="button"
+                          className={`pgl-speed-btn ${shown.speed === n ? 'selected' : ''}`}
+                          disabled={!canEditSettings}
+                          onClick={() => markDraft({ speed: n })}
+                          aria-pressed={shown.speed === n}
+                        >
+                          {n}×
+                        </button>
+                      ))}
+                    </div>
+                    <p className="pgl-hint">Applies to everyone in the room. During the match the same controls live in the HUD and change the shared simulation speed for all players.</p>
                   </div>
 
                   <div className="pgl-setting-block">
@@ -729,11 +755,11 @@ export function PreGameLobby({ conn, onUpdateSettings, onStartGame, onSendChat, 
                           max={4294967295}
                           step={1}
                           value={shown.seed}
-                          disabled={!isHost}
+                          disabled={!canEditSettings}
                           onChange={(e) => markDraft({ seed: Math.max(0, Math.min(4294967295, safeInt(e.target.value, shown.seed))) >>> 0 })}
                         />
                       </label>
-                      <button type="button" className="btn ghost small" disabled={!isHost} onClick={() => markDraft({ seed: randomSeed() })}>
+                      <button type="button" className="btn ghost small" disabled={!canEditSettings} onClick={() => markDraft({ seed: randomSeed() })}>
                         🎲 Randomize
                       </button>
                     </div>
@@ -750,7 +776,7 @@ export function PreGameLobby({ conn, onUpdateSettings, onStartGame, onSendChat, 
                           const on = shown.enabledMods.includes(mod.id);
                           return (
                             <label key={mod.id} className={`pgl-mod-row ${on ? 'on' : ''}`}>
-                              <input type="checkbox" checked={on} disabled={!isHost} onChange={() => toggleMod(mod.id)} />
+                              <input type="checkbox" checked={on} disabled={!canEditSettings} onChange={() => toggleMod(mod.id)} />
                               <span><b>{mod.name}</b><em>{mod.id}{mod.version ? ` · v${mod.version}` : ''}</em></span>
                             </label>
                           );
@@ -774,7 +800,7 @@ export function PreGameLobby({ conn, onUpdateSettings, onStartGame, onSendChat, 
                           max={LOBBY_LIMITS.minLevelMax}
                           step={1}
                           value={shown.minLevel}
-                          disabled={!isHost}
+                          disabled={!canEditSettings}
                           onChange={(e) => markDraft({ minLevel: Math.max(0, Math.min(LOBBY_LIMITS.minLevelMax, safeInt(e.target.value, shown.minLevel))) })}
                         />
                       </label>
@@ -786,7 +812,7 @@ export function PreGameLobby({ conn, onUpdateSettings, onStartGame, onSendChat, 
                           max={LOBBY_LIMITS.maxPlayersMax}
                           step={1}
                           value={shown.maxPlayers}
-                          disabled={!isHost}
+                          disabled={!canEditSettings}
                           onChange={(e) => markDraft({ maxPlayers: Math.max(LOBBY_LIMITS.maxPlayersMin, Math.min(LOBBY_LIMITS.maxPlayersMax, safeInt(e.target.value, shown.maxPlayers))) })}
                         />
                       </label>
@@ -795,7 +821,7 @@ export function PreGameLobby({ conn, onUpdateSettings, onStartGame, onSendChat, 
                   </div>
 
                   <div className="pgl-sheet-footer">
-                    {isHost ? (
+                    {canEditSettings ? (
                       <>
                         <button type="button" className="btn secondary small" disabled={!dirty} onClick={() => draft && onUpdateSettings(inputFromDraft(draft))}>
                           <IconCheck size={14} aria-hidden="true" /> Apply settings

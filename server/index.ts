@@ -13,13 +13,18 @@ import http from 'node:http';
 import https from 'node:https';
 import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
+import { randomBytes } from 'node:crypto';
 import { attachWebSocketServer, type WsConnection } from './ws';
 import { RoomManager } from '../src/multiplayer/authority';
 import {
   DEFAULT_SERVER_PORT,
   PROTOCOL_VERSION,
+  createDefaultServerConfig,
+  normalizeServerConfig,
   parseClientMessage,
   type ClientMessage,
+  type ServerConfig,
   type ServerMessage,
 } from '../src/multiplayer/protocol';
 
@@ -31,7 +36,37 @@ const TLS_CERT = process.env.TLS_CERT?.trim();
 const TLS_KEY = process.env.TLS_KEY?.trim();
 const USE_TLS = Boolean(TLS_CERT && TLS_KEY);
 
-const manager = new RoomManager({ snapshotRateHz: 20 });
+const CONFIG_PATH = process.env.FRONTIER_SERVER_CONFIG?.trim() || path.resolve(process.cwd(), '.frontier-server-config.json');
+
+function loadServerConfig(): ServerConfig {
+  try {
+    if (fs.existsSync(CONFIG_PATH)) {
+      return normalizeServerConfig(JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8')));
+    }
+  } catch (error) {
+    console.warn(`[server] Could not read ${CONFIG_PATH}; using defaults (${error instanceof Error ? error.message : String(error)}).`);
+  }
+  return createDefaultServerConfig();
+}
+
+function saveServerConfig(config: ServerConfig): void {
+  try {
+    fs.mkdirSync(path.dirname(CONFIG_PATH), { recursive: true });
+    fs.writeFileSync(CONFIG_PATH, JSON.stringify(config, null, 2) + '\n', 'utf8');
+  } catch (error) {
+    console.warn(`[server] Could not save ${CONFIG_PATH}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+const ADMIN_PASSWORD = (process.env.ADMIN_PASSWORD ?? '').trim() || randomBytes(3).toString('hex').toUpperCase();
+const ADMIN_PASSWORD_FROM_ENV = Boolean((process.env.ADMIN_PASSWORD ?? '').trim());
+
+const manager = new RoomManager({
+  snapshotRateHz: 30,
+  serverConfig: loadServerConfig(),
+  adminPassword: ADMIN_PASSWORD,
+  onConfigChange: saveServerConfig,
+});
 
 function jsonResponse(res: http.ServerResponse, status: number, body: unknown): void {
   const text = JSON.stringify(body);
@@ -117,6 +152,10 @@ attachWebSocketServer(server as unknown as http.Server, (conn: WsConnection) => 
       send({ type: 'error', code: 'bad_message', message: 'Malformed or unsupported message' });
       return;
     }
+    if (message.type.startsWith('admin')) {
+      manager.handleAdminMessage(peerId, message);
+      return;
+    }
     if (!joined) {
       if (message.type !== 'join') {
         send({ type: 'error', code: 'join_required', message: 'Send a join message first', fatal: true });
@@ -146,7 +185,13 @@ attachWebSocketServer(server as unknown as http.Server, (conn: WsConnection) => 
   };
 });
 
-const tickTimer = setInterval(() => manager.tickAll(TICK_MS), TICK_MS);
+let lastTickAt = performance.now();
+const tickTimer = setInterval(() => {
+  const now = performance.now();
+  const elapsed = Math.max(0, Math.min(250, now - lastTickAt));
+  lastTickAt = now;
+  manager.tickAll(elapsed);
+}, TICK_MS);
 // Do not keep the process alive solely for the timer when the server has shut down.
 tickTimer.unref?.();
 
@@ -173,6 +218,9 @@ server.listen(PORT, HOST, () => {
   }
   console.log(`  Health / open rooms: http://localhost:${PORT}/health  ·  http://localhost:${PORT}/rooms`);
   console.log('  Web app:             https://frontier-td.github.io/  (Multiplayer -> Community)');
+  console.log('  Server settings:     open the web app -> Server -> log in with the admin password');
+  console.log(`  Admin password:      ${ADMIN_PASSWORD_FROM_ENV ? 'from ADMIN_PASSWORD env' : ADMIN_PASSWORD}${ADMIN_PASSWORD_FROM_ENV ? '' : '  (temporary — set ADMIN_PASSWORD to keep it stable)'}`);
+  console.log(`  Server config file:  ${CONFIG_PATH}`);
   if (!USE_TLS) {
     console.log('  Note: HTTPS pages require wss://. For direct TLS set TLS_CERT and TLS_KEY, or run a TLS tunnel/reverse proxy in front of this server.');
   }

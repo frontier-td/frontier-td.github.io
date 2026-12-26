@@ -58,6 +58,9 @@ FRONTIER multiplayer server listening on 0.0.0.0:8787 (ws)
   LAN endpoint:        ws://192.168.1.20:8787/ws   (address to enter: 192.168.1.20:8787 or ws://192.168.1.20:8787/ws)
   Health / open rooms: http://localhost:8787/health  ·  http://localhost:8787/rooms
   Web app:             https://frontier-td.github.io/  (Multiplayer -> Community)
+  Server settings:     open the web app -> Server -> log in with the admin password
+  Admin password:      3F9A2C  (temporary — set ADMIN_PASSWORD to keep it stable)
+  Server config file:  .frontier-server-config.json
 ```
 
 Environment variables:
@@ -68,6 +71,8 @@ Environment variables:
 | `HOST` | `0.0.0.0` | Bind address |
 | `TLS_CERT` | unset | Path to a PEM certificate; when set with `TLS_KEY`, serves `https://` + `wss://` directly |
 | `TLS_KEY` | unset | Path to the matching PEM private key |
+| `ADMIN_PASSWORD` | random 6-character code printed on startup | Password for the **Server** settings admin page |
+| `FRONTIER_SERVER_CONFIG` | `<cwd>/.frontier-server-config.json` | JSON file where server defaults, permissions and per-user overrides are saved |
 
 ### HTTPS web app + `wss://` (important)
 
@@ -184,6 +189,50 @@ Each roster entry shows the player's card; stats are also carried on the wire:
 
 Cards and stats are **self-reported by each browser** (no accounts/authentication/verification). Level gating and displayed stats therefore rely on honest clients; use this for community/friend play rather than ranked competition.
 
+### Shared game speed (multiplayer)
+
+Game speed is a **shared room property**, not a per-client setting:
+
+- The host sets the starting speed in **Match settings → Shared game speed** (1× / 2× / 3×); it is saved in the lobby settings and used by the authoritative server tick.
+- During a match, the in-game **1× / 2× / 3× speed controls** change the room's shared simulation speed for **everyone**. All clients show the active speed and a `SHARED` marker; the server broadcasts a `speed` message and accelerates/slows its simulation steps.
+- Changing shared speed requires the **Change game speed** permission. Hosts always have it; regular players can be granted or denied it from the **Server** settings page. Players without permission see disabled speed buttons and receive a permission error if a request is still sent.
+- Pause is solo-only; multiplayer matches run continuously.
+
+### Server settings page (admin login, defaults and per-player permissions)
+
+The web app has a dedicated **Server** destination in the main navigation. It is a standalone admin page that connects directly to a game server:
+
+1. Open the web app and choose **Server** in the top navigation.
+2. Enter the **Server address** (same `IP:port` / `ws://` / `wss://` rules as joining; the HTTPS web app needs `wss://`).
+3. Enter the **Admin password** printed by `npm run server` (or the value of `ADMIN_PASSWORD`) and press **Log in as admin**.
+
+Once logged in, the admin can:
+
+- **Server defaults**: server name, message of the day (shown as a system line when players join lobbies), default shared game speed for new lobbies, and default permissions for non-host players:
+  - Start game
+  - Edit lobby settings
+  - Change game speed
+  - Lobby chat
+- **Players & permissions**: every open room with its phase, shared speed and connected players. Each non-host player has checkboxes for the four permissions plus **Reset to defaults** if a custom override is active. Hosts always have all permissions and their checkboxes are locked on.
+- Changes apply **immediately** to all existing rooms and newly created lobbies (permission broadcasts refresh every client's lobby/UI without reconnecting), and are written to the server config JSON file (`FRONTIER_SERVER_CONFIG`, default `.frontier-server-config.json`) so they survive restarts.
+
+Permission resolution:
+
+1. The room host (including a player who becomes host after migration) always has all permissions.
+2. Otherwise, a per-username override from `userPermissions` is used.
+3. Otherwise, the server's `defaultPermissions` apply (defaults: `chat` allowed; `startGame`, `editSettings`, `changeSpeed` denied — so out of the box only the host controls settings, speed and match start, and simple lobby chat works for everyone).
+
+Permission overrides are keyed by username (case-insensitive): if a player changes their username in their card they fall back to the server defaults until an admin adjusts them again. The admin password is the only login factor; treat it as a shared server secret and use `wss://` so it is not sent in clear text.
+
+### Latency, smoothing and responsiveness
+
+The multiplayer runtime is tuned to stay responsive during shared matches:
+
+- The authoritative server advances the simulation using **measured elapsed wall-clock time** (not a fixed timer step), so the shared 1×/2×/3× speed tracks real time.
+- State snapshots are streamed at **30 Hz**; accepted actions also trigger an immediate broadcast, and rejected actions return a fresh state so predictions reconcile.
+- Clients never simulate game time, but they apply a capped **visual extrapolation** of enemy, projectile and aircraft positions between authoritative snapshots (up to 130 ms, disabled for teleport/wave jumps) so movement renders smoothly at display refresh rate and snaps back on the next snapshot.
+- React HUD snapshots from incoming states are throttled to roughly **10 Hz** during active play while lobby, phase, speed, permission and event updates stay immediate, keeping UI work off the render path.
+
 ---
 
 ## 5. Server API and lifecycle
@@ -201,9 +250,9 @@ Cards and stats are **self-reported by each browser** (no accounts/authenticatio
 
 Defined in `src/multiplayer/protocol.ts` and shared by the web app and server:
 
-- **Client → server:** `join`, `action`, `updateLobby`, `lobbyChat`, `updateCard`, `startGame`, `ping`.
-- **Server → client:** `welcome`, `lobby`, `gameStart`, `state`, `players`, `actionResult`, `error`, `pong`.
-- Every message is validated and clamped at the boundary (`parseClientMessage` / `parseServerMessage`): cards, chat text, settings, room codes, coordinates and actions.
+- **Client → server:** `join`, `action`, `updateLobby`, `setSpeed`, `lobbyChat`, `updateCard`, `startGame`, `adminLogin`, `adminLogout`, `adminUpdateConfig`, `adminSetUserPermissions`, `ping`.
+- **Server → client:** `welcome`, `lobby`, `gameStart`, `speed`, `state`, `players`, `adminState`, `actionResult`, `error`, `pong`.
+- Every message is validated and clamped at the boundary (`parseClientMessage` / `parseServerMessage`): cards, chat text, settings, speeds (1/2/3 only), permissions, room codes, coordinates and actions.
 - `PROTOCOL_VERSION` is **2**; the web app and server must both be rebuilt/redeployed after protocol changes.
 
 ### Room lifecycle
@@ -229,12 +278,13 @@ Defined in `src/multiplayer/protocol.ts` and shared by the web app and server:
 | `scripts/build-server.mjs` | Vite SSR bundle of `server/index.ts` → `server/dist/server.mjs` |
 | `scripts/run-server.mjs` | Runs the server child + optional Cloudflare Quick Tunnel, parses and prints the `wss://` address, handles cleanup |
 | `src/multiplayer/protocol.ts` | Protocol v2 types, sanitizers, URL normalization |
-| `src/multiplayer/authority.ts` | `GameRoom` / `RoomManager`: lobby, chat, cards, settings, start, simulation ticks |
+| `src/multiplayer/authority.ts` | `GameRoom` / `RoomManager`: lobby, chat, cards, settings, shared speed, permissions, admin actions, simulation ticks |
 | `src/multiplayer/controller.ts` | `GameController`, `LocalController`, `RemoteController` |
 | `src/multiplayer/playerCard.ts` | Local card preferences, stats collection, image thumbnail compression |
 | `src/session.ts` | Game session with lobby control methods |
 | `src/ui/PreGameLobby/` | Simple lobby main screen + chat/card/settings sheets |
 | `src/ui/LobbyPlay/LobbyPlay.tsx` | Direct-connect server address, optional room code, Host Match / Join lobby |
+| `src/ui/ServerSettingsScreen/` | **Server** admin page: login, server defaults, shared-speed default, per-player permissions |
 | `.github/workflows/` | Deploys the static web app to GitHub Pages |
 
 ---
@@ -262,11 +312,13 @@ Defined in `src/multiplayer/protocol.ts` and shared by the web app and server:
 | “Protocol mismatch” | Rebuild/redeploy both the web app and the server so both speak protocol v2. |
 | Port in use | Use `PORT=9000 npm run server` or stop the conflicting process. |
 | “No open lobby found” | No live lobby on that server is in the lobby phase with a free seat passing your level gate. Host a lobby or use the host's room code. |
+| Speed buttons are disabled or say permission required | Ask the host or server admin to grant **Change game speed** on the Server admin page (or make you host). Speed is shared across the room. |
+| Admin login says Incorrect admin password | Use the admin password printed by `npm run server` or the `ADMIN_PASSWORD` value used when starting the server. Restarting without `ADMIN_PASSWORD` generates a new temporary password. |
 | `npm run server` says cloudflared is not installed / no tunnel URL | The runner tries `cloudflared` then `npx --yes cloudflared`. Ensure `npx` works and the machine has internet access, or install `cloudflared`, or use direct TLS (`TLS_CERT`/`TLS_KEY`) or your own tunnel. Use `npm run server:local` for local-only play. |
 | Quick Tunnel banner URL stopped working | Quick Tunnel addresses are temporary and change on restart; start `npm run server` again and enter the new `wss://` address. |
 
 ## 8. Scope and limitations
 
-- Implemented: standalone server, pre-game lobby, host rules/seed/mods/level gate/max players, solo or co-op start, lobby chat and preset messages, player cards with username/avatar/accent/tagline/stats, IP:port / WebSocket URL direct connect, authoritative shared simulation with the same controller interface as solo.
-- Not implemented: accounts/login, persistent server directory or official matchmaking, ranked/anti-cheat protection, in-game chat, late joining after start, server-side mod package sync, server-side verification of player-card stats.
+- Implemented: standalone server, pre-game lobby, host rules/seed/mods/level gate/max players, shared 1×/2×/3× game speed (lobby + in-game speed controls), permission-based start/settings/speed/chat control, solo or co-op start, lobby chat and preset messages, player cards with username/avatar/accent/tagline/stats, IP:port / WebSocket URL direct connect, authoritative shared simulation with the same controller interface as solo, and the **Server** admin settings page (admin password login, server defaults, per-user permission overrides persisted to JSON).
+- Not implemented: user accounts beyond the admin password, persistent server directory or official matchmaking, ranked/anti-cheat protection, in-game chat, late joining after start, server-side mod package sync, server-side verification of player-card stats, kicking/banning from the admin page.
 - Treat community servers as self-hosted friend/community play and terminate TLS properly for any network you do not control.

@@ -8,25 +8,37 @@ import { FIXED_DT, Simulation } from '../sim/simulation';
 import type { GameRules, SimEvent } from '../sim/types';
 import { applyAction, type ActionResult } from './actions';
 import {
+  ALL_PERMISSIONS,
   LOBBY_LIMITS,
   PRESET_CHAT_MESSAGES,
   PROTOCOL_VERSION,
   applyLobbySettingsInput,
+  applyServerConfigInput,
+  createDefaultServerConfig,
   createLobbySettings,
+  normalizeServerConfig,
   parseClientMessage,
+  parseGameSpeed,
   rulesForLobby,
   sanitizeChatText,
+  sanitizePermissionPatch,
   sanitizePlayerCard,
   sanitizeRoomCode,
+  type AdminPlayerInfo,
+  type AdminRoomInfo,
   type ClientMessage,
+  type GameSpeed,
   type LobbyChatMessage,
   type LobbyPhase,
   type LobbySettings,
   type LobbySettingsInput,
   type LobbyState,
+  type PermissionKey,
+  type PermissionMap,
   type PlayerCardInfo,
   type PlayerInfo,
   type RoomCreateSpec,
+  type ServerConfig,
   type ServerMessage,
 } from './protocol';
 
@@ -52,6 +64,10 @@ export interface GameRoomOptions {
   lobbySettings?: unknown;
   /** Optional lobby display name provided when hosting. */
   name?: string;
+  /** Server-wide permission defaults/overrides. */
+  serverConfig?: ServerConfig;
+  /** Called when players/permissions/room metadata change (admin page refresh). */
+  onRoomChange?: () => void;
 }
 
 export interface RoomStats {
@@ -67,9 +83,10 @@ export interface RoomStats {
   status: string;
   createdAt: number;
   enabledMods: string[];
+  speed: GameSpeed;
 }
 
-const DEFAULT_SNAPSHOT_RATE_HZ = 20;
+const DEFAULT_SNAPSHOT_RATE_HZ = 30;
 const MAX_BUFFERED_EVENTS = 1500;
 const MAX_STEPS_PER_TICK = 20;
 
@@ -79,11 +96,15 @@ export class GameRoom {
   rules: GameRules;
   settings: LobbySettings;
   phase: LobbyPhase = 'lobby';
+  /** Shared simulation speed multiplier for this room (1×/2×/3×). */
+  speed: GameSpeed = 1;
   sim: Simulation;
   readonly players = new Map<string, RoomMember>();
   readonly snapshotRateHz: number;
   readonly createdAt: number;
   chat: LobbyChatMessage[] = [];
+  private serverConfig: ServerConfig;
+  private readonly onRoomChange?: () => void;
   private readonly emptyRoomTtlMs: number;
   private readonly now: () => number;
   private accumulatorMs = 0;
@@ -105,8 +126,76 @@ export class GameRoom {
       ...(options.lobbySettings && typeof options.lobbySettings === 'object' ? (options.lobbySettings as Record<string, unknown>) : {}),
     });
     this.rules = this.settings.rules;
+    this.speed = this.settings.speed;
     this.sim = new Simulation(this.settings.rules);
+    this.serverConfig = normalizeServerConfig(options.serverConfig ?? createDefaultServerConfig());
+    this.onRoomChange = options.onRoomChange;
     this.snapshotRateHz = Math.max(1, Math.min(60, options.snapshotRateHz ?? DEFAULT_SNAPSHOT_RATE_HZ));
+  }
+
+  private notifyChanged(): void {
+    try {
+      this.onRoomChange?.();
+    } catch {
+      // admin refresh failures must not break the room
+    }
+  }
+
+  /** Applies updated server-wide permission defaults/overrides to this room. */
+  setServerConfig(config: ServerConfig): void {
+    this.serverConfig = normalizeServerConfig(config);
+    if (this.phase === 'lobby') this.broadcastLobby();
+    else this.broadcastLobby();
+    this.notifyChanged();
+  }
+
+  /** Effective permissions for a member: host always has all; others get defaults + per-username override. */
+  private effectivePermissions(member: RoomMember): PermissionMap {
+    if (member.id === this.hostId) return { ...ALL_PERMISSIONS };
+    const base = this.serverConfig.defaultPermissions;
+    const override = this.serverConfig.userPermissions[member.card.username.toLowerCase()];
+    return {
+      startGame: override?.startGame ?? base.startGame,
+      editSettings: override?.editSettings ?? base.editSettings,
+      changeSpeed: override?.changeSpeed ?? base.changeSpeed,
+      chat: override?.chat ?? base.chat,
+    };
+  }
+
+  private hasOverride(member: RoomMember): boolean {
+    return Object.prototype.hasOwnProperty.call(this.serverConfig.userPermissions, member.card.username.toLowerCase());
+  }
+
+  hasPermission(playerId: string, key: PermissionKey): boolean {
+    const member = this.players.get(playerId);
+    if (!member) return false;
+    return this.effectivePermissions(member)[key];
+  }
+
+  private permissionDenied(playerId: string, key: PermissionKey): false {
+    const labels: Record<PermissionKey, string> = {
+      startGame: 'start the game',
+      editSettings: 'edit lobby settings',
+      changeSpeed: 'change the shared game speed',
+      chat: 'use lobby chat',
+    };
+    this.sendError(playerId, 'no_permission', `You do not have permission to ${labels[key]}`);
+    return false;
+  }
+
+  adminRoomInfo(): AdminRoomInfo {
+    const players: AdminPlayerInfo[] = [];
+    for (const member of this.players.values()) {
+      players.push({
+        id: member.id,
+        name: member.card.username,
+        level: member.card.stats.level,
+        ...(member.id === this.hostId ? { host: true } : {}),
+        permissions: this.effectivePermissions(member),
+        ...(member.id !== this.hostId && this.hasOverride(member) ? { overridden: true } : {}),
+      });
+    }
+    return { id: this.id, name: this.settings.name, phase: this.phase, speed: this.speed, players };
   }
 
   get isEmpty(): boolean {
@@ -123,6 +212,7 @@ export class GameRoom {
       name: p.card.username,
       ...(p.id === this.hostId ? { host: true } : {}),
       card: p.card,
+      permissions: this.effectivePermissions(p),
     }));
   }
 
@@ -159,7 +249,10 @@ export class GameRoom {
     const card = sanitizePlayerCard(peer.card ?? { username: peer.name }, peer.name);
     const member: RoomMember = { ...peer, name: card.username, card, host: isHost };
     this.players.set(peer.id, member);
-    if (this.phase === 'lobby') this.systemChat(`${card.username} joined the lobby`);
+    if (this.phase === 'lobby') {
+      this.systemChat(`${card.username} joined the lobby`);
+      if (this.serverConfig.motd) this.systemChat(`Server message: ${this.serverConfig.motd}`);
+    }
     const welcome: ServerMessage = {
       type: 'welcome',
       version: PROTOCOL_VERSION,
@@ -175,6 +268,7 @@ export class GameRoom {
     // A joiner to a running match receives the current authoritative state immediately.
     if (this.phase === 'playing') this.sendStateTo(peer.id, []);
     this.broadcastLobby();
+    this.notifyChanged();
   }
 
   removePlayer(playerId: string): void {
@@ -192,6 +286,7 @@ export class GameRoom {
     if (this.phase === 'lobby' && leaving) this.systemChat(`${leaving.card.username} left the lobby`);
     if (this.players.size === 0) this.emptySince = this.now();
     this.broadcastLobby();
+    this.notifyChanged();
   }
 
   sendError(playerId: string, code: string, message: string, fatal = false): void {
@@ -272,21 +367,42 @@ export class GameRoom {
       this.sendError(playerId, 'lobby_closed', 'The match has already started');
       return false;
     }
-    if (playerId !== this.hostId) {
-      this.sendError(playerId, 'not_host', 'Only the host can change lobby settings');
-      return false;
-    }
+    if (!this.hasPermission(playerId, 'editSettings')) return this.permissionDenied(playerId, 'editSettings');
     const next = applyLobbySettingsInput(this.settings, patch);
     this.settings = next;
     this.rules = next.rules;
-    this.systemChat('Host updated the lobby settings');
+    this.speed = next.speed;
+    const member = this.players.get(playerId);
+    this.systemChat(`${member?.card.username ?? 'Host'} updated the lobby settings`);
     this.broadcastLobby();
+    this.notifyChanged();
+    return true;
+  }
+
+  /** Shared game-speed change (allowed by the changeSpeed permission; host always has it). */
+  setSpeedFrom(playerId: string, rawSpeed: number): boolean {
+    if (!this.hasPermission(playerId, 'changeSpeed')) return this.permissionDenied(playerId, 'changeSpeed');
+    const speed = parseGameSpeed(rawSpeed);
+    if (speed === null) {
+      this.sendError(playerId, 'bad_speed', 'Game speed must be 1×, 2× or 3×');
+      return false;
+    }
+    if (speed === this.speed && this.settings.speed === speed) return true;
+    this.speed = speed;
+    this.settings = { ...this.settings, speed, revision: this.settings.revision + 1 };
+    if (this.phase === 'lobby') this.broadcastLobby();
+    else this.broadcast({ type: 'speed', speed });
+    this.notifyChanged();
     return true;
   }
 
   chatFrom(playerId: string, text: string, kind: 'text' | 'preset' = 'text'): void {
     if (this.phase !== 'lobby') {
       this.sendError(playerId, 'lobby_closed', 'The match has already started');
+      return;
+    }
+    if (!this.hasPermission(playerId, 'chat')) {
+      this.permissionDenied(playerId, 'chat');
       return;
     }
     const member = this.players.get(playerId);
@@ -317,6 +433,7 @@ export class GameRoom {
     member.name = clean.username;
     if (clean.username !== previousName) this.systemChat(`${previousName} is now ${clean.username}`);
     this.broadcastLobby();
+    this.notifyChanged();
   }
 
   /** Host starts the match with the current lobby settings (works with only the host connected). */
@@ -325,13 +442,11 @@ export class GameRoom {
       this.sendError(playerId, 'already_started', 'The match has already started');
       return false;
     }
-    if (playerId !== this.hostId) {
-      this.sendError(playerId, 'not_host', 'Only the host can start the match');
-      return false;
-    }
+    if (!this.hasPermission(playerId, 'startGame')) return this.permissionDenied(playerId, 'startGame');
     const rules = rulesForLobby(this.settings);
     this.settings = { ...this.settings, rules, revision: this.settings.revision + 1 };
     this.rules = rules;
+    this.speed = this.settings.speed;
     this.sim = new Simulation(rules);
     this.phase = 'playing';
     this.accumulatorMs = 0;
@@ -343,6 +458,7 @@ export class GameRoom {
     this.broadcastLobby();
     this.broadcast({ type: 'gameStart', rules, lobby });
     this.broadcastState();
+    this.notifyChanged();
     return true;
   }
 
@@ -376,6 +492,9 @@ export class GameRoom {
       case 'updateLobby':
         this.updateLobbyFrom(playerId, message.settings);
         return;
+      case 'setSpeed':
+        this.setSpeedFrom(playerId, message.speed);
+        return;
       case 'lobbyChat':
         this.chatFrom(playerId, message.text, message.kind ?? 'text');
         return;
@@ -396,7 +515,7 @@ export class GameRoom {
   tick(dtMs: number): void {
     if (this.players.size === 0 || this.phase !== 'playing') return;
     const dt = Math.max(0, Math.min(250, Number.isFinite(dtMs) ? dtMs : 0));
-    this.accumulatorMs += dt;
+    this.accumulatorMs += dt * this.speed;
     const stepMs = FIXED_DT * 1000;
     let steps = 0;
     // Advance only an active, non-deploying match. Simulation.update() itself guards those states.
@@ -429,6 +548,7 @@ export class GameRoom {
       status: this.phase === 'lobby' ? 'lobby' : this.sim.status,
       createdAt: this.createdAt,
       enabledMods: [...this.settings.enabledMods],
+      speed: this.speed,
     };
   }
 }
@@ -449,6 +569,12 @@ export interface ConnectResult {
 
 export interface RoomManagerOptions extends GameRoomOptions {
   idFactory?: () => string;
+  /** Server-wide defaults/permission overrides (admin settings page). */
+  serverConfig?: ServerConfig;
+  /** Password for the Server settings admin login (empty disables admin login). */
+  adminPassword?: string;
+  /** Called after admin config changes (used by the Node server to persist JSON). */
+  onConfigChange?: (config: ServerConfig) => void;
 }
 
 const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -462,12 +588,17 @@ function randomRoomId(): string {
 export class RoomManager {
   readonly rooms = new Map<string, GameRoom>();
   private readonly peerRooms = new Map<string, string>();
+  private readonly adminPeers = new Set<string>();
   private readonly options: RoomManagerOptions;
   private readonly now: () => number;
+  private serverConfig: ServerConfig;
+  private readonly adminPassword: string;
 
   constructor(options: RoomManagerOptions = {}) {
     this.options = options;
     this.now = options.now ?? Date.now;
+    this.serverConfig = normalizeServerConfig(options.serverConfig ?? createDefaultServerConfig());
+    this.adminPassword = typeof options.adminPassword === 'string' ? options.adminPassword : '';
   }
 
   private newRoomId(): string {
@@ -522,7 +653,9 @@ export class RoomManager {
         snapshotRateHz: this.options.snapshotRateHz,
         emptyRoomTtlMs: this.options.emptyRoomTtlMs,
         now: this.options.now,
-        lobbySettings: { maxPlayers: 8, minLevel: 0, enabledMods: [], ...lobbySettings },
+        serverConfig: this.serverConfig,
+        onRoomChange: () => this.broadcastAdminState(),
+        lobbySettings: { maxPlayers: 8, minLevel: 0, enabledMods: [], speed: this.serverConfig.defaultSpeed, ...lobbySettings },
       });
       this.rooms.set(id, room);
       return this.attach(peer, room, card);
@@ -553,6 +686,91 @@ export class RoomManager {
   roomOf(peerId: string): GameRoom | undefined {
     const id = this.peerRooms.get(peerId);
     return id ? this.rooms.get(id) : undefined;
+  }
+
+  // -------------------------------------------------------------------------
+  // Server admin (login with password; configure defaults + per-user permissions)
+  // -------------------------------------------------------------------------
+
+  private sendToPeer(peerId: string, message: ServerMessage): void {
+    const peer = this.peers.get(peerId);
+    if (!peer) return;
+    try {
+      peer.send(message);
+    } catch {
+      // broken socket; ignore
+    }
+  }
+
+  adminStateMessage(): ServerMessage {
+    const rooms: AdminRoomInfo[] = Array.from(this.rooms.values()).map((room) => room.adminRoomInfo());
+    return {
+      type: 'adminState',
+      config: normalizeServerConfig(this.serverConfig),
+      rooms,
+    };
+  }
+
+  /** Pushes the latest server config, rooms and player permissions to every logged-in admin connection. */
+  broadcastAdminState(): void {
+    if (this.adminPeers.size === 0) return;
+    const message = this.adminStateMessage();
+    for (const peerId of this.adminPeers) this.sendToPeer(peerId, message);
+  }
+
+  /** Routes parsed admin messages (allowed on any connected WebSocket, joined or not). */
+  handleAdminMessage(peerId: string, message: ClientMessage): boolean {
+    if (message.type === 'adminLogin') {
+      if (!this.adminPassword || message.password !== this.adminPassword) {
+        this.sendToPeer(peerId, { type: 'error', code: 'bad_admin_password', message: 'Incorrect admin password' });
+        return false;
+      }
+      this.adminPeers.add(peerId);
+      this.sendToPeer(peerId, this.adminStateMessage());
+      return true;
+    }
+    if (message.type === 'adminLogout') {
+      this.adminPeers.delete(peerId);
+      return true;
+    }
+    if (!message.type.startsWith('admin')) return false;
+    if (!this.adminPeers.has(peerId)) {
+      this.sendToPeer(peerId, { type: 'error', code: 'admin_required', message: 'Log in as server admin first' });
+      return false;
+    }
+    if (message.type === 'adminUpdateConfig') {
+      this.serverConfig = applyServerConfigInput(this.serverConfig, message.config);
+      this.applyServerConfig();
+      return true;
+    }
+    if (message.type === 'adminSetUserPermissions') {
+      const key = message.username.trim().toLowerCase();
+      if (!key) return false;
+      if (message.permissions === null) delete this.serverConfig.userPermissions[key];
+      else {
+        const patch = sanitizePermissionPatch(message.permissions);
+        if (Object.keys(patch).length === 0) return false;
+        this.serverConfig = { ...this.serverConfig, userPermissions: { ...this.serverConfig.userPermissions, [key]: patch } };
+      }
+      this.applyServerConfig();
+      return true;
+    }
+    return false;
+  }
+
+  private applyServerConfig(): void {
+    for (const room of this.rooms.values()) room.setServerConfig(this.serverConfig);
+    try {
+      this.options.onConfigChange?.(normalizeServerConfig(this.serverConfig));
+    } catch {
+      // persistence failures should not break admin changes
+    }
+    this.broadcastAdminState();
+  }
+
+  /** Snapshot of the server config (tests / diagnostics). */
+  getServerConfig(): ServerConfig {
+    return normalizeServerConfig(this.serverConfig);
   }
 
   /** Routes any client message (raw JSON or object) for a connected peer. */
@@ -591,10 +809,14 @@ export class RoomManager {
   }
 
   disconnect(peerId: string): void {
+    const wasAdmin = this.adminPeers.delete(peerId);
     const roomId = this.peerRooms.get(peerId);
     this.peerRooms.delete(peerId);
     this.peers.delete(peerId);
-    if (!roomId) return;
+    if (!roomId) {
+      if (wasAdmin) this.broadcastAdminState();
+      return;
+    }
     const room = this.rooms.get(roomId);
     if (!room) return;
     room.removePlayer(peerId);

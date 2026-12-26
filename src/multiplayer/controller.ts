@@ -12,9 +12,13 @@ import { Simulation } from '../sim/simulation';
 import type { GameRules, SaveGame, SerializedSim, SimEvent } from '../sim/types';
 import { applyAction, type ActionResult, type PlayerAction } from './actions';
 import {
+  ALL_PERMISSIONS,
+  DEFAULT_PLAYER_PERMISSIONS,
   createDefaultPlayerCard,
+  parseGameSpeed,
   parseServerMessage,
   PROTOCOL_VERSION,
+  sanitizePermissionMap,
   sanitizePlayerCard,
   type ClientMessage,
   type ConnectionInfo,
@@ -48,6 +52,8 @@ export interface GameController {
   sendLobbyChat(text: string, kind?: 'text' | 'preset'): boolean;
   updatePlayerCard(card: PlayerCardInfo): boolean;
   startGame(settings?: LobbySettingsInput): boolean;
+  /** Requests a shared game-speed change (1×/2×/3×) in multiplayer; no-op locally. */
+  setGameSpeed(speed: number): boolean;
   setRejectHandler(handler: (action: PlayerAction, result: ActionResult) => void): void;
   dispose(): void;
 }
@@ -109,6 +115,10 @@ export class LocalController implements GameController {
     return false;
   }
 
+  setGameSpeed(_speed: number): boolean {
+    return false;
+  }
+
   setRejectHandler(_handler: (action: PlayerAction, result: ActionResult) => void): void {
     // Local actions never get rejected asynchronously.
   }
@@ -145,6 +155,16 @@ export class RemoteController implements GameController {
   private disposed = false;
   private rejectHandler: (action: PlayerAction, result: ActionResult) => void = () => undefined;
 
+  // Render smoothing: extrapolate moving entities between authoritative snapshots (never alters game authority).
+  private prevEnemyPos = new Map<number, { x: number; y: number }>();
+  private prevProjectilePos = new Map<number, { x: number; y: number }>();
+  private prevAircraftPos = new Map<number, { x: number; y: number }>();
+  private enemyVel = new Map<number, { vx: number; vy: number }>();
+  private projectileVel = new Map<number, { vx: number; vy: number }>();
+  private aircraftVel = new Map<number, { vx: number; vy: number }>();
+  private lastStateAt = 0;
+  private extrapolatedMs = 0;
+
   constructor(options: RemoteControllerOptions) {
     this.network = options.network;
     // Placeholder state so UI/renderer have a valid Simulation while connecting.
@@ -157,6 +177,8 @@ export class RemoteController implements GameController {
       players: [],
       phase: null,
       lobby: null,
+      speed: 1,
+      permissions: { ...DEFAULT_PLAYER_PERMISSIONS },
     };
     this.transport = options.transport ?? createWebSocketTransport(options.network.url);
     this.transport.onOpen = () => this.sendJoin();
@@ -199,6 +221,67 @@ export class RemoteController implements GameController {
     }
   }
 
+  private applyLobbyInfo(lobby: NonNullable<ConnectionInfo['lobby']>): void {
+    this.info.lobby = lobby;
+    this.info.phase = lobby.phase;
+    this.info.players = lobby.players;
+    this.info.roomId = lobby.id;
+    this.info.speed = parseGameSpeed(lobby.settings.speed) ?? 1;
+    const self = lobby.players.find((p) => p.id === this.info.playerId);
+    if (self) this.info.permissions = sanitizePermissionMap(self.permissions, lobby.hostId === self.id ? ALL_PERMISSIONS : DEFAULT_PLAYER_PERMISSIONS);
+  }
+
+  private computeVisualVelocities(fresh: Simulation, now: number): void {
+    const elapsed = this.lastStateAt > 0 ? (now - this.lastStateAt) / 1000 : 0;
+    const valid = elapsed > 0.004 && elapsed < 0.6;
+    const nextEnemyPos = new Map<number, { x: number; y: number }>();
+    const enemyVel = new Map<number, { vx: number; vy: number }>();
+    for (const e of fresh.enemies.values()) {
+      if (!e.alive) continue;
+      nextEnemyPos.set(e.id, { x: e.x, y: e.y });
+      if (!valid) continue;
+      const prev = this.prevEnemyPos.get(e.id);
+      if (!prev) continue;
+      let vx = (e.x - prev.x) / elapsed;
+      let vy = (e.y - prev.y) / elapsed;
+      // Teleports / wave spawns jump far; never extrapolate those.
+      if (Math.hypot(vx, vy) > 16) { vx = 0; vy = 0; }
+      enemyVel.set(e.id, { vx, vy });
+    }
+    const nextProjectilePos = new Map<number, { x: number; y: number }>();
+    const projectileVel = new Map<number, { vx: number; vy: number }>();
+    for (const pr of fresh.projectiles) {
+      nextProjectilePos.set(pr.id, { x: pr.x, y: pr.y });
+      if (!valid) continue;
+      const prev = this.prevProjectilePos.get(pr.id);
+      if (!prev) continue;
+      let vx = (pr.x - prev.x) / elapsed;
+      let vy = (pr.y - prev.y) / elapsed;
+      if (Math.hypot(vx, vy) > 32) { vx = 0; vy = 0; }
+      projectileVel.set(pr.id, { vx, vy });
+    }
+    const nextAircraftPos = new Map<number, { x: number; y: number }>();
+    const aircraftVel = new Map<number, { vx: number; vy: number }>();
+    for (const a of fresh.playerAircraft) {
+      nextAircraftPos.set(a.id, { x: a.x, y: a.y });
+      if (!valid) continue;
+      const prev = this.prevAircraftPos.get(a.id);
+      if (!prev) continue;
+      let vx = (a.x - prev.x) / elapsed;
+      let vy = (a.y - prev.y) / elapsed;
+      if (Math.hypot(vx, vy) > 26) { vx = 0; vy = 0; }
+      aircraftVel.set(a.id, { vx, vy });
+    }
+    this.prevEnemyPos = nextEnemyPos;
+    this.prevProjectilePos = nextProjectilePos;
+    this.prevAircraftPos = nextAircraftPos;
+    this.enemyVel = enemyVel;
+    this.projectileVel = projectileVel;
+    this.aircraftVel = aircraftVel;
+    this.lastStateAt = now;
+    this.extrapolatedMs = 0;
+  }
+
   private handleServerText(text: string): void {
     let parsed: unknown;
     try {
@@ -223,34 +306,37 @@ export class RemoteController implements GameController {
         }
         this.info.roomId = message.roomId;
         this.info.playerId = message.playerId;
-        this.info.players = message.players;
-        this.info.phase = message.phase;
-        this.info.lobby = message.lobby;
+        this.applyLobbyInfo(message.lobby);
         this.info.status = 'connected';
         this.info.error = undefined;
         this.notify();
         break;
       }
       case 'lobby': {
-        this.info.roomId = message.lobby.id;
-        this.info.phase = message.lobby.phase;
-        this.info.lobby = message.lobby;
-        this.info.players = message.lobby.players;
+        this.applyLobbyInfo(message.lobby);
         this.info.error = undefined;
         this.notify();
         break;
       }
       case 'gameStart': {
-        this.info.phase = 'playing';
-        this.info.lobby = { ...message.lobby, phase: 'playing' };
-        this.info.players = message.lobby.players;
+        this.applyLobbyInfo({ ...message.lobby, phase: 'playing' });
         this.info.error = undefined;
         this.notify();
+        break;
+      }
+      case 'speed': {
+        const speed = parseGameSpeed(message.speed);
+        if (speed !== null) {
+          this.info.speed = speed;
+          this.notify();
+        }
         break;
       }
       case 'state': {
         try {
           const fresh = Simulation.fromSerialized(message.snapshot);
+          const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+          this.computeVisualVelocities(fresh, nowMs);
           // Keep the same Simulation object so every renderer/UI reference stays valid.
           Object.assign(this.sim, fresh);
           // Prediction events are never surfaced; only server-authoritative events drive feedback.
@@ -343,8 +429,32 @@ export class RemoteController implements GameController {
     return prediction;
   }
 
-  advance(_dt: number): void {
-    // Server-authoritative time only.
+  advance(dt: number): void {
+    // Server-authoritative simulation only; this only smooths the visual positions of moving entities
+    // between snapshots (capped extrapolation) so remote gameplay renders smoothly at display refresh rate.
+    if (this.info.status !== 'connected' || this.info.phase !== 'playing' || !this.hasState) return;
+    const dtSec = Math.max(0, Math.min(0.05, Number.isFinite(dt) ? dt : 0));
+    if (dtSec <= 0 || this.extrapolatedMs >= 130) return;
+    const use = Math.min(dtSec, (130 - this.extrapolatedMs) / 1000);
+    this.extrapolatedMs += use * 1000;
+    for (const e of this.sim.enemies.values()) {
+      const v = this.enemyVel.get(e.id);
+      if (!v) continue;
+      e.x += v.vx * use;
+      e.y += v.vy * use;
+    }
+    for (const pr of this.sim.projectiles) {
+      const v = this.projectileVel.get(pr.id);
+      if (!v) continue;
+      pr.x += v.vx * use;
+      pr.y += v.vy * use;
+    }
+    for (const a of this.sim.playerAircraft) {
+      const v = this.aircraftVel.get(a.id);
+      if (!v) continue;
+      a.x += v.vx * use;
+      a.y += v.vy * use;
+    }
   }
 
   drainEvents(): SimEvent[] {
@@ -371,6 +481,7 @@ export class RemoteController implements GameController {
     return {
       ...this.info,
       players: [...this.info.players],
+      permissions: { ...this.info.permissions },
       lobby: this.info.lobby
         ? {
             ...this.info.lobby,
@@ -404,10 +515,23 @@ export class RemoteController implements GameController {
     return this.sendLobbyEnvelope({ type: 'updateCard', card: sanitizePlayerCard(card) });
   }
 
-  /** Host starts the match; an optional settings patch is applied first in the same ordered stream. */
+  /** Starts the match if the player has permission; an optional settings patch is applied first in the same ordered stream. */
   startGame(settings?: LobbySettingsInput): boolean {
     if (settings && !this.sendLobbyEnvelope({ type: 'updateLobby', settings })) return false;
     return this.sendLobbyEnvelope({ type: 'startGame' });
+  }
+
+  /** Requests a shared speed change; the server authorises via the changeSpeed permission and broadcasts to everyone. */
+  setGameSpeed(speed: number): boolean {
+    const next = parseGameSpeed(speed);
+    if (next === null) return false;
+    if (this.disposed || this.info.status !== 'connected' || this.info.phase === null) return false;
+    try {
+      this.transport.send(JSON.stringify({ type: 'setSpeed', speed: next } satisfies ClientMessage));
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   setRejectHandler(handler: (action: PlayerAction, result: ActionResult) => void): void {
@@ -419,6 +543,12 @@ export class RemoteController implements GameController {
     this.disposed = true;
     this.pending.clear();
     this.listeners.clear();
+    this.prevEnemyPos.clear();
+    this.prevProjectilePos.clear();
+    this.prevAircraftPos.clear();
+    this.enemyVel.clear();
+    this.projectileVel.clear();
+    this.aircraftVel.clear();
     this.transport.close();
   }
 }

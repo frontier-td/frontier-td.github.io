@@ -6,3 +6,4 @@ dist
 coverage
 shots
 server/dist
+.frontier-server-config.json

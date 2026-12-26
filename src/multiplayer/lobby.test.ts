@@ -2,19 +2,27 @@ import { describe, expect, it } from 'vitest';
 import { GameRoom, RoomManager } from './authority';
 import { RemoteController, type RemoteControllerOptions } from './controller';
 import {
+  ALL_PERMISSIONS,
+  DEFAULT_PLAYER_PERMISSIONS,
   LOBBY_LIMITS,
   PRESET_AVATARS,
   PRESET_CHAT_MESSAGES,
   PROTOCOL_VERSION,
   applyLobbySettingsInput,
+  applyServerConfigInput,
   createDefaultPlayerCard,
+  createDefaultServerConfig,
   createLobbySettings,
+  normalizeServerConfig,
   normalizeServerUrl,
   parseClientMessage,
   parseServerMessage,
+  sanitizePermissionMap,
   sanitizePlayerCard,
+  sanitizeSpeed,
   type LobbyState,
   type PlayerCardInfo,
+  type ServerConfig,
   type ServerMessage,
 } from './protocol';
 import type { GameTransport } from './transport';
@@ -117,7 +125,7 @@ describe('lobby protocol helpers', () => {
     const long = sanitizePlayerCard({ username: 'N'.repeat(80), tagline: 'T'.repeat(200), accent: 'red' });
     expect(long.username.length).toBe(LOBBY_LIMITS.usernameMax);
     expect(long.tagline.length).toBe(LOBBY_LIMITS.taglineMax);
-    expect(long.accent).toBe('#6fe7ff');
+    expect(long.accent).toBe('#879d55');
     expect(long.stats.level).toBe(0);
     expect(PRESET_AVATARS.length).toBeGreaterThan(4);
   });
@@ -493,5 +501,233 @@ describe('remote controller lobby flow', () => {
     expect(low.connection()?.lobby).toBeNull();
     low.dispose();
     host.dispose();
+  });
+});
+
+describe('shared game speed, permissions and server admin', () => {
+  function setupAdmin(over: { minLevel?: number } = {}) {
+    const manager = new RoomManager({ snapshotRateHz: 30, adminPassword: 'secret-admin', now: () => 1000 });
+    const hostMsgs: ServerMessage[] = [];
+    const guestMsgs: ServerMessage[] = [];
+    const adminMsgs: ServerMessage[] = [];
+    const created = manager.connect({ id: 'host', send: (m) => hostMsgs.push(m) }, {
+      type: 'join',
+      version: PROTOCOL_VERSION,
+      create: { rules: rules(), name: 'Speed Room', settings: { maxPlayers: 4, ...(over.minLevel ? { minLevel: over.minLevel } : {}) } },
+      player: { name: 'Host', card: cardFor('Host', 3) },
+    });
+    const room = created.room!;
+    const guest = manager.connect({ id: 'guest', send: (m) => guestMsgs.push(m) }, {
+      type: 'join',
+      version: PROTOCOL_VERSION,
+      roomId: room.id,
+      player: { name: 'Guest', card: cardFor('Guest', 1) },
+    });
+    expect(guest.ok).toBe(true);
+    manager.registerPeer({ id: 'admin', send: (m) => adminMsgs.push(m) });
+    const adminSend = (msg: Record<string, unknown>) => {
+      const parsed = parseClientMessage(msg);
+      expect(parsed).not.toBeNull();
+      manager.handleAdminMessage('admin', parsed!);
+    };
+    return { manager, room, hostMsgs, guestMsgs, adminMsgs, adminSend };
+  }
+
+  it('gives the host all permissions and regular players safe defaults', () => {
+    const { room } = setupAdmin();
+    const infos = room.playerInfos();
+    const host = infos.find((p) => p.id === 'host')!;
+    const guest = infos.find((p) => p.id === 'guest')!;
+    expect(host.permissions).toEqual(ALL_PERMISSIONS);
+    expect(guest.permissions).toEqual(DEFAULT_PLAYER_PERMISSIONS);
+    expect(room.hasPermission('host', 'startGame')).toBe(true);
+    expect(room.hasPermission('guest', 'startGame')).toBe(false);
+    // Guest cannot start or edit lobby settings out of the box.
+    room.handleClientMessage('guest', { type: 'startGame' });
+    expect(room.phase).toBe('lobby');
+    room.handleClientMessage('guest', { type: 'updateLobby', settings: { name: 'Nope' } });
+    expect(room.settings.name).toBe('Speed Room');
+  });
+
+  it('shares game speed: host changes apply to the room; guests need the changeSpeed permission', () => {
+    const { room, hostMsgs, guestMsgs } = setupAdmin();
+    // Host changes speed in lobby -> settings + broadcast.
+    room.handleClientMessage('host', { type: 'setSpeed', speed: 3 });
+    expect(room.speed).toBe(3);
+    expect(room.settings.speed).toBe(3);
+    expect([...guestMsgs].reverse().find((m) => m.type === 'lobby')).toMatchObject({ lobby: { settings: { speed: 3 } } });
+    // Guest without permission is refused.
+    room.handleClientMessage('guest', { type: 'setSpeed', speed: 2 });
+    expect(room.speed).toBe(3);
+    expect(guestMsgs.some((m) => m.type === 'error' && m.code === 'no_permission')).toBe(true);
+    // Host starts; shared speed drives the authoritative simulation and speed changes broadcast to clients.
+    room.handleClientMessage('host', { type: 'startGame' });
+    expect(room.phase).toBe('playing');
+    expect(room.speed).toBe(3);
+    expect(room.applyActionFrom('host', 1, { type: 'foundBase', x: -2, y: -2 }).ok).toBe(true);
+    const t0 = room.sim.time;
+    for (let i = 0; i < 60; i++) room.tick(16.67);
+    const advancedAt3x = room.sim.time - t0;
+    expect(advancedAt3x).toBeGreaterThan(2.6); // ~3 seconds simulated per second at 3×
+    expect(advancedAt3x).toBeLessThan(3.4);
+    room.handleClientMessage('host', { type: 'setSpeed', speed: 1 });
+    expect(room.speed).toBe(1);
+    expect(hostMsgs.concat(guestMsgs).some((m) => m.type === 'speed' && m.speed === 1)).toBe(true);
+    const t1 = room.sim.time;
+    for (let i = 0; i < 60; i++) room.tick(16.67);
+    const advancedAt1x = room.sim.time - t1;
+    expect(advancedAt1x).toBeGreaterThan(0.85);
+    expect(advancedAt1x).toBeLessThan(1.2);
+    expect(advancedAt3x).toBeGreaterThan(advancedAt1x * 2.2);
+    // Invalid speeds are rejected.
+    room.handleClientMessage('host', { type: 'setSpeed', speed: 99 });
+    expect(room.speed).toBe(1);
+  });
+
+  it('lets an admin log in with the password and manage defaults + per-user permissions', () => {
+    // Attach a listener through config change callback on a fresh manager to check persistence callback.
+    const persisted: ServerConfig[] = [];
+    const manager = new RoomManager({
+      snapshotRateHz: 30,
+      adminPassword: 'pw-123',
+      onConfigChange: (c) => persisted.push(c),
+    });
+    const adminMsgs2: ServerMessage[] = [];
+    manager.registerPeer({ id: 'adm', send: (m) => adminMsgs2.push(m) });
+    const sendAdm = (msg: Record<string, unknown>) => manager.handleAdminMessage('adm', parseClientMessage(msg)!);
+    // Not logged in yet.
+    sendAdm({ type: 'adminUpdateConfig', config: { name: 'Hacked' } });
+    expect(manager.getServerConfig().name).toBe('FRONTIER Community Server');
+    expect(adminMsgs2.some((m) => m.type === 'error' && m.code === 'admin_required')).toBe(true);
+    // Wrong password.
+    sendAdm({ type: 'adminLogin', password: 'wrong' });
+    expect(adminMsgs2.some((m) => m.type === 'error' && m.code === 'bad_admin_password')).toBe(true);
+    expect(manager.adminStateMessage()).toMatchObject({ type: 'adminState', rooms: [] });
+    // Empty password config disables admin login entirely.
+    const locked = new RoomManager({ adminPassword: '' });
+    const lockedMsgs: ServerMessage[] = [];
+    locked.registerPeer({ id: 'a', send: (m) => lockedMsgs.push(m) });
+    locked.handleAdminMessage('a', { type: 'adminLogin', password: '' });
+    expect(lockedMsgs.some((m) => m.type === 'error' && m.code === 'bad_admin_password')).toBe(true);
+
+    // Good password -> adminState with config + rooms.
+    sendAdm({ type: 'adminLogin', password: 'pw-123' });
+    const stateMsg = adminMsgs2.find((m) => m.type === 'adminState') as Extract<ServerMessage, { type: 'adminState' }>;
+    expect(stateMsg).toBeDefined();
+    expect(stateMsg.config).toMatchObject({ name: 'FRONTIER Community Server', defaultSpeed: 1 });
+    expect(stateMsg.config.defaultPermissions).toEqual(DEFAULT_PLAYER_PERMISSIONS);
+
+    // Admin changes defaults: default speed 2, default changeSpeed + startGame allowed.
+    sendAdm({
+      type: 'adminUpdateConfig',
+      config: { name: 'Night Watch Server', motd: 'Be excellent', defaultSpeed: 2, defaultPermissions: { ...DEFAULT_PLAYER_PERMISSIONS, startGame: true, changeSpeed: true } },
+    });
+    expect(manager.getServerConfig()).toMatchObject({
+      name: 'Night Watch Server',
+      motd: 'Be excellent',
+      defaultSpeed: 2,
+      defaultPermissions: { startGame: true, editSettings: false, changeSpeed: true, chat: true },
+    });
+    expect(persisted).toHaveLength(1);
+    expect(persisted[0].name).toBe('Night Watch Server');
+    expect([...adminMsgs2].reverse().find((m) => m.type === 'adminState')).toMatchObject({ config: { defaultSpeed: 2 } });
+
+    // Per-user override + reset.
+    sendAdm({ type: 'adminSetUserPermissions', username: 'Rookie', permissions: { startGame: false, editSettings: false, changeSpeed: false, chat: false } });
+    expect(manager.getServerConfig().userPermissions.rookie).toEqual({ startGame: false, editSettings: false, changeSpeed: false, chat: false });
+    sendAdm({ type: 'adminSetUserPermissions', username: 'Rookie', permissions: null });
+    expect(manager.getServerConfig().userPermissions.rookie).toBeUndefined();
+    // Logout stops admin updates.
+    sendAdm({ type: 'adminLogout' });
+    sendAdm({ type: 'adminUpdateConfig', config: { name: 'After logout' } });
+    expect(manager.getServerConfig().name).toBe('Night Watch Server');
+    // New rooms created after the config change inherit defaultSpeed and permissions.
+    const newHostMsgs: ServerMessage[] = [];
+    const newGuestMsgs: ServerMessage[] = [];
+    const created = manager.connect({ id: 'newhost', send: (m) => newHostMsgs.push(m) }, {
+      type: 'join',
+      version: PROTOCOL_VERSION,
+      create: { rules: rules(), name: 'New Room' },
+      player: { name: 'NewHost', card: cardFor('NewHost', 4) },
+    });
+    expect(created.ok).toBe(true);
+    const newRoom = created.room!;
+    expect(newRoom.settings.speed).toBe(2);
+    expect(newRoom.speed).toBe(2);
+    manager.connect({ id: 'newguest', send: (m) => newGuestMsgs.push(m) }, {
+      type: 'join',
+      version: PROTOCOL_VERSION,
+      roomId: newRoom.id,
+      player: { name: 'NewGuest', card: cardFor('NewGuest', 2) },
+    });
+    const newGuest = newRoom.playerInfos().find((p) => p.id === 'newguest')!;
+    expect(newGuest.permissions).toMatchObject({ startGame: true, editSettings: false, changeSpeed: true, chat: true });
+    // The granted permissions really work: guest changes shared speed and starts? start allowed too, test speed.
+    newRoom.handleClientMessage('newguest', { type: 'setSpeed', speed: 3 });
+    expect(newRoom.speed).toBe(3);
+  });
+
+  it('propagates admin permission changes to existing rooms immediately and broadcasts admin state updates', () => {
+    const { room, guestMsgs, adminMsgs, adminSend } = setupAdmin();
+    adminSend({ type: 'adminLogin', password: 'secret-admin' });
+    expect(adminMsgs.some((m) => m.type === 'adminState' && m.rooms[0]?.players.length === 2)).toBe(true);
+    // Grant Guest changeSpeed via user override.
+    adminSend({ type: 'adminSetUserPermissions', username: 'Guest', permissions: { ...DEFAULT_PLAYER_PERMISSIONS, changeSpeed: true } });
+    const guestInfo = room.playerInfos().find((p) => p.id === 'guest')!;
+    expect(guestInfo.permissions.changeSpeed).toBe(true);
+    expect(guestMsgs.some((m) => m.type === 'lobby' && m.lobby.players.find((p) => p.id === 'guest')?.permissions.changeSpeed === true)).toBe(true);
+    const latestAdmin = [...adminMsgs].reverse().find((m) => m.type === 'adminState') as Extract<ServerMessage, { type: 'adminState' }>;
+    const guestAdminView = latestAdmin.rooms[0].players.find((p) => p.name === 'Guest')!;
+    expect(guestAdminView).toMatchObject({ permissions: { changeSpeed: true }, overridden: true });
+    // Guest can now change speed.
+    room.handleClientMessage('guest', { type: 'setSpeed', speed: 2 });
+    expect(room.speed).toBe(2);
+    // Default permission update reaches rooms; users with explicit overrides keep the override until reset.
+    adminSend({ type: 'adminUpdateConfig', config: { defaultPermissions: { ...DEFAULT_PLAYER_PERMISSIONS, editSettings: true } } });
+    const gInfo2 = room.playerInfos().find((p) => p.id === 'guest')!;
+    expect(gInfo2.permissions.editSettings).toBe(false); // explicit in Guest's override
+    expect(gInfo2.permissions.changeSpeed).toBe(true);
+    adminSend({ type: 'adminSetUserPermissions', username: 'Guest', permissions: null });
+    const gInfo3 = room.playerInfos().find((p) => p.id === 'guest')!;
+    expect(gInfo3.permissions.editSettings).toBe(true); // falls back to new default
+    expect(gInfo3.permissions.changeSpeed).toBe(false); // falls back to default false
+    adminSend({ type: 'adminSetUserPermissions', username: 'Guest', permissions: { ...DEFAULT_PLAYER_PERMISSIONS, changeSpeed: true } });
+    // Admin state broadcast includes speed and room details.
+    const latest2 = [...adminMsgs].reverse().find((m) => m.type === 'adminState') as Extract<ServerMessage, { type: 'adminState' }>;
+    expect(latest2.rooms[0]).toMatchObject({ id: room.id, name: 'Speed Room', phase: 'lobby', speed: 2 });
+  });
+
+  it('validates speed and permission helpers strictly', () => {
+    expect(sanitizeSpeed(1)).toBe(1);
+    expect(sanitizeSpeed(2)).toBe(2);
+    expect(sanitizeSpeed(3)).toBe(3);
+    expect(sanitizeSpeed(99, 1)).toBe(1);
+    expect(sanitizeSpeed('3', 2)).toBe(2);
+    expect(parseClientMessage({ type: 'setSpeed', speed: 2 })).toEqual({ type: 'setSpeed', speed: 2 });
+    expect(parseClientMessage({ type: 'setSpeed', speed: 4 })).toBeNull();
+    expect(parseClientMessage({ type: 'adminLogin', password: 'secret' })).toEqual({ type: 'adminLogin', password: 'secret' });
+    expect(parseClientMessage({ type: 'adminLogin' })).toBeNull();
+    expect(parseClientMessage({ type: 'adminSetUserPermissions', username: '  Nova ', permissions: { changeSpeed: true, bogus: true } })).toEqual({
+      type: 'adminSetUserPermissions',
+      username: 'Nova',
+      permissions: { changeSpeed: true },
+    });
+    expect(parseClientMessage({ type: 'adminSetUserPermissions', username: 'Nova', permissions: null })).toEqual({ type: 'adminSetUserPermissions', username: 'Nova', permissions: null });
+    expect(parseClientMessage({ type: 'adminSetUserPermissions', username: '', permissions: { changeSpeed: true } })).toBeNull();
+    expect(parseClientMessage({ type: 'adminUpdateConfig', config: [] })).toBeNull();
+    expect(sanitizePermissionMap({ startGame: true, chat: 'no', extra: true })).toMatchObject({ startGame: true, editSettings: false, changeSpeed: false, chat: true });
+    const defaults = createDefaultServerConfig();
+    expect(defaults.defaultSpeed).toBe(1);
+    const changed = applyServerConfigInput(defaults, { name: '  Custom  ', defaultSpeed: 99, defaultPermissions: { changeSpeed: true } });
+    expect(changed.name).toBe('Custom');
+    expect(changed.defaultSpeed).toBe(1);
+    expect(changed.defaultPermissions.changeSpeed).toBe(true);
+    expect(normalizeServerConfig({ userPermissions: { ' MixedCase ': { chat: false }, bad: { nope: true } } }).userPermissions).toEqual({ mixedcase: { chat: false } });
+    const parsedAdmin = parseServerMessage({
+      type: 'adminState',
+      config: { name: 'S', motd: '', defaultSpeed: 2, defaultPermissions: { ...DEFAULT_PLAYER_PERMISSIONS }, userPermissions: {} },
+      rooms: [{ id: 'R1', name: 'Room', phase: 'playing', speed: 3, players: [{ id: 'p1', name: 'P', host: true, permissions: ALL_PERMISSIONS, card: cardFor('P', 5) }] }],
+    });
+    expect(parsedAdmin).toMatchObject({ type: 'adminState', config: { defaultSpeed: 2 }, rooms: [{ id: 'R1', phase: 'playing', speed: 3, players: [{ name: 'P', host: true, level: 5 }] }] });
   });
 });

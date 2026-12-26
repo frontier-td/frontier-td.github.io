@@ -36,6 +36,57 @@ export const PRESET_CHAT_MESSAGES: readonly string[] = [
   'GG',
 ];
 
+export const GAME_SPEEDS = [1, 2, 3] as const;
+export type GameSpeed = (typeof GAME_SPEEDS)[number];
+
+export const PERMISSION_KEYS = ['startGame', 'editSettings', 'changeSpeed', 'chat'] as const;
+export type PermissionKey = (typeof PERMISSION_KEYS)[number];
+export type PermissionMap = Record<PermissionKey, boolean>;
+
+export const PERMISSION_LABELS: Record<PermissionKey, string> = {
+  startGame: 'Start game',
+  editSettings: 'Edit lobby settings',
+  changeSpeed: 'Change game speed',
+  chat: 'Lobby chat',
+};
+
+export const ALL_PERMISSIONS: PermissionMap = { startGame: true, editSettings: true, changeSpeed: true, chat: true };
+export const DEFAULT_PLAYER_PERMISSIONS: PermissionMap = { startGame: false, editSettings: false, changeSpeed: false, chat: true };
+
+/** Server-wide defaults editable from the Server settings admin page. */
+export interface ServerConfig {
+  name: string;
+  motd: string;
+  defaultSpeed: GameSpeed;
+  defaultPermissions: PermissionMap;
+  /** Per-username (lowercase keys) permission overrides. */
+  userPermissions: Record<string, Partial<PermissionMap>>;
+}
+
+export interface ServerConfigInput {
+  name?: string;
+  motd?: string;
+  defaultSpeed?: number;
+  defaultPermissions?: Partial<PermissionMap>;
+}
+
+export interface AdminPlayerInfo {
+  id: string;
+  name: string;
+  level: number;
+  host?: boolean;
+  permissions: PermissionMap;
+  overridden?: boolean;
+}
+
+export interface AdminRoomInfo {
+  id: string;
+  name: string;
+  phase: LobbyPhase;
+  speed: GameSpeed;
+  players: AdminPlayerInfo[];
+}
+
 export const LOBBY_LIMITS = {
   nameMax: 40,
   usernameMax: 24,
@@ -81,6 +132,8 @@ export interface PlayerInfo {
   name: string;
   host?: boolean;
   card: PlayerCardInfo;
+  /** Effective permissions in this room (host always has all). */
+  permissions: PermissionMap;
 }
 
 export interface LobbyChatMessage {
@@ -101,6 +154,8 @@ export interface LobbySettings {
   /** Minimum player-card level allowed to join; 0 disables level gating. */
   minLevel: number;
   maxPlayers: number;
+  /** Shared simulation game speed (1×, 2× or 3×). */
+  speed: GameSpeed;
   /** Incremented by the server whenever settings change. */
   revision: number;
 }
@@ -111,6 +166,7 @@ export interface LobbySettingsInput {
   enabledMods?: string[];
   minLevel?: number;
   maxPlayers?: number;
+  speed?: number;
 }
 
 export interface LobbyState {
@@ -134,9 +190,14 @@ export type ClientMessage =
   | { type: 'join'; version: number; roomId?: string; create?: RoomCreateSpec; player?: { id?: string; name?: string; card?: PlayerCardInfo } }
   | { type: 'action'; seq: number; action: PlayerAction }
   | { type: 'updateLobby'; settings: LobbySettingsInput }
+  | { type: 'setSpeed'; speed: number }
   | { type: 'lobbyChat'; text: string; kind?: 'text' | 'preset' }
   | { type: 'updateCard'; card: PlayerCardInfo }
   | { type: 'startGame' }
+  | { type: 'adminLogin'; password: string }
+  | { type: 'adminLogout' }
+  | { type: 'adminUpdateConfig'; config: ServerConfigInput }
+  | { type: 'adminSetUserPermissions'; username: string; permissions: Partial<PermissionMap> | null }
   | { type: 'ping'; t: number };
 
 export type ServerMessage =
@@ -153,8 +214,10 @@ export type ServerMessage =
     }
   | { type: 'lobby'; lobby: LobbyState }
   | { type: 'gameStart'; rules: GameRules; lobby: LobbyState }
+  | { type: 'speed'; speed: GameSpeed }
   | { type: 'state'; tick: number; time: number; status: SimStatus; snapshot: SerializedSim; events: SimEvent[] }
   | { type: 'players'; players: PlayerInfo[] }
+  | { type: 'adminState'; config: ServerConfig; rooms: AdminRoomInfo[] }
   | { type: 'actionResult'; seq: number; action: string; result: ActionResult }
   | { type: 'error'; code: string; message: string; fatal?: boolean }
   | { type: 'pong'; t: number };
@@ -185,6 +248,10 @@ export interface ConnectionInfo {
   /** Null until the server welcomes the client; lobby before start, playing afterwards. */
   phase: LobbyPhase | null;
   lobby: LobbyState | null;
+  /** Shared room game speed (authoritative for clients). */
+  speed: GameSpeed;
+  /** Effective permissions for this player in the current room. */
+  permissions: PermissionMap;
 }
 
 // ---------------------------------------------------------------------------
@@ -225,6 +292,86 @@ export function sanitizeEnabledMods(raw: unknown): string[] {
   return out;
 }
 
+export function sanitizeSpeed(raw: unknown, fallback: GameSpeed = 1): GameSpeed {
+  const n = typeof raw === 'number' && Number.isFinite(raw) ? Math.round(raw) : NaN;
+  return (GAME_SPEEDS as readonly number[]).includes(n) ? (n as GameSpeed) : fallback;
+}
+
+/** Strict speed parser for client messages: rejects values outside 1/2/3. */
+export function parseGameSpeed(raw: unknown): GameSpeed | null {
+  const n = typeof raw === 'number' && Number.isFinite(raw) ? Math.round(raw) : NaN;
+  return (GAME_SPEEDS as readonly number[]).includes(n) ? (n as GameSpeed) : null;
+}
+
+export function sanitizePermissionMap(raw: unknown, base: PermissionMap = DEFAULT_PLAYER_PERMISSIONS): PermissionMap {
+  const r = isRecord(raw) ? raw : {};
+  const out: PermissionMap = { ...base };
+  for (const key of PERMISSION_KEYS) {
+    if (typeof r[key] === 'boolean') out[key] = r[key] as boolean;
+  }
+  return out;
+}
+
+export function sanitizePermissionPatch(raw: unknown): Partial<PermissionMap> {
+  const r = isRecord(raw) ? raw : {};
+  const out: Partial<PermissionMap> = {};
+  for (const key of PERMISSION_KEYS) {
+    if (typeof r[key] === 'boolean') out[key] = r[key] as boolean;
+  }
+  return out;
+}
+
+export function createDefaultServerConfig(): ServerConfig {
+  return {
+    name: 'FRONTIER Community Server',
+    motd: '',
+    defaultSpeed: 1,
+    defaultPermissions: { ...DEFAULT_PLAYER_PERMISSIONS },
+    userPermissions: {},
+  };
+}
+
+function cleanUserPermissions(raw: unknown): Record<string, Partial<PermissionMap>> {
+  const out: Record<string, Partial<PermissionMap>> = {};
+  if (!isRecord(raw)) return out;
+  let count = 0;
+  for (const [rawName, rawPerms] of Object.entries(raw)) {
+    if (count >= 200) break;
+    const name = cleanText(rawName, LOBBY_LIMITS.usernameMax).toLowerCase();
+    if (!name) continue;
+    const patch = sanitizePermissionPatch(rawPerms);
+    if (Object.keys(patch).length === 0) continue;
+    out[name] = patch;
+    count++;
+  }
+  return out;
+}
+
+/** Validates a complete or partial server config (used for persistence and admin state parsing). */
+export function normalizeServerConfig(raw: unknown, base?: ServerConfig): ServerConfig {
+  const fallback = base ?? createDefaultServerConfig();
+  const r = isRecord(raw) ? raw : {};
+  return {
+    name: cleanText(r.name, 48) || fallback.name,
+    motd: cleanText(r.motd, 200),
+    defaultSpeed: sanitizeSpeed(r.defaultSpeed, fallback.defaultSpeed),
+    defaultPermissions: sanitizePermissionMap(r.defaultPermissions, fallback.defaultPermissions),
+    userPermissions: r.userPermissions !== undefined ? cleanUserPermissions(r.userPermissions) : fallback.userPermissions,
+  };
+}
+
+/** Applies an admin config patch over the current server config. */
+export function applyServerConfigInput(current: ServerConfig, input: unknown): ServerConfig {
+  const patch = isRecord(input) ? input : {};
+  return {
+    name: patch.name !== undefined ? cleanText(patch.name, 48) || current.name : current.name,
+    motd: patch.motd !== undefined ? cleanText(patch.motd, 200) : current.motd,
+    defaultSpeed: patch.defaultSpeed !== undefined ? sanitizeSpeed(patch.defaultSpeed, current.defaultSpeed) : current.defaultSpeed,
+    defaultPermissions: patch.defaultPermissions !== undefined ? sanitizePermissionMap(patch.defaultPermissions, current.defaultPermissions) : current.defaultPermissions,
+    userPermissions: current.userPermissions,
+  };
+}
+
 export function sanitizeChatText(raw: unknown): string {
   return cleanText(raw, LOBBY_LIMITS.chatMax);
 }
@@ -242,7 +389,7 @@ export function sanitizeAvatar(raw: unknown): string {
 }
 
 export function sanitizeAccent(raw: unknown): string {
-  return typeof raw === 'string' && /^#[0-9a-fA-F]{6}$/.test(raw.trim()) ? raw.trim().toLowerCase() : '#6fe7ff';
+  return typeof raw === 'string' && /^#[0-9a-fA-F]{6}$/.test(raw.trim()) ? raw.trim().toLowerCase() : '#879d55';
 }
 
 export function createDefaultPlayerCard(username = 'DemoPlayer', stats?: Partial<PlayerCardStats>): PlayerCardInfo {
@@ -250,7 +397,7 @@ export function createDefaultPlayerCard(username = 'DemoPlayer', stats?: Partial
   return {
     username: cleanText(username, LOBBY_LIMITS.usernameMax) || 'Player',
     avatar: 'default',
-    accent: '#6fe7ff',
+    accent: '#879d55',
     tagline: '',
     stats: {
       level: nonNegInt(s.level, 0, 100_000),
@@ -312,6 +459,7 @@ export function createLobbySettings(roomId: string, rules: GameRules, input?: un
     enabledMods: [],
     minLevel: 0,
     maxPlayers: 8,
+    speed: 1,
     revision: 0,
   };
   return applyLobbySettingsInput(base, input);
@@ -328,6 +476,7 @@ export function applyLobbySettingsInput(current: LobbySettings, input: unknown):
     enabledMods,
     minLevel: finiteInt(patch.minLevel, current.minLevel, 0, LOBBY_LIMITS.minLevelMax),
     maxPlayers: finiteInt(patch.maxPlayers, current.maxPlayers, LOBBY_LIMITS.maxPlayersMin, LOBBY_LIMITS.maxPlayersMax),
+    speed: patch.speed !== undefined ? sanitizeSpeed(patch.speed, current.speed) : current.speed,
     revision: current.revision + 1,
   };
 }
@@ -395,6 +544,7 @@ function parsePlayerInfo(raw: unknown): PlayerInfo | null {
     name: card.username,
     ...(raw.host ? { host: true } : {}),
     card,
+    permissions: sanitizePermissionMap(raw.permissions),
   };
 }
 
@@ -438,6 +588,7 @@ function parseSettings(raw: unknown, fallbackRules: GameRules): LobbySettings {
     enabledMods: sanitizeEnabledMods(raw.enabledMods),
     minLevel: finiteInt(raw.minLevel, 0, 0, LOBBY_LIMITS.minLevelMax),
     maxPlayers: finiteInt(raw.maxPlayers, 8, LOBBY_LIMITS.maxPlayersMin, LOBBY_LIMITS.maxPlayersMax),
+    speed: sanitizeSpeed(raw.speed, 1),
     revision: Math.max(1, finiteInt(raw.revision, 1, 1, 1_000_000_000)),
   };
   return merged;
@@ -516,6 +667,28 @@ export function parseClientMessage(raw: unknown): ClientMessage | null {
     if (!isRecord(raw.settings)) return null;
     return { type: 'updateLobby', settings: raw.settings as LobbySettingsInput };
   }
+  if (raw.type === 'setSpeed') {
+    const speed = parseGameSpeed(raw.speed);
+    return speed === null ? null : { type: 'setSpeed', speed };
+  }
+  if (raw.type === 'adminLogin') {
+    if (typeof raw.password !== 'string') return null;
+    return { type: 'adminLogin', password: raw.password.slice(0, 128) };
+  }
+  if (raw.type === 'adminLogout') {
+    return { type: 'adminLogout' };
+  }
+  if (raw.type === 'adminUpdateConfig') {
+    if (!isRecord(raw.config)) return null;
+    return { type: 'adminUpdateConfig', config: raw.config as ServerConfigInput };
+  }
+  if (raw.type === 'adminSetUserPermissions') {
+    const username = cleanText(raw.username, LOBBY_LIMITS.usernameMax);
+    if (!username) return null;
+    if (raw.permissions === null) return { type: 'adminSetUserPermissions', username, permissions: null };
+    if (!isRecord(raw.permissions)) return null;
+    return { type: 'adminSetUserPermissions', username, permissions: sanitizePermissionPatch(raw.permissions) };
+  }
   if (raw.type === 'lobbyChat') {
     const text = sanitizeChatText(raw.text);
     if (!text) return null;
@@ -567,6 +740,46 @@ export function parseServerMessage(raw: unknown): ServerMessage | null {
     if (!lobby) return null;
     const rules = isRecord(raw.rules) ? normalizeRules(raw.rules as Partial<GameRules>) : lobby.settings.rules;
     return { type: 'gameStart', rules, lobby: { ...lobby, phase: 'playing' } };
+  }
+  if (raw.type === 'speed') {
+    const speed = parseGameSpeed(raw.speed);
+    return speed === null ? null : { type: 'speed', speed };
+  }
+  if (raw.type === 'adminState') {
+    const config = normalizeServerConfig(raw.config);
+    const rooms: AdminRoomInfo[] = [];
+    if (Array.isArray(raw.rooms)) {
+      for (const item of raw.rooms) {
+        if (!isRecord(item)) continue;
+        const id = typeof item.id === 'string' ? item.id : '';
+        if (!id) continue;
+        const players: AdminPlayerInfo[] = [];
+        if (Array.isArray(item.players)) {
+          for (const p of item.players) {
+            if (!isRecord(p) || typeof p.id !== 'string') continue;
+            const fallbackName = cleanText(p.name, LOBBY_LIMITS.usernameMax) || 'Player';
+            const pc = p.card !== undefined ? sanitizePlayerCard(p.card, fallbackName) : createDefaultPlayerCard(fallbackName);
+            const lvl = nonNegInt(isRecord(p.card) && isRecord(p.card.stats) ? p.card.stats.level : p.level, 0, 100_000);
+            players.push({
+              id: p.id,
+              name: pc.username,
+              level: lvl,
+              ...(p.host ? { host: true } : {}),
+              permissions: sanitizePermissionMap(p.permissions, ALL_PERMISSIONS),
+              ...(p.overridden ? { overridden: true } : {}),
+            });
+          }
+        }
+        rooms.push({
+          id,
+          name: cleanText(item.name, LOBBY_LIMITS.nameMax) || `Room ${id}`,
+          phase: item.phase === 'playing' ? 'playing' : 'lobby',
+          speed: sanitizeSpeed(item.speed, 1),
+          players,
+        });
+      }
+    }
+    return { type: 'adminState', config, rooms };
   }
   if (raw.type === 'state') {
     if (!isRecord(raw.snapshot)) return null;

@@ -588,6 +588,7 @@ export class GameSession {
   private remoteCameraReady = false;
   private lastConnectionStatus: ConnectionInfo['status'] | null = null;
   private lastConnectionError: string | undefined;
+  private lastConnectionMeta = '';
 
   paused = false;
   speed = 1;
@@ -768,14 +769,38 @@ export class GameSession {
 
   private handleControllerUpdate(): void {
     const conn = this.controller.connection();
-    if (conn && (conn.status !== this.lastConnectionStatus || conn.error !== this.lastConnectionError)) {
-      const prev = this.lastConnectionStatus;
-      this.lastConnectionStatus = conn.status;
-      this.lastConnectionError = conn.error;
-      if (conn.status === 'connected' && prev === 'connecting') {
-        this.pushToast(`Connected to room ${conn.roomId}`, 'good');
-      } else if ((conn.status === 'error' || conn.status === 'disconnected') && conn.error) {
-        this.pushToast(conn.error, 'bad');
+    let metaChanged = false;
+    if (conn) {
+      const prevError = this.lastConnectionError;
+      if (conn.status !== this.lastConnectionStatus || conn.error !== prevError) {
+        const prev = this.lastConnectionStatus;
+        this.lastConnectionStatus = conn.status;
+        this.lastConnectionError = conn.error;
+        if (conn.status === 'connected' && prev === 'connecting') {
+          this.pushToast(`Connected to room ${conn.roomId}`, 'good');
+        } else if ((conn.status === 'error' || conn.status === 'disconnected') && conn.error) {
+          this.pushToast(conn.error, 'bad');
+        } else if (conn.status === 'connected' && conn.error && conn.error !== prevError) {
+          // Server rejected a lobby/speed request (for example a missing permission).
+          this.pushToast(conn.error, 'bad');
+        }
+      }
+      const meta = [
+        conn.status,
+        conn.phase,
+        conn.speed,
+        conn.playerId,
+        conn.roomId,
+        conn.lobby?.phase ?? '',
+        conn.lobby?.settings.revision ?? -1,
+        conn.lobby?.players.length ?? 0,
+        conn.lobby?.chat.length ?? 0,
+        conn.error ?? '',
+        JSON.stringify(conn.permissions),
+      ].join('|');
+      if (meta !== this.lastConnectionMeta) {
+        this.lastConnectionMeta = meta;
+        metaChanged = true;
       }
     }
     if (this.controller.mode === 'client' && !this.remoteCameraReady && !this.sim.deploying) {
@@ -785,8 +810,11 @@ export class GameSession {
         this.renderer.setCameraState(base.x + base.w / 2, base.y + base.h / 2, mobileLayout() ? 1.12 : 1);
       }
     }
-    this.emit();
+    // Authoritative snapshots arrive at 30 Hz; only rebuild React state for them at ~10 Hz.
+    // Lobby/permission/phase/speed changes and server events still update immediately.
+    if (metaChanged || !conn || conn.phase !== 'playing' || performance.now() - this.lastEmit >= 95) this.emit();
   }
+
 
   private emit(): void {
     this.lastEmit = performance.now();
@@ -837,6 +865,7 @@ export class GameSession {
       }
       if (steps >= 12) this.accumulator = 0;
     }
+    if (!this.controller.local) this.controller.advance(dt);
     this.updateAutoWave(dt);
 
     const events = this.controller.drainEvents();
@@ -1995,6 +2024,10 @@ export class GameSession {
   // -------------------------------------------------------------------------
 
   togglePause(): void {
+    if (!this.controller.local) {
+      this.deny('Pause is solo-only — multiplayer matches run continuously');
+      return;
+    }
     if (this.sim.status !== 'playing' || this.sim.deploying || this.modal === 'summary') return;
     this.paused = !this.paused;
     this.audio.play('ui');
@@ -2003,9 +2036,18 @@ export class GameSession {
 
   setSpeed(speed: number): void {
     if (this.sim.status !== 'playing' || this.sim.deploying) return;
-    this.speed = Math.max(1, Math.min(3, speed));
-    this.paused = false;
-    this.audio.play('ui');
+    const next = Math.max(1, Math.min(3, Math.round(Number.isFinite(speed) ? speed : 1)));
+    if (this.controller.local) {
+      this.speed = next;
+      this.paused = false;
+      this.audio.play('ui');
+      this.emitNow();
+      return;
+    }
+    // Multiplayer: speed is shared with the whole room and authorised by the server.
+    if (this.controller.connection()?.phase !== 'playing') return;
+    if (this.controller.setGameSpeed(next)) this.audio.play('ui');
+    else this.deny('Could not change the shared game speed');
     this.emitNow();
   }
 
@@ -3164,8 +3206,8 @@ export class GameSession {
       enemiesAlive: sim.enemies.size,
       status: sim.status,
       rules: sim.rules,
-      paused: sim.deploying ? false : this.isPaused(),
-      speed: this.speed,
+      paused: this.controller.local && !sim.deploying ? this.isPaused() : false,
+      speed: this.controller.local ? this.speed : this.controller.connection()?.speed ?? 1,
       autoWaves: this.autoWaves,
       autoWaveIn: this.autoWaves && !sim.deploying && !sim.waveActive && sim.status === 'playing' ? Math.max(0, this.autoWaveIn) : 0,
       touchMode: this.ghostConfirmMode,

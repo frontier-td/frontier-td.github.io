@@ -16,6 +16,7 @@ import { LOBBY_ART } from '../common/lobbyArt';
 import { LobbyPlay } from '../LobbyPlay/LobbyPlay';
 import { ServiceRecordDialog } from '../ServiceRecordDialog/ServiceRecordDialog';
 import {
+  IconGlobe,
   IconMods,
   IconPlay,
   IconResearch,
@@ -29,6 +30,7 @@ const ChallengesScreen = lazy(() => import('../ChallengesScreen/ChallengesScreen
 const ResearchScreen = lazy(() => import('../ResearchScreen/ResearchScreen').then((module) => ({ default: module.ResearchScreen })));
 const ModsScreen = lazy(() => import('../ModsScreen/ModsScreen').then((module) => ({ default: module.ModsScreen })));
 const SettingsScreen = lazy(() => import('../SettingsScreen/SettingsScreen').then((module) => ({ default: module.SettingsScreen })));
+const ServerSettingsScreen = lazy(() => import('../ServerSettingsScreen/ServerSettingsScreen').then((module) => ({ default: module.ServerSettingsScreen })));
 const ModStudio = lazy(() => import('../ModStudio/ModStudio').then((module) => ({ default: module.ModStudio })));
 
 interface MainMenuProps {
@@ -45,6 +47,7 @@ const NAV_ICONS: Record<LobbySection, typeof IconPlay> = {
   challenges: IconTrophy,
   research: IconResearch,
   mods: IconMods,
+  server: IconGlobe,
   settings: IconSettings,
 };
 
@@ -213,6 +216,17 @@ export function MainMenu({ save, saveLoading, onDeploy, onConnectMultiplayer, on
                 }
               >
                 <ModsScreen onOpenStudio={() => setStudioOpen(true)} />
+              </Suspense>
+            )}
+            {lobby.activeSection === 'server' && (
+              <Suspense
+                fallback={
+                  <div className="lobby-section-loading" role="status">
+                    Loading Server settings…
+                  </div>
+                }
+              >
+                <ServerSettingsScreen />
               </Suspense>
             )}
             {lobby.activeSection === 'settings' && (
