@@ -177,8 +177,9 @@ attachWebSocketServer(server as unknown as http.Server, (conn: WsConnection) => 
   conn.onClose = () => {
     if (joined) {
       const room = manager.roomOf(peerId);
-      manager.disconnect(peerId);
-      if (room) console.log(`[room ${room.id}] ${peerId} left (${room.players.size} players)`);
+      // Hold the seat for a short reconnect grace window instead of kicking the player out.
+      manager.detach(peerId);
+      if (room) console.log(`[room ${room.id}] ${peerId} disconnected — seat held for reconnect`);
     } else {
       manager.disconnect(peerId);
     }

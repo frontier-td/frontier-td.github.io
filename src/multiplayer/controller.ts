@@ -56,6 +56,8 @@ export interface GameController {
   returnToLobby(): boolean;
   /** Requests a shared game-speed change (1×/2×/3×) in multiplayer; no-op locally. */
   setGameSpeed(speed: number): boolean;
+  /** Manually retries a dropped connection/reconnect attempt immediately. */
+  retryConnection(): boolean;
   setRejectHandler(handler: (action: PlayerAction, result: ActionResult) => void): void;
   dispose(): void;
 }
@@ -125,6 +127,10 @@ export class LocalController implements GameController {
     return false;
   }
 
+  retryConnection(): boolean {
+    return false;
+  }
+
   setRejectHandler(_handler: (action: PlayerAction, result: ActionResult) => void): void {
     // Local actions never get rejected asynchronously.
   }
@@ -138,11 +144,23 @@ export class LocalController implements GameController {
 // Remote (client) controller
 // ---------------------------------------------------------------------------
 
+export interface RemoteReconnectOptions {
+  /** Delay before the first reconnect attempt (default 600 ms); doubles per attempt. */
+  baseDelayMs?: number;
+  /** Maximum backoff delay between attempts (default 4000 ms). */
+  maxDelayMs?: number;
+  /** Attempts before giving up with a manual-retry error (default 15). */
+  maxAttempts?: number;
+}
+
 export interface RemoteControllerOptions {
   rules: GameRules;
   network: NetworkOptions;
   /** Injectable transport (tests); defaults to a browser WebSocket. */
   transport?: GameTransport;
+  /** Creates a fresh transport for each reconnect attempt (overrides transport). */
+  createTransport?: () => GameTransport;
+  reconnect?: RemoteReconnectOptions;
 }
 
 export class RemoteController implements GameController {
@@ -151,7 +169,18 @@ export class RemoteController implements GameController {
   readonly sim: Simulation;
 
   private readonly network: NetworkOptions;
-  private readonly transport: GameTransport;
+  private readonly makeTransport: () => GameTransport;
+  private readonly reuseTransport: boolean;
+  private readonly reconnectBaseDelayMs: number;
+  private readonly reconnectMaxDelayMs: number;
+  private readonly reconnectMaxAttempts: number;
+  private transport: GameTransport | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectAttempt = 0;
+  private terminal = false;
+  private everJoined = false;
+  private resumeOnConnect = false;
+  private resumeToken: string | null = null;
   private readonly listeners = new Set<() => void>();
   private readonly pending = new Map<number, PlayerAction>();
   private serverEvents: SimEvent[] = [];
@@ -186,12 +215,75 @@ export class RemoteController implements GameController {
       speed: 1,
       permissions: { ...DEFAULT_PLAYER_PERMISSIONS },
     };
-    this.transport = options.transport ?? createWebSocketTransport(options.network.url);
-    this.transport.onOpen = () => this.sendJoin();
-    this.transport.onMessage = (text) => this.handleServerText(text);
-    this.transport.onClose = (closeInfo) => this.handleClose(closeInfo);
-    this.transport.onError = (message) => this.handleTransportError(message);
-    this.transport.connect();
+    const injected = options.transport;
+    this.reuseTransport = Boolean(injected) && !options.createTransport;
+    this.makeTransport = options.createTransport ?? (injected ? () => injected : () => createWebSocketTransport(options.network.url));
+    const rc = options.reconnect ?? {};
+    this.reconnectBaseDelayMs = Math.max(5, Number.isFinite(rc.baseDelayMs) ? Number(rc.baseDelayMs) : 600);
+    this.reconnectMaxDelayMs = Math.max(this.reconnectBaseDelayMs, Number.isFinite(rc.maxDelayMs) ? Number(rc.maxDelayMs) : 4000);
+    this.reconnectMaxAttempts = Math.max(1, Math.floor(Number.isFinite(rc.maxAttempts) ? Number(rc.maxAttempts) : 15));
+    this.resumeToken = options.network.resumeId ?? null;
+    this.resumeOnConnect = Boolean(options.network.resumeId);
+    this.openTransport();
+  }
+
+  private openTransport(): void {
+    if (!this.reuseTransport && this.transport) {
+      const old = this.transport;
+      this.transport = null;
+      try {
+        old.close();
+      } catch {
+        // already closed
+      }
+    }
+    let t: GameTransport;
+    try {
+      t = this.makeTransport();
+    } catch (error) {
+      this.handleTransportError(error instanceof Error ? error.message : 'Could not open connection');
+      return;
+    }
+    this.transport = t;
+    t.onOpen = () => {
+      if (this.disposed || this.terminal || this.transport !== t) return;
+      this.sendJoin();
+    };
+    t.onMessage = (text) => {
+      if (this.disposed || this.transport !== t) return;
+      this.handleServerText(text);
+    };
+    t.onClose = (closeInfo) => {
+      if (this.disposed || this.transport !== t) return;
+      this.handleClose(closeInfo);
+    };
+    t.onError = (message) => {
+      if (this.disposed || this.transport !== t) return;
+      this.handleTransportError(message);
+    };
+    try {
+      t.connect();
+    } catch (error) {
+      this.handleTransportError(error instanceof Error ? error.message : 'Could not open connection');
+    }
+  }
+
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  private resetExtrapolation(): void {
+    this.prevEnemyPos.clear();
+    this.prevProjectilePos.clear();
+    this.prevAircraftPos.clear();
+    this.enemyVel.clear();
+    this.projectileVel.clear();
+    this.aircraftVel.clear();
+    this.lastStateAt = 0;
+    this.extrapolatedMs = 0;
   }
 
   private sendJoin(): void {
@@ -199,11 +291,13 @@ export class RemoteController implements GameController {
       this.network.playerCard ?? createDefaultPlayerCard(this.network.playerName ?? 'DemoPlayer'),
       this.network.playerName ?? 'Player',
     );
+    const resuming = Boolean(this.resumeOnConnect && this.resumeToken);
+    const roomId = this.everJoined ? this.info.roomId : this.network.roomId;
     const message: ClientMessage = {
       type: 'join',
       version: PROTOCOL_VERSION,
-      ...(this.network.roomId ? { roomId: this.network.roomId } : {}),
-      ...(this.network.createRules
+      ...(roomId ? { roomId } : {}),
+      ...(!resuming && !this.everJoined && this.network.createRules
         ? {
             create: {
               rules: this.network.createRules,
@@ -211,9 +305,9 @@ export class RemoteController implements GameController {
             },
           }
         : {}),
-      player: { name: card.username, card },
+      player: { name: card.username, card, ...(resuming && this.resumeToken ? { resume: this.resumeToken } : {}) },
     };
-    this.transport.send(JSON.stringify(message));
+    this.transport?.send(JSON.stringify(message));
   }
 
   private notify(): void {
@@ -304,29 +398,37 @@ export class RemoteController implements GameController {
     switch (message.type) {
       case 'welcome': {
         if (message.version !== PROTOCOL_VERSION) {
-          this.info.status = 'error';
-          this.info.error = `Server protocol v${message.version} is not compatible with v${PROTOCOL_VERSION}`;
-          this.notify();
-          this.transport.close();
+          this.failTerminal('version_mismatch', `Server protocol v${message.version} is not compatible with v${PROTOCOL_VERSION}`);
           return;
         }
+        this.everJoined = true;
+        this.resumeOnConnect = true;
+        if (message.resumeToken) this.resumeToken = message.resumeToken;
+        this.clearReconnectTimer();
+        this.reconnectAttempt = 0;
+        this.pending.clear();
+        this.terminal = false;
         this.info.roomId = message.roomId;
         this.info.playerId = message.playerId;
         this.applyLobbyInfo(message.lobby);
         this.info.status = 'connected';
         this.info.error = undefined;
+        this.info.errorCode = undefined;
+        this.info.reconnectAttempt = undefined;
         this.notify();
         break;
       }
       case 'lobby': {
         this.applyLobbyInfo(message.lobby);
         this.info.error = undefined;
+        this.info.errorCode = undefined;
         this.notify();
         break;
       }
       case 'gameStart': {
         this.applyLobbyInfo({ ...message.lobby, phase: 'playing' });
         this.info.error = undefined;
+        this.info.errorCode = undefined;
         this.notify();
         break;
       }
@@ -354,9 +456,11 @@ export class RemoteController implements GameController {
           }
           this.info.status = 'connected';
           this.info.error = undefined;
+          this.info.errorCode = undefined;
           this.notify();
         } catch {
           this.info.status = 'error';
+          this.info.errorCode = 'bad_state';
           this.info.error = 'Failed to apply state received from the server';
           this.notify();
         }
@@ -381,10 +485,12 @@ export class RemoteController implements GameController {
       }
       case 'error': {
         this.info.error = message.message;
+        this.info.errorCode = message.code;
         if (message.fatal) {
-          this.info.status = 'error';
-          this.notify();
+          this.failTerminal(message.code, message.message);
+          return;
         }
+        this.notify();
         break;
       }
       case 'pong':
@@ -394,23 +500,65 @@ export class RemoteController implements GameController {
     }
   }
 
-  private handleClose(closeInfo?: { code?: number; reason?: string }): void {
-    if (this.disposed) return;
-    if (this.info.status !== 'error') this.info.status = 'disconnected';
-    if (!this.info.error) {
-      const reason = closeInfo?.reason?.trim();
-      this.info.error = reason ? `Disconnected: ${reason}` : 'Disconnected from server';
-    }
+  private failTerminal(code: string, message: string): void {
+    this.terminal = true;
+    this.clearReconnectTimer();
+    this.info.status = 'error';
+    this.info.error = message;
+    this.info.errorCode = code;
+    this.info.reconnectAttempt = undefined;
     this.notify();
+    const t = this.transport;
+    try {
+      t?.close();
+    } catch {
+      // already closed
+    }
+  }
+
+  private handleClose(closeInfo?: { code?: number; reason?: string }): void {
+    if (this.disposed || this.terminal) return;
+    this.pending.clear();
+    this.resetExtrapolation();
+    const reason = closeInfo?.reason?.trim();
+    const detail = reason || (closeInfo?.code ? `socket closed (${closeInfo.code})` : undefined);
+    this.scheduleReconnect(detail);
   }
 
   private handleTransportError(message: string): void {
-    if (this.disposed) return;
-    if (this.info.status !== 'connected') {
+    if (this.disposed || this.terminal) return;
+    // A socket error is normally followed by a close event; only schedule here if we are not connected yet.
+    if (this.info.status === 'connected') return;
+    this.scheduleReconnect(`connection error: ${message}`);
+  }
+
+  private scheduleReconnect(detail?: string): void {
+    if (this.disposed || this.terminal || this.reconnectTimer !== null) return;
+    if (this.reconnectAttempt >= this.reconnectMaxAttempts) {
+      this.terminal = true;
       this.info.status = 'error';
-      this.info.error = `Connection failed: ${message}`;
+      this.info.errorCode = 'reconnect_failed';
+      this.info.reconnectAttempt = undefined;
+      this.info.error = this.everJoined
+        ? `Lost connection to the room${detail ? ` (${detail})` : ''} — could not reconnect after ${this.reconnectMaxAttempts} attempts. The server or room may be gone; return to the menu to rejoin.`
+        : `Could not reach the server${detail ? ` (${detail})` : ''} after ${this.reconnectMaxAttempts} attempts. Check the address and that the host server is running.`;
       this.notify();
+      return;
     }
+    this.reconnectAttempt++;
+    this.info.status = 'reconnecting';
+    this.info.reconnectAttempt = this.reconnectAttempt;
+    this.info.errorCode = undefined;
+    const lead = this.everJoined ? 'Connection lost' : 'Could not reach the server';
+    const suffix = detail ? ` (${detail})` : '';
+    this.info.error = `${lead}${suffix}. Reconnecting — attempt ${this.reconnectAttempt}/${this.reconnectMaxAttempts}…`;
+    this.notify();
+    const delay = Math.min(this.reconnectMaxDelayMs, this.reconnectBaseDelayMs * Math.pow(2, this.reconnectAttempt - 1));
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (this.disposed || this.terminal) return;
+      this.openTransport();
+    }, delay);
   }
 
   dispatch(action: PlayerAction): ActionResult {
@@ -421,7 +569,9 @@ export class RemoteController implements GameController {
       const reason =
         this.info.status === 'connecting'
           ? 'Connecting to server…'
-          : this.info.error ?? 'Not connected to a server';
+          : this.info.status === 'reconnecting'
+            ? 'Connection lost — reconnecting to the room…'
+            : this.info.error ?? 'Not connected to a server';
       return { ok: false, reason };
     }
     // Responsive prediction: validate/apply to the shadow state for immediate UI feedback.
@@ -430,9 +580,9 @@ export class RemoteController implements GameController {
     (this.sim as unknown as { events: SimEvent[] }).events = [];
     if (!prediction.ok) return prediction;
     const seq = ++this.seq;
-    this.pending.set(seq, action);
     const envelope: ClientMessage = { type: 'action', seq, action };
-    this.transport.send(JSON.stringify(envelope));
+    if (!this.sendRaw(envelope)) return { ok: false, reason: 'Connection lost — could not send the action' };
+    this.pending.set(seq, action);
     return prediction;
   }
 
@@ -500,14 +650,20 @@ export class RemoteController implements GameController {
     };
   }
 
-  private sendLobbyEnvelope(message: ClientMessage): boolean {
-    if (this.disposed || this.info.status !== 'connected' || this.info.phase !== 'lobby') return false;
+  private sendRaw(message: ClientMessage): boolean {
+    const t = this.transport;
+    if (this.disposed || !t || this.info.status !== 'connected') return false;
     try {
-      this.transport.send(JSON.stringify(message));
+      t.send(JSON.stringify(message));
       return true;
     } catch {
       return false;
     }
+  }
+
+  private sendLobbyEnvelope(message: ClientMessage): boolean {
+    if (this.info.phase !== 'lobby') return false;
+    return this.sendRaw(message);
   }
 
   updateLobbySettings(settings: LobbySettingsInput): boolean {
@@ -516,13 +672,8 @@ export class RemoteController implements GameController {
 
   sendLobbyChat(text: string, kind: 'text' | 'preset' = 'text'): boolean {
     // Room chat is allowed both in the pre-game lobby and during the match.
-    if (this.disposed || this.info.status !== 'connected' || this.info.phase === null) return false;
-    try {
-      this.transport.send(JSON.stringify({ type: 'lobbyChat', text, kind } satisfies ClientMessage));
-      return true;
-    } catch {
-      return false;
-    }
+    if (this.info.phase === null) return false;
+    return this.sendRaw({ type: 'lobbyChat', text, kind });
   }
 
   updatePlayerCard(card: PlayerCardInfo): boolean {
@@ -535,38 +686,38 @@ export class RemoteController implements GameController {
     if (this.info.phase === 'playing') {
       // Rematch request: only meaningful once the current match has finished; the server checks permission.
       if (this.sim.status === 'playing') return false;
-      try {
-        this.transport.send(JSON.stringify({ type: 'startGame' } satisfies ClientMessage));
-        return true;
-      } catch {
-        return false;
-      }
+      return this.sendRaw({ type: 'startGame' });
     }
     if (settings && !this.sendLobbyEnvelope({ type: 'updateLobby', settings })) return false;
     return this.sendLobbyEnvelope({ type: 'startGame' });
   }
 
   returnToLobby(): boolean {
-    if (this.disposed || this.info.status !== 'connected' || this.info.phase !== 'playing') return false;
-    try {
-      this.transport.send(JSON.stringify({ type: 'returnToLobby' } satisfies ClientMessage));
-      return true;
-    } catch {
-      return false;
-    }
+    if (this.info.phase !== 'playing') return false;
+    return this.sendRaw({ type: 'returnToLobby' });
   }
 
   /** Requests a shared speed change; the server authorises via the changeSpeed permission and broadcasts to everyone. */
   setGameSpeed(speed: number): boolean {
     const next = parseGameSpeed(speed);
-    if (next === null) return false;
-    if (this.disposed || this.info.status !== 'connected' || this.info.phase === null) return false;
-    try {
-      this.transport.send(JSON.stringify({ type: 'setSpeed', speed: next } satisfies ClientMessage));
-      return true;
-    } catch {
-      return false;
-    }
+    if (next === null || this.info.phase === null) return false;
+    return this.sendRaw({ type: 'setSpeed', speed: next });
+  }
+
+  retryConnection(): boolean {
+    if (this.disposed) return false;
+    if (this.info.status === 'connected' || this.info.status === 'connecting') return false;
+    if (this.terminal && this.info.errorCode !== 'reconnect_failed') return false;
+    this.clearReconnectTimer();
+    this.terminal = false;
+    this.reconnectAttempt = 1;
+    this.info.status = 'reconnecting';
+    this.info.errorCode = undefined;
+    this.info.reconnectAttempt = 1;
+    this.info.error = this.everJoined ? 'Reconnecting to the room…' : 'Connecting to the server…';
+    this.notify();
+    this.openTransport();
+    return true;
   }
 
   setRejectHandler(handler: (action: PlayerAction, result: ActionResult) => void): void {
@@ -576,15 +727,26 @@ export class RemoteController implements GameController {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.clearReconnectTimer();
     this.pending.clear();
+    const t = this.transport;
+    this.transport = null;
+    if (t) {
+      if (this.info.status === 'connected') {
+        try {
+          t.send(JSON.stringify({ type: 'leave' } satisfies ClientMessage));
+        } catch {
+          // best-effort leave; socket may already be closing
+        }
+      }
+      try {
+        t.close();
+      } catch {
+        // already closed
+      }
+    }
     this.listeners.clear();
-    this.prevEnemyPos.clear();
-    this.prevProjectilePos.clear();
-    this.prevAircraftPos.clear();
-    this.enemyVel.clear();
-    this.projectileVel.clear();
-    this.aircraftVel.clear();
-    this.transport.close();
+    this.resetExtrapolation();
   }
 }
 

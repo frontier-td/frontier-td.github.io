@@ -134,14 +134,16 @@ function CardMessageRow({ msg, youId, hostId }: { msg: LobbyChatMessage; youId: 
 
 function PlayerRosterCard({ player, youId, hostId }: { player: PlayerInfo; youId: string | null; hostId: string | null }) {
   const c = player.card;
+  const offline = player.online === false;
   return (
-    <article className={`pgl-player ${player.id === hostId ? 'is-host' : ''} ${player.id === youId ? 'is-you' : ''}`}>
+    <article className={`pgl-player ${player.id === hostId ? 'is-host' : ''} ${player.id === youId ? 'is-you' : ''} ${offline ? 'is-offline' : ''}`}>
       <CardAvatar card={c} size="md" />
       <div className="pgl-player-main">
         <div className="pgl-player-top">
           <b style={{ color: c.accent }}>{c.username}</b>
           {player.id === hostId && <span className="pgl-badge host">HOST</span>}
           {player.id === youId && <span className="pgl-badge you">YOU</span>}
+          {offline && <span className="pgl-badge offline">RECONNECTING</span>}
           <span className="pgl-badge level">LV {c.stats.level}</span>
         </div>
         {c.tagline && <em className="pgl-player-tagline">{c.tagline}</em>}
@@ -162,6 +164,7 @@ export interface PreGameLobbyProps {
   onStartGame: (settings?: LobbySettingsInput) => void;
   onSendChat: (text: string, kind?: 'text' | 'preset') => void;
   onUpdateCard: (card: PlayerCardInfo) => void;
+  onRetry: () => void;
   onExit: () => void;
 }
 
@@ -169,7 +172,7 @@ export interface PreGameLobbyProps {
  * Simple pre-game lobby: roster + Start button on the main screen.
  * Chat, the player-card editor and match settings live in focused sheets behind buttons.
  */
-export function PreGameLobby({ conn, onUpdateSettings, onStartGame, onSendChat, onUpdateCard, onExit }: PreGameLobbyProps) {
+export function PreGameLobby({ conn, onUpdateSettings, onStartGame, onSendChat, onUpdateCard, onRetry, onExit }: PreGameLobbyProps) {
   const lobby = conn.lobby;
   const lobbyId = lobby?.id ?? null;
   const settingsRevision = lobby?.settings.revision ?? -1;
@@ -249,16 +252,23 @@ export function PreGameLobby({ conn, onUpdateSettings, onStartGame, onSendChat, 
   }, [lobby, conn.phase, conn.status]);
 
   if (!lobby || conn.status !== 'connected') {
+    const reconnecting = conn.status === 'reconnecting';
+    const inRoom = Boolean(conn.roomId);
     const title =
-      conn.status === 'connecting' || !conn.phase
-        ? conn.status === 'error'
-          ? 'Could not join lobby'
-          : 'Connecting to lobby…'
-        : conn.status === 'disconnected'
-          ? 'Disconnected from server'
-          : conn.status === 'error'
-            ? 'Multiplayer error'
-            : 'Loading lobby…';
+      conn.status === 'error'
+        ? inRoom
+          ? 'Disconnected from lobby'
+          : 'Could not join lobby'
+        : reconnecting
+          ? inRoom
+            ? 'Reconnecting to lobby…'
+            : 'Connecting to lobby…'
+          : conn.status === 'connecting' || !conn.phase
+            ? 'Connecting to lobby…'
+            : conn.status === 'disconnected'
+              ? 'Disconnected from server'
+              : 'Loading lobby…';
+    const canRetry = reconnecting || conn.status === 'disconnected' || conn.errorCode === 'reconnect_failed';
     return (
       <section className="pgl-root pgl-root-wait" aria-label="Pre-game lobby connection">
         <div className="pgl-wait-card panel-frame" role="status">
@@ -271,12 +281,26 @@ export function PreGameLobby({ conn, onUpdateSettings, onStartGame, onSendChat, 
               <span>{conn.error}</span>
             </div>
           )}
-          {conn.status === 'connecting' && (
+          {reconnecting && (
+            <p className="pgl-wait-hint">
+              {inRoom
+                ? 'Your seat and host settings are held for a short grace period — the lobby resumes automatically when the connection returns.'
+                : 'Trying to reach the server automatically — this retries a few times, or use Retry now.'}
+            </p>
+          )}
+          {(conn.status === 'connecting' || (reconnecting && !inRoom)) && (
             <p className="pgl-wait-hint">
               Contacting the server… If this hangs, check that the host is running <code>npm run server</code> and that the server address is reachable. Because the web app is served over HTTPS, browsers require a <code>wss://</code> address (enable TLS on the server or use a TLS tunnel/reverse proxy).
             </p>
           )}
-          <button type="button" className="btn secondary" onClick={onExit}>Back to main menu</button>
+          <div className="pgl-wait-actions">
+            {canRetry && (
+              <button type="button" className="btn primary" onClick={onRetry}>
+                {reconnecting ? 'Retry now' : 'Reconnect'}
+              </button>
+            )}
+            <button type="button" className="btn secondary" onClick={onExit}>Back to main menu</button>
+          </div>
         </div>
       </section>
     );

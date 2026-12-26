@@ -105,6 +105,7 @@ export function attachWebSocketServer(server: HttpServer, onConnection: (conn: W
       socket.setNoDelay?.(true);
       let buffer = Buffer.alloc(0);
       let closed = false;
+      let finished = false;
       let fragmented: Buffer[] = [];
       let fragmentedOpcode = 0;
 
@@ -138,7 +139,8 @@ export function attachWebSocketServer(server: HttpServer, onConnection: (conn: W
       };
 
       const finish = (): void => {
-        if (closed) return;
+        if (finished) return;
+        finished = true;
         closed = true;
         try {
           socket.destroy();

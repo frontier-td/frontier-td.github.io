@@ -2048,3 +2048,96 @@ body,
   .hud-center { gap: 5px; }
   .hud-metric { min-height: 41px; padding: 3px 8px; }
 }
+
+/* --- Connection loss / reconnect handling --- */
+.net-pill.status-reconnecting {
+  border-color: rgba(226, 205, 147, 0.5);
+  color: #f0dfb0;
+}
+.net-pill.status-reconnecting i {
+  background: #e2cd93;
+  box-shadow: 0 0 8px rgba(226, 205, 147, 0.8);
+}
+.conn-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 45;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgba(4, 6, 4, 0.66);
+  backdrop-filter: blur(3px);
+  pointer-events: auto;
+}
+.conn-card {
+  width: min(460px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 18px;
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-modal);
+  color: var(--text);
+}
+.conn-card h2 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 23px;
+  letter-spacing: 0.04em;
+  color: var(--text);
+}
+.conn-copy {
+  margin: 0;
+  color: #f0d3a4;
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.conn-progress {
+  height: 4px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--surface-soft);
+  border: 1px solid var(--border-soft);
+}
+.conn-progress i {
+  display: block;
+  width: 40%;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--green-highlight);
+  animation: connSlide 1.15s ease-in-out infinite;
+}
+@keyframes connSlide {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(260%); }
+}
+.conn-note {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.conn-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+.conn-actions .btn { min-height: 42px; }
+@media (max-width: 600px) {
+  .conn-overlay { padding: 10px; align-items: end; }
+  .conn-card {
+    width: 100%;
+    padding: 15px 12px calc(14px + var(--safe-bottom));
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  }
+  .conn-actions { flex-direction: column-reverse; }
+  .conn-actions .btn { width: 100%; min-height: 46px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .conn-progress i { animation: none; width: 100%; opacity: 0.7; }
+}

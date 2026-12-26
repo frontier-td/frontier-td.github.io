@@ -112,6 +112,24 @@ function buildHint(snap: Snapshot): { label: string; text: string } | null {
 }
 
 function NetPill({ conn }: { conn: ConnectionInfo }) {
+  const full =
+    conn.status === 'connected'
+      ? `ONLINE · ROOM ${conn.roomId ?? '—'}`
+      : conn.status === 'connecting'
+        ? 'CONNECTING…'
+        : conn.status === 'reconnecting'
+          ? `RECONNECTING${conn.reconnectAttempt ? ` · ${conn.reconnectAttempt}` : ''}…`
+          : conn.status === 'error'
+            ? 'OFFLINE'
+            : 'DISCONNECTED';
+  const compact =
+    conn.status === 'connected'
+      ? `${conn.roomId ?? '—'}${conn.players.length > 1 ? ` · ${conn.players.length}P` : ''}`
+      : conn.status === 'reconnecting'
+        ? `↻ ${conn.roomId ?? '—'}`
+        : conn.status === 'connecting'
+          ? '…'
+          : 'OFF';
   return (
     <span
       className={`net-pill status-${conn.status}`}
@@ -124,21 +142,56 @@ function NetPill({ conn }: { conn: ConnectionInfo }) {
     >
       <i aria-hidden="true" />
       <span className="net-pill-text">
-        <span className="net-pill-full">
-          {conn.status === 'connected'
-            ? `ONLINE · ROOM ${conn.roomId ?? '—'}`
-            : conn.status === 'connecting'
-              ? 'CONNECTING…'
-              : conn.status === 'error'
-                ? 'OFFLINE'
-                : 'DISCONNECTED'}
-        </span>
-        <span className="net-pill-compact">
-          {conn.status === 'connected' ? `${conn.roomId ?? '—'}${conn.players.length > 1 ? ` · ${conn.players.length}P` : ''}` : conn.status === 'connecting' ? '…' : 'OFF'}
-        </span>
+        <span className="net-pill-full">{full}</span>
+        <span className="net-pill-compact">{compact}</span>
       </span>
       {conn.status === 'connected' && conn.players.length > 0 && <em className="net-pill-full">{conn.players.length}P</em>}
     </span>
+  );
+}
+
+function ConnectionOverlay({ conn, onRetry, onLeave }: { conn: ConnectionInfo; onRetry: () => void; onLeave: () => void }) {
+  const reconnecting = conn.status === 'reconnecting';
+  const canRetry = reconnecting || conn.status === 'disconnected' || conn.errorCode === 'reconnect_failed';
+  const title = reconnecting
+    ? conn.roomId
+      ? 'Reconnecting to the room…'
+      : 'Connecting to the server…'
+    : conn.errorCode === 'reconnect_failed'
+      ? 'Connection lost'
+      : 'Disconnected';
+  return (
+    <div className="conn-overlay" role="alertdialog" aria-modal="true" aria-labelledby="conn-overlay-title" aria-describedby="conn-overlay-copy">
+      <div className="conn-card panel-frame">
+        <p className="overline">Multiplayer{conn.roomId ? ` · Room ${conn.roomId}` : ''}</p>
+        <h2 id="conn-overlay-title">{title}</h2>
+        <p id="conn-overlay-copy" className="conn-copy">
+          {conn.error ?? 'Connection to the server was lost.'}
+        </p>
+        {reconnecting && (
+          <div className="conn-progress" aria-hidden="true">
+            <i />
+          </div>
+        )}
+        <p className="conn-note">
+          {reconnecting
+            ? 'Live updates are paused while you are offline. The room keeps your seat for a short grace period — reconnecting resumes the same match.'
+            : conn.errorCode === 'reconnect_failed'
+              ? 'Live updates are paused while you are offline. Retry once your connection is back, or leave to return to the main menu.'
+              : 'The server restarted or this room closed, so your previous seat can no longer be restored. Leave to return to the menu and join or host a new room.'}
+        </p>
+        <div className="conn-actions">
+          <button type="button" className="btn ghost" onClick={onLeave}>
+            Leave room
+          </button>
+          {canRetry && (
+            <button type="button" className="btn primary" onClick={onRetry}>
+              Retry now
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -159,6 +212,10 @@ export function GameScreen({ rules, save, network, audio, onExit, onRestart }: G
   const lastChatCountRef = useRef<number | null>(null);
 
   // Track unread room chat while in a live multiplayer match; reset between rounds/lobby.
+  useEffect(() => {
+    if (snap?.connection && snap.connection.status !== 'connected') setMatchChatOpen(false);
+  }, [snap?.connection?.status]);
+
   useEffect(() => {
     const conn = snap?.connection;
     if (!conn || conn.phase !== 'playing') {
@@ -340,6 +397,11 @@ export function GameScreen({ rules, save, network, audio, onExit, onRestart }: G
     );
   }
 
+  const connectionOverlay =
+    snap.connection && snap.connection.phase === 'playing' && snap.connection.status !== 'connected' && snap.connection.status !== 'connecting' ? (
+      <ConnectionOverlay conn={snap.connection} onRetry={() => s.retryConnection()} onLeave={() => void s.quitToMenu(false)} />
+    ) : null;
+
   // -------------------------------------------------------------------------
   // Multiplayer pre-game lobby (connecting, lobby, join errors) — the persistent
   // battlefield container remains mounted underneath so the renderer survives the handoff.
@@ -348,6 +410,7 @@ export function GameScreen({ rules, save, network, audio, onExit, onRestart }: G
     return shell(
       <PreGameLobby
         conn={snap.connection}
+        onRetry={() => s.retryConnection()}
         onUpdateSettings={(settings) => {
           s.updateLobbySettings(settings);
         }}
@@ -463,6 +526,7 @@ export function GameScreen({ rules, save, network, audio, onExit, onRestart }: G
                 </div>
               ))}
             </div>
+            {connectionOverlay}
       </div>,
     );
   }
@@ -1088,6 +1152,7 @@ export function GameScreen({ rules, save, network, audio, onExit, onRestart }: G
             {communityView === 'studio' && <ModStudio onClose={() => setCommunityView(studioReturn === 'mods' ? 'mods' : 'none')} />}
           </Suspense>
         )}
+        {connectionOverlay}
     </>,
   );
 }

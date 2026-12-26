@@ -54,6 +54,12 @@ export interface RoomMember extends RoomPeer {
   host: boolean;
   name: string;
   card: PlayerCardInfo;
+  /** False while the socket is gone and the seat is held for reconnect. */
+  online: boolean;
+  /** Opaque token handed to the client in welcome and required to resume this seat. */
+  resumeToken: string;
+  /** Timestamp of the disconnect (null while online). */
+  disconnectedAt: number | null;
 }
 
 export interface GameRoomOptions {
@@ -114,6 +120,7 @@ export class GameRoom {
   private hostId: string | null = null;
   private emptySince: number | null = null;
   private chatSeq = 0;
+  private resumeSeq = 0;
 
   constructor(id: string, rules: GameRules, options: GameRoomOptions = {}) {
     this.id = id;
@@ -211,9 +218,15 @@ export class GameRoom {
       id: p.id,
       name: p.card.username,
       ...(p.id === this.hostId ? { host: true } : {}),
+      online: p.online,
       card: p.card,
       permissions: this.effectivePermissions(p),
     }));
+  }
+
+  private newResumeToken(): string {
+    this.resumeSeq++;
+    return `r${this.resumeSeq.toString(36)}${Math.random().toString(36).slice(2, 12)}`;
   }
 
   lobbyState(): LobbyState {
@@ -247,7 +260,15 @@ export class GameRoom {
     const isHost = this.hostId === null;
     if (isHost) this.hostId = peer.id;
     const card = sanitizePlayerCard(peer.card ?? { username: peer.name }, peer.name);
-    const member: RoomMember = { ...peer, name: card.username, card, host: isHost };
+    const member: RoomMember = {
+      ...peer,
+      name: card.username,
+      card,
+      host: isHost,
+      online: true,
+      resumeToken: this.newResumeToken(),
+      disconnectedAt: null,
+    };
     this.players.set(peer.id, member);
     if (this.phase === 'lobby') {
       this.systemChat(`${card.username} joined the lobby`);
@@ -263,6 +284,7 @@ export class GameRoom {
       players: this.playerInfos(),
       lobby: this.lobbyState(),
       snapshotRateHz: this.snapshotRateHz,
+      resumeToken: member.resumeToken,
     };
     this.sendTo(peer.id, welcome);
     // A joiner to a running match receives the current authoritative state immediately.
@@ -276,7 +298,7 @@ export class GameRoom {
     if (!leaving) return;
     this.players.delete(playerId);
     if (this.hostId === playerId) {
-      const next = this.players.values().next().value as RoomMember | undefined;
+      const next = (Array.from(this.players.values()).find((p) => p.online) ?? this.players.values().next().value) as RoomMember | undefined;
       this.hostId = next ? next.id : null;
       if (next) {
         next.host = true;
@@ -295,7 +317,7 @@ export class GameRoom {
 
   private sendTo(playerId: string, message: ServerMessage): void {
     const peer = this.players.get(playerId);
-    if (!peer) return;
+    if (!peer || !peer.online) return;
     try {
       peer.send(message);
     } catch {
@@ -305,12 +327,71 @@ export class GameRoom {
 
   private broadcast(message: ServerMessage): void {
     for (const peer of this.players.values()) {
+      if (!peer.online) continue;
       try {
         peer.send(message);
       } catch {
         // ignore per-peer transport errors
       }
     }
+  }
+
+  /** Marks a player offline while holding their seat for the reconnect grace window. */
+  detachPlayer(playerId: string, at = this.now()): boolean {
+    const member = this.players.get(playerId);
+    if (!member || !member.online) return false;
+    member.online = false;
+    member.disconnectedAt = at;
+    this.systemChat(`${member.card.username} lost connection — waiting for reconnect`);
+    this.broadcastLobby();
+    this.notifyChanged();
+    return true;
+  }
+
+  /** Reattaches a new socket to a held seat and replays welcome + authoritative state. */
+  resumePlayer(playerId: string, peer: RoomPeer, cardInput?: PlayerCardInfo): boolean {
+    const member = this.players.get(playerId);
+    if (!member) return false;
+    const wasOffline = !member.online;
+    const prevName = member.card.username;
+    const nextCard = cardInput ? sanitizePlayerCard(cardInput, prevName) : member.card;
+    member.card = nextCard;
+    member.name = nextCard.username;
+    member.send = peer.send;
+    member.online = true;
+    member.disconnectedAt = null;
+    if (this.phase === 'lobby' && nextCard.username !== prevName) this.systemChat(`${prevName} is now ${nextCard.username}`);
+    if (wasOffline) this.systemChat(`${nextCard.username} reconnected`);
+    const welcome: ServerMessage = {
+      type: 'welcome',
+      version: PROTOCOL_VERSION,
+      roomId: this.id,
+      playerId: member.id,
+      phase: this.phase,
+      rules: this.rules,
+      players: this.playerInfos(),
+      lobby: this.lobbyState(),
+      snapshotRateHz: this.snapshotRateHz,
+      resumeToken: member.resumeToken,
+      resumed: true,
+    };
+    this.sendTo(member.id, welcome);
+    if (this.phase === 'playing') this.sendStateTo(member.id, []);
+    this.broadcastLobby();
+    this.notifyChanged();
+    return true;
+  }
+
+  /** Removes seats whose reconnect grace period elapsed. */
+  pruneDisconnected(nowMs: number, graceMs: number): string[] {
+    const removed: string[] = [];
+    for (const [id, member] of Array.from(this.players.entries())) {
+      if (member.online || member.disconnectedAt === null) continue;
+      if (nowMs - member.disconnectedAt < graceMs) continue;
+      removed.push(id);
+      this.removePlayer(id);
+    }
+    return removed;
   }
 
   broadcastPlayers(): void {
@@ -542,6 +623,12 @@ export class GameRoom {
 
   tick(dtMs: number): void {
     if (this.players.size === 0 || this.phase !== 'playing') return;
+    // If every seat is temporarily offline, freeze the simulation until someone reconnects.
+    let anyOnline = false;
+    for (const member of this.players.values()) {
+      if (member.online) { anyOnline = true; break; }
+    }
+    if (!anyOnline) return;
     const dt = Math.max(0, Math.min(250, Number.isFinite(dtMs) ? dtMs : 0));
     this.accumulatorMs += dt * this.speed;
     const stepMs = FIXED_DT * 1000;
@@ -603,6 +690,8 @@ export interface RoomManagerOptions extends GameRoomOptions {
   adminPassword?: string;
   /** Called after admin config changes (used by the Node server to persist JSON). */
   onConfigChange?: (config: ServerConfig) => void;
+  /** How long a dropped player's seat is held for reconnect (default 90s). */
+  reconnectGraceMs?: number;
 }
 
 const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -615,18 +704,25 @@ function randomRoomId(): string {
 
 export class RoomManager {
   readonly rooms = new Map<string, GameRoom>();
+  /** connection peer id -> room id */
   private readonly peerRooms = new Map<string, string>();
+  /** connection peer id -> canonical room member id (differs after resuming on a new socket) */
+  private readonly peerSeats = new Map<string, string>();
+  /** `${roomId}:${memberId}` -> current connection peer id */
+  private readonly seatConnections = new Map<string, string>();
   private readonly adminPeers = new Set<string>();
   private readonly options: RoomManagerOptions;
   private readonly now: () => number;
   private serverConfig: ServerConfig;
   private readonly adminPassword: string;
+  private readonly reconnectGraceMs: number;
 
   constructor(options: RoomManagerOptions = {}) {
     this.options = options;
     this.now = options.now ?? Date.now;
     this.serverConfig = normalizeServerConfig(options.serverConfig ?? createDefaultServerConfig());
     this.adminPassword = typeof options.adminPassword === 'string' ? options.adminPassword : '';
+    this.reconnectGraceMs = Math.max(0, Number.isFinite(options.reconnectGraceMs) ? Number(options.reconnectGraceMs) : 90_000);
   }
 
   private newRoomId(): string {
@@ -663,6 +759,28 @@ export class RoomManager {
     }
     if (this.peerRooms.has(peer.id)) return { ok: false, code: 'already_joined', reason: 'Already in a room' };
     const card = sanitizePlayerCard(join.player?.card ?? { username: join.player?.name ?? peer.name ?? 'Player' }, join.player?.name ?? peer.name ?? 'Player');
+
+    // Reconnect: resume the same seat, host status and permissions if the token is still held.
+    const resumeToken = join.player?.resume;
+    if (resumeToken) {
+      const room = join.roomId
+        ? this.rooms.get(join.roomId)
+        : Array.from(this.rooms.values()).find((r) => Array.from(r.players.values()).some((m) => m.resumeToken === resumeToken));
+      if (!room) {
+        return {
+          ok: false,
+          code: 'room_not_found',
+          reason: join.roomId
+            ? `Room ${join.roomId} is no longer available — the server may have restarted`
+            : 'The room is no longer available — the server may have restarted',
+        };
+      }
+      const member = Array.from(room.players.values()).find((m) => m.resumeToken === resumeToken);
+      if (!member) {
+        return { ok: false, code: 'seat_expired', reason: 'Your previous seat is no longer available (reconnect window expired) — return to the menu to rejoin' };
+      }
+      return this.resumeSeat(peer, room, member.id, card);
+    }
 
     if (join.roomId) {
       const room = this.rooms.get(join.roomId);
@@ -707,13 +825,46 @@ export class RoomManager {
 
   private attach(peer: ManagerPeer, room: GameRoom, card: PlayerCardInfo): ConnectResult {
     this.peerRooms.set(peer.id, room.id);
+    this.peerSeats.set(peer.id, peer.id);
+    this.seatConnections.set(`${room.id}:${peer.id}`, peer.id);
     room.addPlayer({ id: peer.id, name: card.username, card, send: (message) => peer.send(message) });
     return { ok: true, room };
   }
 
+  private resumeSeat(peer: ManagerPeer, room: GameRoom, memberId: string, card: PlayerCardInfo): ConnectResult {
+    const seatKey = `${room.id}:${memberId}`;
+    const previousConn = this.seatConnections.get(seatKey);
+    if (previousConn && previousConn !== peer.id) {
+      // Take over from a stale/half-open socket for the same seat.
+      this.peerRooms.delete(previousConn);
+      this.peerSeats.delete(previousConn);
+      this.peers.delete(previousConn);
+    }
+    this.peerRooms.set(peer.id, room.id);
+    this.peerSeats.set(peer.id, memberId);
+    this.seatConnections.set(seatKey, peer.id);
+    const ok = room.resumePlayer(memberId, { id: peer.id, name: card.username, card, send: (message) => peer.send(message) }, card);
+    if (!ok) {
+      this.peerRooms.delete(peer.id);
+      this.peerSeats.delete(peer.id);
+      if (this.seatConnections.get(seatKey) === peer.id) this.seatConnections.delete(seatKey);
+      return { ok: false, code: 'seat_expired', reason: 'Your previous seat is no longer available — return to the menu to rejoin' };
+    }
+    return { ok: true, room };
+  }
+
+  private connectionOf(peerId: string): { room: GameRoom; memberId: string } | null {
+    const roomId = this.peerRooms.get(peerId);
+    if (!roomId) return null;
+    const room = this.rooms.get(roomId);
+    if (!room) return null;
+    const memberId = this.peerSeats.get(peerId) ?? peerId;
+    if (!room.players.has(memberId)) return null;
+    return { room, memberId };
+  }
+
   roomOf(peerId: string): GameRoom | undefined {
-    const id = this.peerRooms.get(peerId);
-    return id ? this.rooms.get(id) : undefined;
+    return this.connectionOf(peerId)?.room;
   }
 
   // -------------------------------------------------------------------------
@@ -803,28 +954,33 @@ export class RoomManager {
 
   /** Routes any client message (raw JSON or object) for a connected peer. */
   handleClientMessage(peerId: string, raw: unknown): void {
-    const room = this.roomOf(peerId);
-    if (!room || !room.players.has(peerId)) {
-      const peer = this.peerLookup(peerId);
-      peer?.send({ type: 'error', code: 'not_in_room', message: 'Join a room first', fatal: true });
-      return;
-    }
     let parsedJson: unknown = raw;
     if (typeof raw === 'string') {
       try {
         parsedJson = JSON.parse(raw);
       } catch {
-        room.sendError(peerId, 'bad_json', 'Malformed JSON message');
+        const target = this.connectionOf(peerId);
+        if (target) target.room.sendError(target.memberId, 'bad_json', 'Malformed JSON message');
+        else this.peerLookup(peerId)?.send({ type: 'error', code: 'bad_json', message: 'Malformed JSON message' });
         return;
       }
     }
     const message = parseClientMessage(parsedJson);
+    if (message?.type === 'leave') {
+      this.disconnect(peerId);
+      return;
+    }
+    const target = this.connectionOf(peerId);
+    if (!target) {
+      this.peerLookup(peerId)?.send({ type: 'error', code: 'not_in_room', message: 'Join a room first', fatal: true });
+      return;
+    }
     if (!message) {
-      room.sendError(peerId, 'bad_message', 'Malformed or unsupported message');
+      target.room.sendError(target.memberId, 'bad_message', 'Malformed or unsupported message');
       return;
     }
     if (message.type === 'join') return; // already joined
-    room.handleClientMessage(peerId, message);
+    target.room.handleClientMessage(target.memberId, message);
   }
 
   /** Optional map of peer senders so errors can be returned to unjoined peers. */
@@ -836,25 +992,48 @@ export class RoomManager {
     return this.peers.get(peerId);
   }
 
+  /** Explicit removal (clean leave, test teardown): frees the seat immediately. */
   disconnect(peerId: string): void {
     const wasAdmin = this.adminPeers.delete(peerId);
     const roomId = this.peerRooms.get(peerId);
+    const memberId = this.peerSeats.get(peerId) ?? peerId;
     this.peerRooms.delete(peerId);
+    this.peerSeats.delete(peerId);
     this.peers.delete(peerId);
+    const seatKey = roomId ? `${roomId}:${memberId}` : null;
+    if (seatKey && this.seatConnections.get(seatKey) === peerId) this.seatConnections.delete(seatKey);
     if (!roomId) {
       if (wasAdmin) this.broadcastAdminState();
       return;
     }
     const room = this.rooms.get(roomId);
     if (!room) return;
-    room.removePlayer(peerId);
+    room.removePlayer(memberId);
     // Keep empty rooms around briefly so a refresh/reconnect can rejoin; prune in tickAll.
+  }
+
+  /** Unexpected socket close: keeps the seat available for reconnect until the grace window expires. */
+  detach(peerId: string): void {
+    const wasAdmin = this.adminPeers.delete(peerId);
+    const roomId = this.peerRooms.get(peerId);
+    const memberId = this.peerSeats.get(peerId) ?? peerId;
+    this.peerRooms.delete(peerId);
+    this.peerSeats.delete(peerId);
+    this.peers.delete(peerId);
+    const seatKey = roomId ? `${roomId}:${memberId}` : null;
+    if (seatKey && this.seatConnections.get(seatKey) === peerId) this.seatConnections.delete(seatKey);
+    if (wasAdmin) this.broadcastAdminState();
+    if (!roomId) return;
+    const room = this.rooms.get(roomId);
+    if (!room || !room.players.has(memberId)) return;
+    room.detachPlayer(memberId);
   }
 
   tickAll(dtMs: number): void {
     const nowMs = this.now();
     for (const [id, room] of this.rooms) {
       room.tick(dtMs);
+      if (room.players.size > 0) room.pruneDisconnected(nowMs, this.reconnectGraceMs);
       if (room.shouldExpire(nowMs)) this.rooms.delete(id);
     }
   }

@@ -49,7 +49,7 @@ export function MatchChat({ conn, onSend, onClose }: MatchChatProps) {
         <header className="mc-head">
           <div>
             <p className="overline">Room {lobby.id}</p>
-            <h2>Room chat <em>{lobby.players.length} online</em></h2>
+            <h2>Room chat <em>{lobby.players.filter((p) => p.online !== false).length} online</em></h2>
           </div>
           <button type="button" className="icon-btn small" onClick={onClose} aria-label="Close room chat">
             <IconClose size={17} />

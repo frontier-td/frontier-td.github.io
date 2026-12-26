@@ -314,3 +314,23 @@ code, .pgl-hint code {
   .pgl-setting-grid { grid-template-columns: minmax(0, 1fr); }
   .pgl-preset-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* Disconnect / reconnect states in the lobby */
+.pgl-wait-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.pgl-badge.offline {
+  color: #f0d3a4;
+  border-color: var(--amber-line, rgba(196, 168, 95, 0.5));
+  background: rgba(196, 168, 95, 0.12);
+}
+.pgl-player.is-offline {
+  opacity: 0.72;
+  border-style: dashed;
+}
+@media (max-width: 600px) {
+  .pgl-wait-actions { flex-direction: column-reverse; }
+  .pgl-wait-actions .btn { width: 100%; min-height: 46px; }
+}

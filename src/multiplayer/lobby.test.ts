@@ -873,3 +873,356 @@ describe('post-match sync: rematch, return to lobby and in-match chat', () => {
     host.dispose();
   });
 });
+
+describe('disconnect recovery and seat resumption', () => {
+  const waitFor = async (check: () => boolean, timeoutMs = 2000): Promise<void> => {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      if (check()) return;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    throw new Error('waitFor timed out');
+  };
+
+  it('parses leave messages and welcome resume tokens', () => {
+    expect(parseClientMessage({ type: 'leave' })).toEqual({ type: 'leave' });
+    expect(parseClientMessage({ type: 'join', version: PROTOCOL_VERSION, player: { name: 'A', resume: 'short' } })).not.toHaveProperty('player.resume');
+    const token = 'rabc12345678';
+    expect(parseClientMessage({ type: 'join', version: PROTOCOL_VERSION, player: { name: 'A', resume: token } })).toMatchObject({ player: { resume: token } });
+    const welcome = parseServerMessage({
+      type: 'welcome',
+      version: PROTOCOL_VERSION,
+      roomId: 'ROOM1',
+      playerId: 'p1',
+      phase: 'playing',
+      rules: rules(),
+      players: [{ id: 'p1', name: 'A', online: false }],
+      lobby: { id: 'ROOM1' },
+      snapshotRateHz: 30,
+      resumeToken: token,
+      resumed: true,
+    }) as Extract<ServerMessage, { type: 'welcome' }> | null;
+    expect(welcome).toMatchObject({ resumeToken: token, resumed: true });
+    expect(welcome?.players[0].online).toBe(false);
+  });
+
+  it('holds seats for a grace window, freezes the sim when everyone is offline, and resumes host permissions + state', () => {
+    const clock = { t: 1000 };
+    const manager = new RoomManager({ snapshotRateHz: 30, now: () => clock.t, reconnectGraceMs: 5000 });
+    const hostMsgs: ServerMessage[] = [];
+    const guestMsgs: ServerMessage[] = [];
+    const created = manager.connect({ id: 'host', send: (m) => hostMsgs.push(m) }, {
+      type: 'join',
+      version: PROTOCOL_VERSION,
+      create: { rules: rules(), name: 'Recovery Room' },
+      player: { name: 'Host', card: cardFor('Host', 3) },
+    });
+    const room = created.room!;
+    const guestJoin = manager.connect({ id: 'guest', send: (m) => guestMsgs.push(m) }, {
+      type: 'join',
+      version: PROTOCOL_VERSION,
+      roomId: room.id,
+      player: { name: 'Guest', card: cardFor('Guest', 1) },
+    });
+    expect(guestJoin.ok).toBe(true);
+    const hostToken = (hostMsgs.find((m) => m.type === 'welcome') as Extract<ServerMessage, { type: 'welcome' }>).resumeToken!;
+    const guestToken = (guestMsgs.find((m) => m.type === 'welcome') as Extract<ServerMessage, { type: 'welcome' }>).resumeToken!;
+    expect(hostToken).toBeTruthy();
+    expect(guestToken).toBeTruthy();
+    expect(hostToken).not.toBe(guestToken);
+    expect(hostMsgs.find((m) => m.type === 'welcome')).toMatchObject({ resumeToken: hostToken });
+    expect(room.playerInfos().every((p) => p.online === true)).toBe(true);
+
+    expect(room.startGameFrom('host')).toBe(true);
+    expect(room.applyActionFrom('host', 1, { type: 'foundBase', x: -2, y: -2 }).ok).toBe(true);
+    for (let i = 0; i < 6; i++) manager.tickAll(50);
+    const before = room.sim.time;
+    expect(before).toBeGreaterThan(0);
+
+    // Guest socket drops: seat stays, marked offline, host still drives the sim.
+    manager.detach('guest');
+    expect(room.players.size).toBe(2);
+    expect(room.playerInfos().find((p) => p.id === 'guest')?.online).toBe(false);
+    expect(room.phase).toBe('playing');
+    expect(hostMsgs.some((m) => m.type === 'lobby' && m.lobby.players.some((p) => p.id === 'guest' && p.online === false))).toBe(true);
+    expect(room.lobbyState().chat.some((c) => c.text.includes('Guest lost connection'))).toBe(true);
+    for (let i = 0; i < 6; i++) manager.tickAll(50);
+    expect(room.sim.time).toBeGreaterThan(before);
+    expect(room.applyActionFrom('host', 2, { type: 'placeStructure', kind: 'turret', x: 2, y: 0, config: { frameId: 'sentry', weaponId: 'autocannon', modifierId: 'none', policy: 'closest' } }).ok).toBe(true);
+
+    // Host drops too: all seats offline freezes the authoritative simulation.
+    manager.detach('host');
+    const frozen = room.sim.time;
+    for (let i = 0; i < 10; i++) manager.tickAll(50);
+    expect(room.sim.time).toBe(frozen);
+    expect(manager.rooms.has(room.id)).toBe(true);
+
+    // Host resumes on a new socket: same canonical playerId, host status, permissions and immediate state.
+    const hostResumeMsgs: ServerMessage[] = [];
+    const resumedHost = manager.connect({ id: 'host-new', send: (m) => hostResumeMsgs.push(m) }, {
+      type: 'join',
+      version: PROTOCOL_VERSION,
+      roomId: room.id,
+      player: { name: 'Host', card: cardFor('Host', 3), resume: hostToken },
+    });
+    expect(resumedHost.ok).toBe(true);
+    const hostWelcome = hostResumeMsgs.find((m) => m.type === 'welcome') as Extract<ServerMessage, { type: 'welcome' }>;
+    expect(hostWelcome).toMatchObject({ playerId: 'host', roomId: room.id, resumed: true, phase: 'playing', resumeToken: hostToken });
+    expect(hostWelcome.lobby.hostId).toBe('host');
+    expect(hostWelcome.players.find((p) => p.id === 'host')).toMatchObject({ online: true, host: true, permissions: ALL_PERMISSIONS });
+    expect(hostResumeMsgs.some((m) => m.type === 'state')).toBe(true);
+    expect(room.players.get('host')?.online).toBe(true);
+    expect(room.hasPermission('host', 'startGame')).toBe(true);
+
+    // Actions over the resumed connection map to the canonical seat and the sim advances again.
+    manager.handleClientMessage('host-new', { type: 'action', seq: 3, action: { type: 'startWave' } });
+    expect(room.sim.waveActive).toBe(true);
+    expect(hostResumeMsgs.some((m) => m.type === 'actionResult' && m.seq === 3 && m.result.ok)).toBe(true);
+    for (let i = 0; i < 6; i++) manager.tickAll(50);
+    expect(room.sim.time).toBeGreaterThan(frozen);
+
+    // Guest resumes after the match progressed: gets the authoritative state incl. the turret placed while offline.
+    const guestResumeMsgs: ServerMessage[] = [];
+    const resumedGuest = manager.connect({ id: 'guest-new', send: (m) => guestResumeMsgs.push(m) }, {
+      type: 'join',
+      version: PROTOCOL_VERSION,
+      roomId: room.id,
+      player: { name: 'Guest', card: cardFor('Guest', 1), resume: guestToken },
+    });
+    expect(resumedGuest.ok).toBe(true);
+    const guestWelcome = guestResumeMsgs.find((m) => m.type === 'welcome') as Extract<ServerMessage, { type: 'welcome' }>;
+    expect(guestWelcome).toMatchObject({ playerId: 'guest', roomId: room.id, resumed: true, phase: 'playing', resumeToken: guestToken });
+    expect(guestWelcome.players.find((p) => p.id === 'guest')?.online).toBe(true);
+    expect(guestResumeMsgs.some((m) => m.type === 'state')).toBe(true);
+    expect(room.players.size).toBe(2);
+    expect(room.playerInfos().find((p) => p.id === 'guest')?.host).toBeUndefined();
+    expect(room.hasPermission('guest', 'startGame')).toBe(false);
+    expect(room.lobbyState().chat.some((c) => c.text.includes('Guest reconnected'))).toBe(true);
+
+    // A second resume for the same seat takes over a stale/half-open connection; tearing down the old one keeps the seat.
+    const takeoverMsgs: ServerMessage[] = [];
+    const takeover = manager.connect({ id: 'host-new2', send: (m) => takeoverMsgs.push(m) }, {
+      type: 'join',
+      version: PROTOCOL_VERSION,
+      roomId: room.id,
+      player: { name: 'Host', card: cardFor('Host', 3), resume: hostToken },
+    });
+    expect(takeover.ok).toBe(true);
+    expect(manager.roomOf('host-new')).toBeUndefined();
+    expect(manager.roomOf('host-new2')).toBe(room);
+    manager.detach('host-new');
+    expect(room.players.has('host')).toBe(true);
+    expect(room.players.get('host')?.online).toBe(true);
+
+    // Guest drops and the grace window expires: seat removed, token rejected.
+    manager.detach('guest-new');
+    expect(room.players.has('guest')).toBe(true);
+    clock.t += 5001;
+    manager.tickAll(16);
+    expect(room.players.has('guest')).toBe(false);
+    expect(room.players.size).toBe(1);
+    const expired = manager.connect({ id: 'guest-late', send: () => undefined }, {
+      type: 'join',
+      version: PROTOCOL_VERSION,
+      roomId: room.id,
+      player: { name: 'Guest', resume: guestToken },
+    });
+    expect(expired).toMatchObject({ ok: false, code: 'seat_expired' });
+
+    // Clean leave frees the seat immediately (no grace hold).
+    manager.handleClientMessage('host-new2', { type: 'leave' });
+    expect(room.players.size).toBe(0);
+    expect(manager.roomOf('host-new2')).toBeUndefined();
+  });
+
+  it('migrates host after the grace window expires and rejects a stale resume token', () => {
+    const clock = { t: 2000 };
+    const manager = new RoomManager({ snapshotRateHz: 30, now: () => clock.t, reconnectGraceMs: 3000 });
+    const hostMsgs: ServerMessage[] = [];
+    const guestMsgs: ServerMessage[] = [];
+    const room = manager.connect({ id: 'host', send: (m) => hostMsgs.push(m) }, {
+      type: 'join',
+      version: PROTOCOL_VERSION,
+      create: { rules: rules() },
+      player: { name: 'Host', card: cardFor('Host', 3) },
+    }).room!;
+    manager.connect({ id: 'guest', send: (m) => guestMsgs.push(m) }, {
+      type: 'join',
+      version: PROTOCOL_VERSION,
+      roomId: room.id,
+      player: { name: 'Guest', card: cardFor('Guest', 2) },
+    });
+    const hostToken = (hostMsgs.find((m) => m.type === 'welcome') as Extract<ServerMessage, { type: 'welcome' }>).resumeToken!;
+    manager.detach('host');
+    expect(room.players.get('host')?.online).toBe(false);
+    expect(room.lobbyState().hostId).toBe('host');
+    clock.t += 1000;
+    manager.tickAll(16);
+    expect(room.players.has('host')).toBe(true);
+    clock.t += 2500;
+    manager.tickAll(16);
+    expect(room.players.has('host')).toBe(false);
+    expect(room.lobbyState().hostId).toBe('guest');
+    expect(room.players.get('guest')?.host).toBe(true);
+    const stale = manager.connect({ id: 'host-late', send: () => undefined }, {
+      type: 'join',
+      version: PROTOCOL_VERSION,
+      roomId: room.id,
+      player: { name: 'Host', resume: hostToken },
+    });
+    expect(stale).toMatchObject({ ok: false, code: 'seat_expired' });
+  });
+
+  it('auto-reconnects a RemoteController with state catch-up, in-match chat and terminal room-loss errors', async () => {
+    const manager = new RoomManager({ snapshotRateHz: 30, reconnectGraceMs: 5000 });
+    interface FakeEntry { t: GameTransport; drop: () => void }
+    const transports: FakeEntry[] = [];
+    const createTransport = (): GameTransport => {
+      let connId = '';
+      let joined = false;
+      let open = false;
+      const t: GameTransport = {
+        connect() {
+          connId = `conn${transports.length + 1}`;
+          open = true;
+          manager.registerPeer({ id: connId, send: (m) => queueMicrotask(() => { if (open) t.onMessage?.(JSON.stringify(m)); }) });
+          queueMicrotask(() => { if (open) t.onOpen?.(); });
+        },
+        send(text: string) {
+          if (!open) return;
+          const raw = JSON.parse(text);
+          const message = parseClientMessage(raw);
+          if (!joined) {
+            if (message?.type !== 'join') return;
+            const result = manager.connect({ id: connId, send: (m) => queueMicrotask(() => { if (open) t.onMessage?.(JSON.stringify(m)); }) }, message);
+            joined = result.ok;
+            if (!result.ok) {
+              queueMicrotask(() => { if (open) t.onMessage?.(JSON.stringify({ type: 'error', code: result.code ?? 'join_failed', message: result.reason ?? 'join failed', fatal: true })); });
+            }
+            return;
+          }
+          if (message?.type === 'leave') {
+            joined = false;
+            open = false;
+            manager.disconnect(connId);
+            return;
+          }
+          queueMicrotask(() => { if (open) manager.handleClientMessage(connId, raw); });
+        },
+        close() {
+          if (!open) return;
+          open = false;
+          if (joined) {
+            joined = false;
+            manager.detach(connId);
+          }
+        },
+      };
+      const entry: FakeEntry = {
+        t,
+        drop: () => {
+          if (!open) return;
+          open = false;
+          const wasJoined = joined;
+          joined = false;
+          if (wasJoined) manager.detach(connId);
+          t.onClose?.({ code: 1006, reason: 'network drop' });
+        },
+      };
+      transports.push(entry);
+      return t;
+    };
+    const reconnect = { baseDelayMs: 8, maxDelayMs: 20, maxAttempts: 4 };
+    const host = new RemoteController({ rules: rules(), network: { url: 'memory://reconnect', createRules: rules(), playerName: 'Host', playerCard: cardFor('Host', 3) }, createTransport, reconnect });
+    await waitFor(() => host.connection()?.status === 'connected');
+    const roomId = host.connection()!.roomId!;
+    const guest = new RemoteController({ rules: rules(), network: { url: 'memory://reconnect', roomId, playerName: 'Guest', playerCard: cardFor('Guest', 1) }, createTransport, reconnect });
+    await waitFor(() => guest.connection()?.status === 'connected');
+    const guestCanonical = guest.connection()!.playerId!;
+    expect(host.startGame()).toBe(true);
+    await flush();
+    expect(host.dispatch({ type: 'foundBase', x: -2, y: -2 }).ok).toBe(true);
+    await flush();
+
+    // Drop guest's socket: controller reports reconnecting immediately and keeps the frozen last view.
+    const guestTransport = transports[1];
+    guestTransport.drop();
+    expect(guest.connection()?.status).toBe('reconnecting');
+    expect(guest.connection()?.reconnectAttempt).toBe(1);
+    expect(guest.connection()?.phase).toBe('playing');
+    expect(guest.connection()?.error).toMatch(/Connection lost.*Reconnecting — attempt 1\/4/);
+    expect(guest.dispatch({ type: 'startWave' }).ok).toBe(false);
+    const guestTimeWhileOffline = guest.sim.time;
+    guest.advance(1);
+    expect(guest.sim.time).toBe(guestTimeWhileOffline);
+
+    // Host keeps playing and places a turret while the guest is offline.
+    expect(host.dispatch({ type: 'placeStructure', kind: 'turret', x: 2, y: 0, config: { frameId: 'sentry', weaponId: 'autocannon', modifierId: 'none', policy: 'closest' } }).ok).toBe(true);
+    await flush();
+
+    // Automatic reconnect restores the same seat and catches up authoritative state.
+    await waitFor(() => guest.connection()?.status === 'connected');
+    expect(guest.connection()?.playerId).toBe(guestCanonical);
+    expect(guest.connection()?.roomId).toBe(roomId);
+    expect(guest.connection()?.reconnectAttempt).toBeUndefined();
+    expect(guest.connection()?.error).toBeUndefined();
+    const hostTurret = [...host.sim.structures.values()].find((s) => s.kind === 'turret');
+    expect(hostTurret).toBeDefined();
+    expect(guest.sim.structures.get(hostTurret!.id)?.kind).toBe('turret');
+    expect(manager.rooms.get(roomId)?.players.get(guestCanonical)?.online).toBe(true);
+    expect(manager.rooms.get(roomId)?.players.size).toBe(2);
+
+    // Chat works again after reconnect and syncs to the host.
+    expect(guest.sendLobbyChat('back online')).toBe(true);
+    await flush();
+    expect(host.connection()?.lobby?.chat.some((c) => c.text === 'back online')).toBe(true);
+
+    // If the room disappears (server restart), reconnect stops with a clear terminal error and no retry loop.
+    const beforeLoss = transports.length;
+    manager.rooms.delete(roomId);
+    transports[transports.length - 1].drop();
+    expect(guest.connection()?.status).toBe('reconnecting');
+    await waitFor(() => guest.connection()?.status === 'error');
+    expect(guest.connection()?.errorCode).toBe('room_not_found');
+    expect(guest.connection()?.error).toMatch(/no longer available|restarted/i);
+    expect(transports.length).toBe(beforeLoss + 1); // one reconnect attempt observed the error
+    expect(guest.retryConnection()).toBe(false);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(transports.length).toBe(beforeLoss + 1);
+
+    guest.dispose();
+    host.dispose();
+  });
+
+  it('gives up after max reconnect attempts with a manual-retry error, then retries on demand', async () => {
+    let attempts = 0;
+    const controller = new RemoteController({
+      rules: rules(),
+      network: { url: 'memory://offline' },
+      reconnect: { baseDelayMs: 5, maxDelayMs: 5, maxAttempts: 3 },
+      createTransport: () => {
+        const t: GameTransport = {
+          connect() {
+            attempts++;
+            queueMicrotask(() => t.onClose?.({ code: 1006, reason: 'offline' }));
+          },
+          send() {},
+          close() {},
+        };
+        return t;
+      },
+    });
+    await flush();
+    expect(controller.connection()?.status).toBe('reconnecting');
+    await waitFor(() => controller.connection()?.status === 'error', 1200);
+    expect(controller.connection()?.errorCode).toBe('reconnect_failed');
+    expect(controller.connection()?.error).toMatch(/after 3 attempts/);
+    expect(attempts).toBe(4); // initial connect + 3 reconnect attempts
+    expect(controller.retryConnection()).toBe(true);
+    expect(controller.connection()?.status).toBe('reconnecting');
+    await waitFor(() => controller.connection()?.status === 'error', 1200);
+    expect(controller.connection()?.errorCode).toBe('reconnect_failed');
+    expect(attempts).toBe(7); // 3 more attempts after manual retry
+    controller.dispose();
+  });
+});

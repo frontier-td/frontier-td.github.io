@@ -800,12 +800,20 @@ export class GameSession {
         const prev = this.lastConnectionStatus;
         this.lastConnectionStatus = conn.status;
         this.lastConnectionError = conn.error;
-        if (conn.status === 'connected' && prev === 'connecting') {
-          this.pushToast(`Connected to room ${conn.roomId}`, 'good');
+        if (conn.status === 'connected') {
+          if (prev === 'connecting') {
+            this.pushToast(`Connected to room ${conn.roomId}`, 'good');
+          } else if (prev === 'reconnecting' || prev === 'disconnected' || prev === 'error') {
+            this.pushToast(`Reconnected to room ${conn.roomId}`, 'good');
+          }
+          if (conn.error && conn.error !== prevError) {
+            // Server rejected a lobby/speed/gameplay request (for example a missing permission).
+            this.pushToast(conn.error, 'bad');
+          }
+        } else if (conn.status === 'reconnecting') {
+          // Only announce the drop once; the overlay shows the live attempt number.
+          if (prev !== 'reconnecting') this.pushToast(conn.error ?? 'Connection lost — reconnecting…', 'bad');
         } else if ((conn.status === 'error' || conn.status === 'disconnected') && conn.error) {
-          this.pushToast(conn.error, 'bad');
-        } else if (conn.status === 'connected' && conn.error && conn.error !== prevError) {
-          // Server rejected a lobby/speed request (for example a missing permission).
           this.pushToast(conn.error, 'bad');
         }
       }
@@ -818,8 +826,11 @@ export class GameSession {
         conn.lobby?.phase ?? '',
         conn.lobby?.settings.revision ?? -1,
         conn.lobby?.players.length ?? 0,
+        conn.lobby?.players.filter((p) => p.online === false).length ?? 0,
         conn.lobby?.chat.length ?? 0,
         conn.error ?? '',
+        conn.errorCode ?? '',
+        conn.reconnectAttempt ?? 0,
         JSON.stringify(conn.permissions),
       ].join('|');
       if (meta !== this.lastConnectionMeta) {
@@ -2708,6 +2719,11 @@ export class GameSession {
   /** Host/permitted: return a finished room to the pre-game lobby with the same players. */
   requestReturnToLobby(): boolean {
     return this.controller.returnToLobby();
+  }
+
+  /** Manual retry from the disconnect overlay or lobby wait screen (no-op in solo play). */
+  retryConnection(): boolean {
+    return this.controller.retryConnection();
   }
 
   /** Toggles autoplay (auto-starting waves) and persists the preference. */

@@ -256,14 +256,15 @@ The multiplayer runtime is tuned to stay responsive during shared matches:
 | `/ws` (or `/`) | WebSocket upgrade endpoint. |
 | `GET /` or `GET /ws` | JSON service info. |
 
-### Wire protocol (v2)
+### Wire protocol (v3)
 
 Defined in `src/multiplayer/protocol.ts` and shared by the web app and server:
 
-- **Client → server:** `join`, `action`, `updateLobby`, `setSpeed`, `lobbyChat`, `updateCard`, `startGame` (also used for rematch after a finished game), `returnToLobby`, `adminLogin`, `adminLogout`, `adminUpdateConfig`, `adminSetUserPermissions`, `ping`.
-- **Server → client:** `welcome`, `lobby`, `gameStart`, `speed`, `state`, `players`, `adminState`, `actionResult`, `error`, `pong`.
+- **Client → server:** `join` (carries `player.resume` when reconnecting), `action`, `updateLobby`, `setSpeed`, `lobbyChat`, `updateCard`, `startGame` (also used for rematch after a finished game), `returnToLobby`, `leave` (clean exit frees the seat immediately), `adminLogin`, `adminLogout`, `adminUpdateConfig`, `adminSetUserPermissions`, `ping`.
+- **Server → client:** `welcome` (includes the seat's `resumeToken` and `resumed: true` when a seat was restored), `lobby`, `gameStart`, `speed`, `state`, `players`, `adminState`, `actionResult`, `error`, `pong`.
+- Lobby player entries carry `online: true/false`; disconnected seats stay in the roster marked offline until the grace period expires.
 - Every message is validated and clamped at the boundary (`parseClientMessage` / `parseServerMessage`): cards, chat text, settings, speeds (1/2/3 only), permissions, room codes, coordinates and actions.
-- `PROTOCOL_VERSION` is **2**; the web app and server must both be rebuilt/redeployed after protocol changes.
+- `PROTOCOL_VERSION` is **3**; the web app and server must both be rebuilt/redeployed after protocol changes.
 
 ### Room lifecycle
 
@@ -271,23 +272,40 @@ Defined in `src/multiplayer/protocol.ts` and shared by the web app and server:
 2. **Join** — `join` with `roomId` (or with neither `roomId` nor `create` for auto-join) checks phase, capacity and the level gate, then attaches the player and broadcasts the lobby.
 3. **Lobby messages** — host updates settings, chat, player card updates and start are validated; accepted changes broadcast a complete `lobby` state.
 4. **Start** — host `startGame` builds final rules (lobby rules + enabled mods), constructs a fresh authoritative `Simulation`, switches the room to `playing`, sends `gameStart` and the first state snapshot.
-5. **Gameplay** — actions are validated/applied through `applyAction`; snapshots stream at 20 Hz with immediate broadcasts after accepted actions; clients run `RemoteController` and only render server state.
-6. **Disconnect/expiry** — leaving removes the player (host migrates); empty rooms stay for 120 seconds for reconnects and are then pruned.
+5. **Gameplay** — actions are validated/applied through `applyAction`; snapshots stream at 30 Hz (configurable) with immediate broadcasts after accepted actions; clients run `RemoteController` and only render server state.
+6. **Disconnect/expiry** — an explicit `leave` or closing the tab via the menu removes the player immediately (host migrates). An unexpected socket drop keeps the seat reserved for a **90-second reconnect grace window**; if the grace expires the player is removed and host migrates to the next online player. Empty rooms stay for 120 seconds and are then pruned.
+
+### Disconnects, reconnects and seat resume
+
+Dropped connections are handled instead of freezing the battlefield:
+
+- **Server seat hold** — every join receives an opaque `resumeToken` in `welcome`. When the socket closes unexpectedly, the server marks the seat offline (`online: false`), keeps the player in the lobby/room, keeps host status and permissions, announces the disconnect in room chat and holds the seat for 90 seconds. Other clients see an offline **RECONNECTING** badge in the lobby roster.
+- **All-offline pause** — if every seat in a running match is temporarily offline, the authoritative simulation freezes until someone returns, so the base cannot die while everyone is disconnected. If at least one player stays online, the match continues and returning players catch up from the next full state snapshot.
+- **Automatic client reconnect** — `RemoteController` reconnects on its own using exponential backoff (0.6 s, 1.2 s, 2.4 s, 3.2 s, capped at 4 s, 15 attempts ≈ 55 s). Each attempt opens a fresh WebSocket and sends `join` with the room id and saved `player.resume` token. The server restores the same canonical player id, host status, permissions, card and authoritative state; chat resumes and the simulation catches up.
+- **Clear UI while offline** — the last frame stays visible behind a blurred overlay. On narrow screens it becomes a bottom sheet.
+  - Mid-match / deployment: **“Reconnecting to the room…”** card with the live attempt count (`attempt N/15`), error detail, animated progress bar, **Retry now** and **Leave room**.
+  - Lobby: **“Reconnecting to lobby…”** wait card with **Retry now** and **Back to main menu**.
+  - The HUD network pill switches to `RECONNECTING` (compact `↻ ROOM` on narrow screens) and the chat drawer closes while offline; input/actions are refused with a reconnect message until state is restored.
+  - Once connected again the overlay disappears, a **“Reconnected to room …”** toast appears, and the room chat history gets a `reconnected` system notice.
+- **Terminal errors** — if the room no longer exists (for example the server restarted, losing in-memory rooms) or the grace window expired before reconnect, the server rejects the resume with `room_not_found` or `seat_expired`. The client stops reconnecting and shows **“Disconnected”** with the specific reason and a **Leave room** button (no retry, since retrying cannot restore the seat).
+- **Manual retry** — if all 15 automatic attempts fail (server unreachable / network still down), the overlay shows **“Connection lost”** with **Retry now** (starts a fresh retry cycle immediately) and **Leave room**. Retrying is a no-op for terminal join errors.
+- **Leaving** — **Leave room** disposes the session, sends a best-effort `leave` message so the seat is freed immediately, and returns to the main menu.
+- **Clean socket close** — the bundled WebSocket server runs `onClose` for graceful close frames as well as abrupt drops, so tab closes/refreshes release seats or start the reconnect grace consistently.
 
 ### Shared controller boundary
 
 - `LocalController` applies `PlayerAction`s directly to the local simulation (solo play unchanged).
-- `RemoteController` opens the WebSocket, sends the local player card, mirrors lobby state/phase through `ConnectionInfo`, sends lobby messages, and after `gameStart` sends actions as intents with optimistic shadow prediction reconciled by server snapshots. It never advances simulation time or saves locally.
+- `RemoteController` opens the WebSocket, sends the local player card, mirrors lobby state/phase through `ConnectionInfo`, sends lobby messages, and after `gameStart` sends actions as intents with optimistic shadow prediction reconciled by server snapshots. It never advances simulation time or saves locally. On a drop it switches `ConnectionInfo.status` to `reconnecting`, exposes `reconnectAttempt`/`error`/`errorCode`, retries with backoff via a fresh transport, and exposes `retryConnection()` for manual retry.
 
 ### Source map
 
 | File | Role |
 | --- | --- |
 | `server/index.ts` | Standalone HTTP/HTTPS server: `/health`, `/rooms`, WebSocket upgrade, optional TLS, LAN endpoint logging |
-| `server/ws.ts` | Minimal RFC 6455 WebSocket server (Node built-ins only) |
+| `server/ws.ts` | Minimal RFC 6455 WebSocket server (Node built-ins only; reports graceful and abrupt closes to the room manager) |
 | `scripts/build-server.mjs` | Vite SSR bundle of `server/index.ts` → `server/dist/server.mjs` |
 | `scripts/run-server.mjs` | Runs the server child + optional Cloudflare Quick Tunnel, parses and prints the `wss://` address, handles cleanup |
-| `src/multiplayer/protocol.ts` | Protocol v2 types, sanitizers, URL normalization |
+| `src/multiplayer/protocol.ts` | Protocol v3 types (including resume tokens/leave), sanitizers, URL normalization |
 | `src/multiplayer/authority.ts` | `GameRoom` / `RoomManager`: lobby, chat, cards, settings, shared speed, permissions, admin actions, simulation ticks |
 | `src/multiplayer/controller.ts` | `GameController`, `LocalController`, `RemoteController` |
 | `src/multiplayer/playerCard.ts` | Local card preferences, stats collection, image thumbnail compression |
@@ -295,6 +313,7 @@ Defined in `src/multiplayer/protocol.ts` and shared by the web app and server:
 | `src/ui/PreGameLobby/` | Simple lobby main screen + chat/card/settings sheets |
 | `src/ui/LobbyPlay/LobbyPlay.tsx` | **Direct Join** button + modal (server address & room number), Community server address/room controls, Host Match / Join lobby |
 | `src/ui/MatchChat/` | In-match room chat drawer with presets and unread badge |
+| `src/ui/GameScreen/` | In-match HUD, reconnect overlay, network pill |
 | `src/ui/ServerSettingsScreen/` | **Server** admin page: login, server defaults, shared-speed default, per-player permissions |
 | `.github/workflows/` | Deploys the static web app to GitHub Pages |
 
@@ -305,7 +324,7 @@ Defined in `src/multiplayer/protocol.ts` and shared by the web app and server:
 - **Web app:** push to the repository; the GitHub Pages workflow runs tests, builds and deploys the static site. Nothing needs to be copied to the game server.
 - **Game server:** run `npm run server` on the host, or run `node server/dist/server.mjs` from a built checkout. Put a TLS tunnel/reverse proxy in front so browser clients on `https://frontier-td.github.io/` can connect with `wss://`, or configure `TLS_CERT`/`TLS_KEY`.
 - **Firewall:** allow inbound TCP on the listening port if clients connect across a local network or the internet; with a tunnel only the outbound tunnel connection is needed.
-- **Both sides:** keep the web app and server on the same `PROTOCOL_VERSION` (currently 2).
+- **Both sides:** keep the web app and server on the same `PROTOCOL_VERSION` (currently 3).
 
 ---
 
@@ -320,16 +339,20 @@ Defined in `src/multiplayer/protocol.ts` and shared by the web app and server:
 | “Room is full” | Host's max players is reached. |
 | “This match is already in progress” | Host has started; the room is no longer accepting lobby joins. |
 | Wrong server address remembered | Edit the Server field (persisted in `localStorage` key `frontier-mp-server-v1`). |
-| “Protocol mismatch” | Rebuild/redeploy both the web app and the server so both speak protocol v2. |
+| “Protocol mismatch” | Rebuild/redeploy both the web app and the server so both speak protocol v3. |
 | Port in use | Use `PORT=9000 npm run server` or stop the conflicting process. |
 | “No open lobby found” | No live lobby on that server is in the lobby phase with a free seat passing your level gate. Host a lobby or use the host's room code. |
 | Speed buttons are disabled or say permission required | Ask the host or server admin to grant **Change game speed** on the Server admin page (or make you host). Speed is shared across the room. |
 | Admin login says Incorrect admin password | Use the admin password printed by `npm run server` or the `ADMIN_PASSWORD` value used when starting the server. Restarting without `ADMIN_PASSWORD` generates a new temporary password. |
 | `npm run server` says cloudflared is not installed / no tunnel URL | The runner tries `cloudflared` then `npx --yes cloudflared`. Ensure `npx` works and the machine has internet access, or install `cloudflared`, or use direct TLS (`TLS_CERT`/`TLS_KEY`) or your own tunnel. Use `npm run server:local` for local-only play. |
 | Quick Tunnel banner URL stopped working | Quick Tunnel addresses are temporary and change on restart; start `npm run server` again and enter the new `wss://` address. |
+| “Reconnecting to the room…” overlay appears | The WebSocket dropped (Wi-Fi blip, tunnel hiccup, tab slept). It retries automatically with backoff (up to 15 attempts ≈ 55 s) and resumes the same seat; use **Retry now** to try immediately or **Leave room** to return to the menu. |
+| “Room … is no longer available — the server may have restarted” | The server process was restarted or the room closed, so in-memory rooms are gone and the old seat cannot be restored. Leave to the main menu and host/join a new room. |
+| “Your previous seat is no longer available (reconnect window expired)” | The 90-second reconnect grace window passed and the seat was pruned. Ask the host for a new lobby or host a new room. |
+| Game froze while another player disconnected | Other players keep playing; if *all* players are temporarily offline the authoritative simulation pauses until someone reconnects. |
 
 ## 8. Scope and limitations
 
-- Implemented: standalone server, pre-game lobby, host rules/seed/mods/level gate/max players, shared 1×/2×/3× game speed (lobby + in-game speed controls), permission-based start/settings/speed/chat control, solo or co-op start, lobby chat and preset messages, player cards with username/avatar/accent/tagline/stats, IP:port / WebSocket URL direct connect, authoritative shared simulation with the same controller interface as solo, and the **Server** admin settings page (admin password login, server defaults, per-user permission overrides persisted to JSON).
-- Not implemented: user accounts beyond the admin password, persistent server directory or official matchmaking, ranked/anti-cheat protection, late joining after start, server-side mod package sync, server-side verification of player-card stats, kicking/banning from the admin page.
+- Implemented: standalone server, pre-game lobby, host rules/seed/mods/level gate/max players, shared 1×/2×/3× game speed (lobby + in-game speed controls), permission-based start/settings/speed/chat control, solo or co-op start, lobby chat and preset messages, in-match room chat, player cards with username/avatar/accent/tagline/stats, IP:port / WebSocket URL direct connect, authoritative shared simulation with the same controller interface as solo, disconnect handling with seat resume/auto-reconnect/offline overlay/retry and all-offline pause, post-match rematch/return-to-lobby sync, and the **Server** admin settings page (admin password login, server defaults, per-user permission overrides persisted to JSON).
+- Not implemented: user accounts beyond the admin password, persistent server directory or official matchmaking, ranked/anti-cheat protection, late joining after start (existing seats can resume after a drop), room persistence across a server restart, server-side mod package sync, server-side verification of player-card stats, kicking/banning from the admin page.
 - Treat community servers as self-hosted friend/community play and terminate TLS properly for any network you do not control.
