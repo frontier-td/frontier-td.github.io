@@ -60,7 +60,7 @@ function shortPreview(snap: Snapshot): string {
   return `${first.count}× ${ENEMIES[first.type].name}${more > 0 ? ` +${more} more` : ''}`;
 }
 
-function buildHint(snap: Snapshot): { label: string; text: string } | null {
+function buildHint(snap: Snapshot): { label: string; text: string; remove?: boolean } | null {
   const tool = snap.buildTool;
   if (!tool) return null;
   if (tool.kind === 'wall') {
@@ -105,7 +105,14 @@ function buildHint(snap: Snapshot): { label: string; text: string } | null {
   }
   if (tool.kind === 'terrain') {
     const def = TERRAIN_DEFS[tool.terrain];
-    return { label: `${def?.name ?? tool.terrain} · ${formatCredits(def?.cost ?? 0)} / cell`, text: 'Click or drag across clear cells to extend a connected channel. Click X or press Esc when finished. Cannot seal the last route to the base.' };
+    if (snap.hover?.remove) {
+      return {
+        label: 'Remove channel',
+        text: 'Click to remove this engineered water or lava channel (no refund).',
+        remove: true,
+      };
+    }
+    return { label: `${def?.name ?? tool.terrain} · ${formatCredits(def?.cost ?? 0)} / cell`, text: 'Click or drag across clear cells to extend a connected channel. Click an existing channel to remove it. Click X or press Esc when finished. Cannot seal the last route to the base.' };
   }
   const weapon = WEAPONS[tool.config.weaponId];
   return { label: `${weapon?.name ?? tool.config.weaponId} turret · ${formatCredits(turretCost(tool.config))}`, text: 'Move the preview over a clear grid cell to place the turret.' };
@@ -855,9 +862,9 @@ export function GameScreen({ rules, save, network, audio, onExit, onRestart }: G
             {placing && (
               <div className={`build-hint ${snap.touchMode ? 'touch-ui' : ''} ${snap.hover && !snap.hover.valid ? 'invalid' : ''}`} role="status">
                 <span className="build-hint-text">
-                  <b>Placing {placing.label}</b>
-                  <span className="hint-desktop"> — {placing.text} Right-click or Esc to cancel.</span>
-                  <span className="hint-mobile"> — Drag the preview or tap a cell to move it, then tap ✓ to place.</span>
+                  <b>{placing.remove ? placing.label : `Placing ${placing.label}`}</b>
+                  <span className="hint-desktop"> — {placing.text} {placing.remove ? 'Right-click or Esc to finish.' : 'Right-click or Esc to cancel.'}</span>
+                  <span className="hint-mobile"> — {placing.remove ? 'Tap ✓ to remove this channel (no refund).' : 'Drag the preview or tap a cell to move it, then tap ✓ to place.'}</span>
                 </span>
                 {snap.hover && !snap.hover.valid && snap.hover.reason && <span className="build-hint-reason">{snap.hover.reason}</span>}
                 <div className="build-hint-controls">
@@ -867,8 +874,8 @@ export function GameScreen({ rules, save, network, audio, onExit, onRestart }: G
                   <button
                     type="button"
                     className="hint-circle hint-tick"
-                    aria-label={`Place ${placing.label.split(' · ')[0]} here`}
-                    title="Place here"
+                    aria-label={`${placing.remove ? 'Remove' : 'Place'} ${placing.label.split(' · ')[0]} here`}
+                    title={placing.remove ? 'Remove here' : 'Place here'}
                     disabled={snap.hover ? !snap.hover.valid : false}
                     onClick={() => s.confirmGhostPlacement()}
                   >

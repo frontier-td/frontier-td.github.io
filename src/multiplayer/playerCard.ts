@@ -20,7 +20,7 @@ export interface PlayerCardPrefs {
   tagline: string;
 }
 
-const DEFAULT_ACCENT = '#6fe7ff';
+const DEFAULT_ACCENT = '#879d55';
 
 function storage(): Storage | null {
   try {

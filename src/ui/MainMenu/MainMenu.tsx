@@ -14,15 +14,9 @@ import { useProgression } from '../../Game/Progression/useProgression';
 import { LOBBY_ART } from '../common/lobbyArt';
 import { PlayerAvatar } from '../common/PlayerAvatar';
 import { LobbyPlay } from '../LobbyPlay/LobbyPlay';
+import { ProfileEditor } from '../ProfileEditor/ProfileEditor';
 import { ServiceRecordDialog } from '../ServiceRecordDialog/ServiceRecordDialog';
-import {
-  IconGlobe,
-  IconMods,
-  IconPlay,
-  IconResearch,
-  IconSettings,
-  IconTrophy,
-} from '../common/icons';
+import { IconEdit } from '../common/icons';
 
 // Secondary destinations load on demand so the lobby shell stays lightweight.
 const ChallengesScreen = lazy(() => import('../ChallengesScreen/ChallengesScreen').then((module) => ({ default: module.ChallengesScreen })));
@@ -40,15 +34,6 @@ interface MainMenuProps {
   onContinue: (save: SaveGame) => void;
   onDiscardSave: () => void;
 }
-
-const NAV_ICONS: Record<LobbySection, typeof IconPlay> = {
-  play: IconPlay,
-  challenges: IconTrophy,
-  research: IconResearch,
-  mods: IconMods,
-  server: IconGlobe,
-  settings: IconSettings,
-};
 
 function BrandMark({ size = 38 }: { size?: number }) {
   return (
@@ -68,6 +53,7 @@ export function MainMenu({ save, saveLoading, onDeploy, onConnectMultiplayer, on
   const [lobby, setLobby] = useState<LobbyState>({ ...DEFAULT_LOBBY_STATE });
   const [studioOpen, setStudioOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
+  const [profileEditorOpen, setProfileEditorOpen] = useState(false);
 
   // The trading card and header badge both represent the current local player,
   // online or offline. Card preferences are stored locally and sent when joining.
@@ -119,7 +105,6 @@ export function MainMenu({ save, saveLoading, onDeploy, onConnectMultiplayer, on
 
           <nav className="lobby-nav" aria-label="Primary navigation">
             {NAV_ITEMS.map((item) => {
-              const Icon = NAV_ICONS[item.id];
               const active = lobby.activeSection === item.id;
               return (
                 <button
@@ -130,9 +115,6 @@ export function MainMenu({ save, saveLoading, onDeploy, onConnectMultiplayer, on
                   title={item.description}
                   onClick={() => go(item.id)}
                 >
-                  <span className="lobby-nav-icon" aria-hidden="true">
-                    <Icon size={15} />
-                  </span>
                   <span className="lobby-nav-label">{item.label}</span>
                 </button>
               );
@@ -143,18 +125,18 @@ export function MainMenu({ save, saveLoading, onDeploy, onConnectMultiplayer, on
             <button
               type="button"
               className="player-badge"
-              aria-label={`${playerCard.username}, level ${progression.profile.level} — open service record`}
+              aria-label={`${playerCard.username}, level ${progression.profile.level} — edit local profile`}
               aria-haspopup="dialog"
-              aria-expanded={profileOpen}
-              title="Open service record"
-              onClick={() => setProfileOpen(true)}
+              aria-expanded={profileEditorOpen}
+              title="Edit local profile"
+              onClick={() => setProfileEditorOpen(true)}
             >
               <span className="player-avatar" aria-hidden="true" style={{ '--player-accent': playerCard.accent } as CSSProperties}>
                 <PlayerAvatar avatar={playerCard.avatar} name={playerCard.username} />
               </span>
               <span className="player-copy">
                 <span className="player-name">{playerCard.username}</span>
-                <span className="player-status">Local profile</span>
+                <span className="player-status"><IconEdit size={11} aria-hidden="true" /> Edit profile</span>
               </span>
               <span className="player-level" aria-label={`Level ${progression.profile.level}`}>
                 LV {progression.profile.level}
@@ -178,6 +160,7 @@ export function MainMenu({ save, saveLoading, onDeploy, onConnectMultiplayer, on
                 onConnectMultiplayer={onConnectMultiplayer}
                 onOpenResearch={() => go('research')}
                 onOpenProfile={() => setProfileOpen(true)}
+                onEditProfile={() => setProfileEditorOpen(true)}
               />
             )}
             {lobby.activeSection === 'challenges' && (
@@ -240,6 +223,7 @@ export function MainMenu({ save, saveLoading, onDeploy, onConnectMultiplayer, on
       </div>
 
       {profileOpen && <ServiceRecordDialog displayName={playerCard.username} onClose={() => setProfileOpen(false)} />}
+      {profileEditorOpen && <ProfileEditor card={playerCard} onClose={() => setProfileEditorOpen(false)} />}
 
       {studioOpen && (
         <Suspense

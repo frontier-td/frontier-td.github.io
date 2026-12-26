@@ -445,7 +445,7 @@ export interface Snapshot {
   towerCostMult: number;
   /** Community/custom towers registered through the content managers and offered for placement. */
   modTowers: ModTowerOption[];
-  hover: { x: number; y: number; valid: boolean; reason?: string; cost: number } | null;
+  hover: { x: number; y: number; valid: boolean; reason?: string; cost: number; remove?: boolean } | null;
   selection: Selection | null;
   selectedEnemy: EnemyPanelInfo | null;
   selectedStructure: StructurePanelInfo | null;
@@ -1851,9 +1851,11 @@ export class GameSession {
     this.recomputeGhost();
   }
 
-  private checkToolPlacement(tool: BuildTool, cx: number, cy: number): { ok: boolean; reason?: string; cost: number; footprint: { x: number; y: number; w: number; h: number }; hp: number } {
+  private checkToolPlacement(tool: BuildTool, cx: number, cy: number): { ok: boolean; reason?: string; cost: number; footprint: { x: number; y: number; w: number; h: number }; hp: number; remove?: boolean } {
     if (tool.kind === 'defense') return this.sim.canPlaceDefense(tool.defenseType, cx, cy);
     if (tool.kind === 'terrain') {
+      // Clicking an existing engineered channel with a terrain tool selected clears it (no refund).
+      if (this.sim.terrainAtCell(cx, cy)) return { ok: true, cost: 0, footprint: { x: cx, y: cy, w: 1, h: 1 }, hp: 0, remove: true };
       const chk = this.sim.canPlaceTerrain(tool.terrain, cx, cy);
       return { ok: chk.ok, reason: chk.reason, cost: chk.cost, footprint: { x: cx, y: cy, w: 1, h: 1 }, hp: 0 };
     }
@@ -1935,7 +1937,7 @@ export class GameSession {
       defenseType: tool.kind === 'defense' ? tool.defenseType : undefined,
       terrain: tool.kind === 'terrain' ? tool.terrain : undefined,
     };
-    this.hoverInfo = { x: this.hoverCell.x, y: this.hoverCell.y, valid: chk.ok, reason: chk.reason, cost: chk.cost };
+    this.hoverInfo = { x: this.hoverCell.x, y: this.hoverCell.y, valid: chk.ok, reason: chk.reason, cost: chk.cost, ...(chk.remove ? { remove: true } : {}) };
   }
 
   private tryPlaceAtClient(clientX: number, clientY: number, painting: boolean): boolean {
@@ -1949,14 +1951,17 @@ export class GameSession {
     if (!tool) return false;
     const config = tool.kind === 'turret' ? tool.config : undefined;
     const trap = tool.kind === 'trap' ? tool.trap : undefined;
+    const removing = tool.kind === 'terrain' && Boolean(this.sim.terrainAtCell(cx, cy));
     const res =
       tool.kind === 'defense'
         ? this.act({ type: 'placeDefense', defenseType: tool.defenseType, x: cx, y: cy })
         : tool.kind === 'terrain'
-          ? this.act({ type: 'placeTerrain', terrain: tool.terrain, x: cx, y: cy })
+          ? removing
+            ? this.act({ type: 'removeTerrain', x: cx, y: cy })
+            : this.act({ type: 'placeTerrain', terrain: tool.terrain, x: cx, y: cy })
           : this.act({ type: 'placeStructure', kind: tool.kind, x: cx, y: cy, config, trapType: trap });
     if (res.ok) {
-      this.audio.play('place');
+      this.audio.play(removing ? 'sell' : 'place');
       haptic(10);
       // One-tap/drop placement on touch ends the placement mode cleanly; walls/terrain keep extending until cancelled.
       if (tool.kind === 'airbase' || ((tool.kind === 'wall' || tool.kind === 'terrain') ? false : this.ghostConfirmMode)) {

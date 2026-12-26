@@ -327,3 +327,16 @@ export const IconSwitch = (p: IconProps) => (
     <path d="M4 8h14M14 4l4 4-4 4M20 16H6M10 12l-4 4 4 4" />
   </Svg>
 );
+
+export const IconEdit = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M13.5 5.5l5 5M4.5 19.5l1-4.6L16.8 3.6a1.6 1.6 0 012.3 0l1.3 1.3a1.6 1.6 0 010 2.3L9.1 18.5z" />
+    <path d="M4 20h16" />
+  </Svg>
+);
+
+export const IconUpload = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M12 16V4M7.5 8.5L12 4l4.5 4.5M4.5 15v3.5a1 1 0 001 1h13a1 1 0 001-1V15" />
+  </Svg>
+);

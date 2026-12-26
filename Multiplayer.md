@@ -321,7 +321,9 @@ Dropped connections are handled instead of freezing the battlefield:
 | `src/session.ts` | Game session with lobby control methods |
 | `src/ui/PreGameLobby/` | Simple lobby main screen + chat/card/settings sheets |
 | `src/multiplayer/roomBrowser.ts` | Direct Connection scanner: derives HTTP(S) `/rooms` from the WS address, validates open-lobby summaries, timeout/error handling |
-| `src/ui/LobbyPlay/LobbyPlay.tsx` | Trading-card profile, Local Play / Online tabs, local game setup pop-out and saved-session continue, grey mode-cycle button, Direct Connection Connect → scan → Join / Start new lobby |
+| `src/ui/LobbyPlay/LobbyPlay.tsx` | Trading-card profile, Local Play / Online tabs, local game setup pop-out (format cards + specific rules + seed) and saved-session continue, grey mode-cycle button, Direct Connection Connect → scan → Join / Start new lobby |
+| `src/ui/ProfileEditor/` | Local profile editor (callsign, tagline, avatar preset/upload, accent) opened from the card or top-bar badge |
+| `src/ui/common/RulesEditor.tsx` | Shared specific-rule fields and generation-seed field reused by Local Play setup and the multiplayer Match settings sheet |
 | `src/ui/LobbyPlay/LobbyPlay.css` | Responsive Play surface, trading card and mobile bottom-sheet styles |
 | `src/ui/MatchChat/` | In-match room chat drawer with presets and unread badge |
 | `src/ui/GameScreen/` | In-match HUD, reconnect overlay, network pill |

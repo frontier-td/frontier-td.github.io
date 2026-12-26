@@ -5,8 +5,12 @@ import {
   DEFAULT_PLAYER_IDENTITY,
   arcadeType,
   buildArcadeRules,
+  buildLocalPlayRules,
   buildMultiplayerRules,
   dailySeed,
+  isCustomLocalDraft,
+  localPlayDraft,
+  localPlaySeed,
   lobbyScene,
   lobbySelectionSummary,
   soloMode,
@@ -84,6 +88,38 @@ describe('lobby state', () => {
     expect(rules.aircraftEnabled).toBe(false);
     const pvp = buildMultiplayerRules('pvp', 7);
     expect(pvp.presetId).toBe('multiplayer-pvp');
+  });
+
+  it('uses the selected Arcade draft by default and applies custom Local Play rules and seeds', () => {
+    const defaults = localPlayDraft(DEFAULT_LOBBY_STATE);
+    expect(defaults).toEqual(arcadeType('quick-survival').draft);
+    expect(isCustomLocalDraft(DEFAULT_LOBBY_STATE)).toBe(false);
+    const base = buildLocalPlayRules(DEFAULT_LOBBY_STATE, new Date(2026, 11, 25));
+    expect(base.presetName).toBe('Arcade · Quick Survival');
+    expect(base.startingCredits).toBe(900);
+    expect(base.totalWaves).toBe(10);
+
+    const custom = {
+      ...DEFAULT_LOBBY_STATE,
+      localRules: { startingCredits: 1500, baseHealth: 3200, totalWaves: 0, aircraftEnabled: true, enemyScaling: 1.2 },
+      localSeed: 777,
+    };
+    expect(isCustomLocalDraft(custom)).toBe(true);
+    expect(localPlayDraft(custom)).toEqual(custom.localRules);
+    expect(localPlaySeed(custom)).toBe(777);
+    const rules = buildLocalPlayRules(custom);
+    expect(rules.presetName).toBe('Arcade · Quick Survival · Custom');
+    expect(rules.startingCredits).toBe(1500);
+    expect(rules.baseHealth).toBe(3200);
+    expect(rules.totalWaves).toBe(0);
+    expect(rules.aircraftEnabled).toBe(true);
+    expect(rules.enemyScaling).toBe(1.2);
+    expect(rules.seed).toBe(777);
+
+    const daily = { ...DEFAULT_LOBBY_STATE, arcadeType: 'daily' as const, localRules: { ...arcadeType('daily').draft, startingCredits: 1200 } };
+    const day = new Date(2026, 11, 25, 12);
+    expect(localPlaySeed(daily, day)).toBe(dailySeed(day));
+    expect(buildLocalPlayRules(daily, day).seed).toBe(dailySeed(day));
   });
 
   it('builds a stable, day-specific seed for the Daily Challenge', () => {

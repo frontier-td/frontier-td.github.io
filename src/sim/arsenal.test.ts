@@ -5,6 +5,7 @@ import {
   ammoPrerequisites, ammoUnlockChain, ammoUnlockState, compatibleAmmoFor, upgradeCostFor, defenseStats, wallUpgradeQuote,
 } from './arsenal';
 import { WEAPONS, computeTurretStats, emptyUpgrades } from './content';
+import { applyAction } from '../multiplayer/actions';
 import type { DefenseStructure, GameRules, SimEvent, TurretConfig, TurretStructure, WallStructure } from './types';
 
 function rules(over: Partial<GameRules> = {}): GameRules {
@@ -657,6 +658,10 @@ describe('walls, wall-mounted weapons and terrain engineering', () => {
     expect(s.removeTerrain(5, 5)).toBe(true);
     expect(s.terrainAtCell(5, 5)).toBeUndefined();
     expect(s.removeTerrain(5, 5)).toBe(false);
+    // Engineered channels can also be removed through the shared player-action boundary.
+    expect(applyAction(s, { type: 'removeTerrain', x: 7, y: 5 })).toEqual({ ok: true });
+    expect(s.terrainAtCell(7, 5)).toBeUndefined();
+    expect(applyAction(s, { type: 'removeTerrain', x: 7, y: 5 })).toEqual({ ok: false, reason: 'No engineered terrain here' });
     void t;
   });
 

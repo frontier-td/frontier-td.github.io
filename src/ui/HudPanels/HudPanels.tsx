@@ -554,7 +554,7 @@ export function BuildPanel({ snap, onClose, onPickTurret, onPickAirbase, onPickR
 
       <div className="panel-section">
         <SectionLabel>Terrain engineering</SectionLabel>
-        <p className="field-help">Place connected water or lava channels. Channels are impassable to normal routing and cannot seal the last route to the base. Push enemies into them to destroy them.</p>
+        <p className="field-help">Place connected water or lava channels. Channels are impassable to normal routing and cannot seal the last route to the base. Push enemies into them to destroy them. <b>Select water or lava, then click an existing channel to remove it (no refund).</b></p>
         <div className="build-list terrain-list">
           {(Object.keys(TERRAIN_DEFS) as EngineeredTerrain[]).map((terrain) => {
             const def = TERRAIN_DEFS[terrain];

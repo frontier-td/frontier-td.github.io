@@ -16,6 +16,7 @@ import {
 } from '../../multiplayer/protocol';
 import { getModManager } from '../../Game/bootstrap';
 import { formatNumber } from '../../engine/format';
+import { RulesDraftFields, SeedField } from '../common/RulesEditor';
 import { IconCheck, IconClose, IconGlobe, IconLock, IconPlay, IconUsers, IconWarning } from '../common/icons';
 
 const ACCENT_SWATCHES = ['#879d55', '#c9dba8', '#9aad6a', '#cf6c63', '#9d9a7a', '#e5e8e2'];
@@ -77,20 +78,10 @@ function inputFromDraft(d: DraftSettings): LobbySettingsInput {
   };
 }
 
-function randomSeed(): number {
-  return (Date.now() ^ Math.floor(Math.random() * 0xffffffff)) >>> 0;
-}
-
 function safeInt(value: string, fallback: number): number {
   if (value.trim() === '') return fallback;
   const n = Number(value);
   return Number.isFinite(n) ? Math.trunc(n) : fallback;
-}
-
-function safeFloat(value: string, fallback: number): number {
-  if (value.trim() === '') return fallback;
-  const n = Number(value);
-  return Number.isFinite(n) ? n : fallback;
 }
 
 function CardAvatar({ card, size = 'md' }: { card: PlayerCardInfo; size?: 'sm' | 'md' | 'lg' }) {
@@ -678,76 +669,23 @@ export function PreGameLobby({ conn, onUpdateSettings, onStartGame, onSendChat, 
                     {activePreset && <p className="pgl-hint">{activePreset.tagline}</p>}
                   </div>
 
-                  <div className="pgl-setting-grid">
-                    <label className="pgl-field pgl-field-wide">
-                      <span>Room name</span>
-                      <input
-                        type="text"
-                        maxLength={LOBBY_LIMITS.nameMax}
-                        value={shown.name}
-                        disabled={!canEditSettings}
-                        onChange={(e) => markDraft({ name: e.target.value })}
-                        placeholder="My lobby"
-                      />
-                    </label>
-                    <label className="pgl-field">
-                      <span>Starting credits</span>
-                      <input
-                        type="number"
-                        min={200}
-                        max={5000}
-                        step={50}
-                        value={shown.startingCredits}
-                        disabled={!canEditSettings}
-                        onChange={(e) => markDraft({ startingCredits: safeInt(e.target.value, shown.startingCredits) })}
-                      />
-                    </label>
-                    <label className="pgl-field">
-                      <span>Base health</span>
-                      <input
-                        type="number"
-                        min={500}
-                        max={10000}
-                        step={100}
-                        value={shown.baseHealth}
-                        disabled={!canEditSettings}
-                        onChange={(e) => markDraft({ baseHealth: safeInt(e.target.value, shown.baseHealth) })}
-                      />
-                    </label>
-                    <label className="pgl-field">
-                      <span>Total waves <em>(0 = endless)</em></span>
-                      <input
-                        type="number"
-                        min={0}
-                        max={50}
-                        step={1}
-                        value={shown.totalWaves}
-                        disabled={!canEditSettings}
-                        onChange={(e) => markDraft({ totalWaves: safeInt(e.target.value, shown.totalWaves) })}
-                      />
-                    </label>
-                    <label className="pgl-field">
-                      <span>Enemy scaling</span>
-                      <input
-                        type="number"
-                        min={0.7}
-                        max={1.5}
-                        step={0.05}
-                        value={shown.enemyScaling}
-                        disabled={!canEditSettings}
-                        onChange={(e) => markDraft({ enemyScaling: safeFloat(e.target.value, shown.enemyScaling) })}
-                      />
-                    </label>
-                    <label className="pgl-toggle pgl-field-wide">
-                      <input
-                        type="checkbox"
-                        checked={shown.aircraftEnabled}
-                        disabled={!canEditSettings}
-                        onChange={(e) => markDraft({ aircraftEnabled: e.target.checked })}
-                      />
-                      <span><b>Aircraft operations</b><em>Enables the Airbase, interceptors and enemy bombers. Runways and jets are always available.</em></span>
-                    </label>
-                  </div>
+                  <label className="pgl-field pgl-field-wide">
+                    <span>Room name</span>
+                    <input
+                      type="text"
+                      maxLength={LOBBY_LIMITS.nameMax}
+                      value={shown.name}
+                      disabled={!canEditSettings}
+                      onChange={(e) => markDraft({ name: e.target.value })}
+                      placeholder="My lobby"
+                    />
+                  </label>
+                  <RulesDraftFields
+                    key={shown.presetId}
+                    draft={shown}
+                    onChange={(next) => markDraft(next)}
+                    disabled={!canEditSettings}
+                  />
 
                   <div className="pgl-setting-block">
                     <h3>Shared game speed</h3>
@@ -770,23 +708,11 @@ export function PreGameLobby({ conn, onUpdateSettings, onStartGame, onSendChat, 
 
                   <div className="pgl-setting-block">
                     <h3>World generation</h3>
-                    <div className="pgl-seed-row">
-                      <label className="pgl-field">
-                        <span>Generation seed</span>
-                        <input
-                          type="number"
-                          min={0}
-                          max={4294967295}
-                          step={1}
-                          value={shown.seed}
-                          disabled={!canEditSettings}
-                          onChange={(e) => markDraft({ seed: Math.max(0, Math.min(4294967295, safeInt(e.target.value, shown.seed))) >>> 0 })}
-                        />
-                      </label>
-                      <button type="button" className="btn ghost small" disabled={!canEditSettings} onClick={() => markDraft({ seed: randomSeed() })}>
-                        🎲 Randomize
-                      </button>
-                    </div>
+                    <SeedField
+                      seed={shown.seed}
+                      onChange={(seed) => markDraft({ seed })}
+                      disabled={!canEditSettings}
+                    />
                     <p className="pgl-hint">Every player generates the same terrain, deposits and formations from this seed.</p>
                   </div>
 

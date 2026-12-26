@@ -76,6 +76,8 @@ describe('multiplayer protocol & action validation', () => {
     expect(sanitizeAction({ type: 'placeStructure', kind: 'bogus', x: 1, y: 2 })).toBeNull();
     expect(sanitizeAction({ type: 'placeStructure', kind: 'turret', x: 1, y: 2, config: { frameId: 'sentry', weaponId: 'autocannon', modifierId: 'none', policy: 'closest' } })).toMatchObject({ type: 'placeStructure', kind: 'turret', x: 1, y: 2 });
     expect(sanitizeAction({ type: 'placeDefense', defenseType: 'plasma', x: 1, y: 2 })).toBeNull();
+    expect(sanitizeAction({ type: 'removeTerrain', x: 5, y: 6, extra: 'ignored' })).toEqual({ type: 'removeTerrain', x: 5, y: 6 });
+    expect(sanitizeAction({ type: 'removeTerrain', x: '5', y: 6 })).toBeNull();
     expect(sanitizeAction({ type: 'upgradeTurret', id: 2, stat: 'not-a-stat' })).toBeNull();
     expect(sanitizeAction({ type: 'setFocus', enemyId: 3, mode: 'autonomous', componentId: null })).toBeNull();
     expect(sanitizeAction({ type: 'setFocus', enemyId: 3, mode: 'exclusive', componentId: 'core' })).toEqual({ type: 'setFocus', enemyId: 3, mode: 'exclusive', componentId: 'core' });

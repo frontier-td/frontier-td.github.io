@@ -1,5 +1,5 @@
 import type { GameRules } from './sim/types';
-import { buildRules, type RulesDraft } from './sim/rules';
+import { buildRules, sanitizeDraft, type RulesDraft } from './sim/rules';
 
 // ---------------------------------------------------------------------------
 // Lobby state, player identity and game-mode catalogues.
@@ -31,6 +31,10 @@ export interface LobbyState {
   multiplayerServerType: MultiplayerServerType;
   multiplayerMode: MultiplayerMode;
   selectedServerId?: string;
+  /** Custom Local Play rule overrides; omitted means use the selected Arcade format's defaults. */
+  localRules?: RulesDraft;
+  /** Fixed Local Play world-generation seed; omitted uses the Daily seed or a fresh random seed. */
+  localSeed?: number;
 }
 
 export const DEFAULT_PLAYER_IDENTITY: PlayerIdentity = {
@@ -193,6 +197,34 @@ export function buildArcadeRules(id: ArcadeGameType, seed?: number, now: Date = 
   const def = arcadeType(id);
   const resolvedSeed = seed ?? (def.dailySeed ? dailySeed(now) : (Date.now() ^ Math.floor(Math.random() * 0xffffffff)) >>> 0);
   return buildRules(`arcade-${def.id}`, `Arcade · ${def.name}`, def.draft, resolvedSeed);
+}
+
+/** Effective Local Play rules draft: custom overrides when present, otherwise the selected Arcade format draft. */
+export function localPlayDraft(state: LobbyState): RulesDraft {
+  const preset = arcadeType(state.arcadeType);
+  return state.localRules ? sanitizeDraft(state.localRules) : { ...preset.draft };
+}
+
+/** True when the current Local Play draft differs from the selected Arcade format's defaults. */
+export function isCustomLocalDraft(state: LobbyState): boolean {
+  const preset = arcadeType(state.arcadeType);
+  const draft = localPlayDraft(state);
+  return (Object.keys(draft) as (keyof RulesDraft)[]).some((key) => draft[key] !== preset.draft[key]);
+}
+
+/** Effective Local Play seed: explicit seed, Daily seed for Daily Challenge, or undefined for a fresh random seed. */
+export function localPlaySeed(state: LobbyState, now: Date = new Date()): number | undefined {
+  if (state.localSeed !== undefined) return state.localSeed >>> 0;
+  return arcadeType(state.arcadeType).dailySeed ? dailySeed(now) : undefined;
+}
+
+/** Builds Local Play rules from the selected format plus any specific rule edits and fixed seed. */
+export function buildLocalPlayRules(state: LobbyState, now: Date = new Date()): GameRules {
+  const preset = arcadeType(state.arcadeType);
+  const draft = localPlayDraft(state);
+  const seed = localPlaySeed(state, now) ?? ((Date.now() ^ Math.floor(Math.random() * 0xffffffff)) >>> 0);
+  const name = isCustomLocalDraft(state) ? `Arcade · ${preset.name} · Custom` : `Arcade · ${preset.name}`;
+  return buildRules(`arcade-${preset.id}`, name, draft, seed);
 }
 
 /**

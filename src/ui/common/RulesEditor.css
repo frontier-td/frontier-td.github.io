@@ -1,0 +1,126 @@
+/* Shared rule fields used by Local Play setup and multiplayer Match settings. */
+.re-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+}
+.re-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.re-field > span {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  line-height: 1.3;
+  text-transform: uppercase;
+  color: var(--text-2);
+}
+.re-field > span em {
+  font-style: normal;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  text-transform: none;
+  color: var(--muted);
+}
+.re-field input[type='number'] {
+  width: 100%;
+  min-height: 42px;
+  padding: 9px 11px;
+  border: 1px solid rgba(204, 218, 194, 0.17);
+  border-radius: 9px;
+  background: rgba(6, 9, 8, 0.62);
+  color: #f1f5ed;
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  line-height: 1.3;
+  transition: border-color var(--transition), box-shadow var(--transition), background var(--transition);
+}
+.re-field input[type='number']:hover:not(:disabled) {
+  border-color: rgba(204, 218, 194, 0.3);
+}
+.re-field input[type='number']:focus-visible {
+  outline: none;
+  border-color: rgba(190, 211, 148, 0.68);
+  background: rgba(8, 12, 9, 0.86);
+  box-shadow: 0 0 0 3px rgba(164, 189, 112, 0.12);
+}
+.re-field input[type='number']:disabled {
+  opacity: 0.55;
+}
+.re-field-wide {
+  grid-column: 1 / -1;
+}
+.re-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 12px;
+  border: 1px solid rgba(204, 218, 194, 0.11);
+  border-radius: 10px;
+  background: rgba(8, 11, 9, 0.38);
+  color: var(--text);
+  cursor: pointer;
+  transition: border-color var(--transition), background var(--transition);
+}
+.re-toggle:hover {
+  border-color: rgba(204, 218, 194, 0.22);
+  background: rgba(10, 14, 11, 0.56);
+}
+.re-toggle input {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  margin: 2px 0 0;
+  accent-color: var(--green-highlight);
+}
+.re-toggle > span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.re-toggle b {
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: #eef3e8;
+}
+.re-toggle em {
+  font-size: 11.5px;
+  font-style: normal;
+  line-height: 1.45;
+  color: var(--text-2);
+}
+.re-seed-row {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.re-seed-field {
+  flex: 1 1 200px;
+}
+.re-randomize {
+  min-height: 42px;
+  padding: 8px 13px;
+  white-space: nowrap;
+}
+@media (max-width: 640px) {
+  .re-field input[type='number'] {
+    min-height: 46px;
+    font-size: 16px;
+  }
+  .re-randomize {
+    min-height: 46px;
+  }
+}
+@media (max-width: 420px) {
+  .re-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .re-randomize {
+    width: 100%;
+  }
+}

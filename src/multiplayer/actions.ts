@@ -25,6 +25,7 @@ export type PlayerAction =
   | { type: 'placeStructure'; kind: BuildableKind; x: number; y: number; config?: TurretConfig; trapType?: TrapKind }
   | { type: 'placeDefense'; defenseType: DefenseType; x: number; y: number }
   | { type: 'placeTerrain'; terrain: EngineeredTerrain; x: number; y: number }
+  | { type: 'removeTerrain'; x: number; y: number }
   | { type: 'upgradeTurret'; id: number; stat: UpgradeStat }
   | { type: 'upgradeDefense'; id: number; stat: DefenseUpgradeStat }
   | { type: 'upgradeWall'; id: number }
@@ -65,6 +66,7 @@ export interface ActionTarget {
   placeStructure(kind: BuildableKind, x: number, y: number, config?: TurretConfig, trapType?: TrapKind): ActionResult;
   placeDefense(defenseType: DefenseType, x: number, y: number): ActionResult;
   placeTerrain(terrain: EngineeredTerrain, x: number, y: number): ActionResult;
+  removeTerrain(x: number, y: number): boolean;
   upgradeTurret(id: number, stat: UpgradeStat): ActionResult;
   upgradeDefense(id: number, stat: DefenseUpgradeStat): ActionResult;
   upgradeWall(id: number): ActionResult;
@@ -98,6 +100,8 @@ export function applyAction(target: ActionTarget, action: PlayerAction): ActionR
       return target.placeDefense(action.defenseType, action.x, action.y);
     case 'placeTerrain':
       return target.placeTerrain(action.terrain, action.x, action.y);
+    case 'removeTerrain':
+      return target.removeTerrain(action.x, action.y) ? { ok: true } : { ok: false, reason: 'No engineered terrain here' };
     case 'upgradeTurret':
       return target.upgradeTurret(action.id, action.stat);
     case 'upgradeDefense':
@@ -245,6 +249,11 @@ export function sanitizeAction(raw: unknown): PlayerAction | null {
     const y = sanitizeCoord(raw.y);
     if (typeof terrain !== 'string' || !(terrain in TERRAIN_DEFS) || x === null || y === null) return null;
     return { type: 'placeTerrain', terrain: terrain as EngineeredTerrain, x, y };
+  }
+  if (t === 'removeTerrain') {
+    const x = sanitizeCoord(raw.x);
+    const y = sanitizeCoord(raw.y);
+    return x === null || y === null ? null : { type: 'removeTerrain', x, y };
   }
   if (t === 'upgradeTurret') {
     const id = sanitizeId(raw.id);

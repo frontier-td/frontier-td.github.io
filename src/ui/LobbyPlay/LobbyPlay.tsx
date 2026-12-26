@@ -6,22 +6,30 @@ import {
   MULTIPLAYER_MODES,
   UPCOMING_ARCADE,
   arcadeType,
-  buildArcadeRules,
+  buildLocalPlayRules,
   buildMultiplayerRules,
+  dailySeed,
+  isCustomLocalDraft,
+  localPlayDraft,
+  localPlaySeed,
   multiplayerMode,
+  type ArcadeGameType,
   type LobbyState,
 } from '../../lobby';
+import { makeSeed, sanitizeDraft, type RulesDraft } from '../../sim/rules';
 import { formatCredits, formatNumber } from '../../engine/format';
 import { dismissProgressionNotice } from '../../Game/Progression/profileService';
 import { useProgression } from '../../Game/Progression/useProgression';
 import { defaultServerUrl, normalizeServerUrl, type NetworkOptions, type PlayerCardInfo } from '../../multiplayer/protocol';
 import { scanOpenRooms, RoomScanError, type OpenRoom } from '../../multiplayer/roomBrowser';
 import { PlayerAvatar } from '../common/PlayerAvatar';
+import { RulesDraftFields, SeedField } from '../common/RulesEditor';
 import { useDialog } from '../common/useDialog';
 import {
   IconCheck,
   IconChevronRight,
   IconClose,
+  IconEdit,
   IconGlobe,
   IconLock,
   IconPlay,
@@ -83,6 +91,7 @@ interface LobbyPlayProps {
   onConnectMultiplayer: (rules: GameRules, network: NetworkOptions) => void;
   onOpenResearch: () => void;
   onOpenProfile: () => void;
+  onEditProfile: () => void;
 }
 
 function playModeOf(state: LobbyState): PlayMode {
@@ -100,18 +109,57 @@ function nextPlayMode(mode: PlayMode): PlayMode {
   return mode === 'direct' ? 'official' : 'local';
 }
 
-function LocalSetupPopout({ state, onChange, onClose }: { state: LobbyState; onChange: (patch: Partial<LobbyState>) => void; onClose: () => void }) {
+function sameDraft(a: RulesDraft, b: RulesDraft): boolean {
+  return a.startingCredits === b.startingCredits
+    && a.baseHealth === b.baseHealth
+    && a.totalWaves === b.totalWaves
+    && a.aircraftEnabled === b.aircraftEnabled
+    && a.enemyScaling === b.enemyScaling;
+}
+
+function LocalSetupPopout({ state, onApply, onClose }: { state: LobbyState; onApply: (patch: Partial<LobbyState>) => void; onClose: () => void }) {
   const dialogRef = useDialog<HTMLDivElement>(true, onClose);
-  const selected = arcadeType(state.arcadeType);
+  const initialFormat = arcadeType(state.arcadeType);
+  const [formatId, setFormatId] = useState<ArcadeGameType>(state.arcadeType);
+  const [draft, setDraft] = useState<RulesDraft>(() => localPlayDraft(state));
+  const [seed, setSeed] = useState<number>(() => localPlaySeed(state) ?? (initialFormat.dailySeed ? dailySeed() : makeSeed()));
+  const [resetKey, setResetKey] = useState(0);
+  const selected = arcadeType(formatId);
+  const customised = !sameDraft(draft, selected.draft);
+
+  const chooseFormat = (id: ArcadeGameType): void => {
+    const next = arcadeType(id);
+    setFormatId(id);
+    setDraft({ ...next.draft });
+    setSeed(next.dailySeed ? dailySeed() : makeSeed());
+    setResetKey((key) => key + 1);
+  };
+
+  const resetToDefaults = (): void => {
+    setDraft({ ...selected.draft });
+    setSeed(selected.dailySeed ? dailySeed() : makeSeed());
+    setResetKey((key) => key + 1);
+  };
+
+  const apply = (): void => {
+    onApply({
+      mode: 'solo',
+      soloMode: 'arcade',
+      arcadeType: formatId,
+      localRules: sanitizeDraft(draft),
+      localSeed: seed >>> 0,
+    });
+    onClose();
+  };
 
   return createPortal(
     <div className="mp-layer local-setup-layer" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
       <section className="mp-panel local-setup-panel" role="dialog" aria-modal="true" aria-labelledby="local-setup-title" ref={dialogRef} tabIndex={-1}>
-        <header className="mp-head">
+        <header className="mp-head local-setup-head">
           <div>
             <p className="overline">Local Play</p>
             <h2 id="local-setup-title">Configure game</h2>
-            <p className="local-setup-sub">Pick a short-session format. Your choice stays set while you browse the other tabs.</p>
+            <p className="local-setup-sub">Pick a format, then fine-tune the rules and world seed for this run.</p>
           </div>
           <button type="button" className="mp-close" onClick={onClose} aria-label="Close local game setup" data-autofocus>
             <IconClose size={20} />
@@ -121,7 +169,7 @@ function LocalSetupPopout({ state, onChange, onClose }: { state: LobbyState; onC
         <div className="mp-body local-setup-body">
           <div className="local-format-grid" role="radiogroup" aria-label="Arcade format">
             {ARCADE_TYPES.map((type) => {
-              const active = state.arcadeType === type.id;
+              const active = formatId === type.id;
               return (
                 <button
                   key={type.id}
@@ -129,7 +177,7 @@ function LocalSetupPopout({ state, onChange, onClose }: { state: LobbyState; onC
                   role="radio"
                   aria-checked={active}
                   className={`local-format-card ${active ? 'selected' : ''}`}
-                  onClick={() => onChange({ arcadeType: type.id, mode: 'solo', soloMode: 'arcade' })}
+                  onClick={() => chooseFormat(type.id)}
                 >
                   <span className="local-format-radio" aria-hidden="true">{active && <IconCheck size={13} />}</span>
                   <span className="local-format-copy">
@@ -141,18 +189,41 @@ function LocalSetupPopout({ state, onChange, onClose }: { state: LobbyState; onC
             })}
           </div>
 
-          <div className="local-format-detail">
-            <div className="local-format-detail-copy">
-              <h3>{selected.name}</h3>
-              <p>{selected.detail}</p>
+          <div className="local-format-note">
+            <div>
+              <span className="local-section-kicker">Selected format</span>
+              <b>{selected.name}</b>
             </div>
-            <dl className="local-facts" aria-label={`${selected.name} facts`}>
-              <div><dt>Waves</dt><dd>{selected.draft.totalWaves === 0 ? 'Endless' : selected.draft.totalWaves}</dd></div>
-              <div><dt>Base HP</dt><dd>{formatNumber(selected.draft.baseHealth)}</dd></div>
-              <div><dt>Credits</dt><dd>{formatCredits(selected.draft.startingCredits)}</dd></div>
-              <div><dt>Aircraft</dt><dd>{selected.draft.aircraftEnabled ? 'On' : 'Off'}</dd></div>
-            </dl>
+            <p>{selected.detail}</p>
           </div>
+
+          <section className="local-rules-panel" aria-labelledby="local-rules-title">
+            <div className="local-rules-head">
+              <div>
+                <span className="local-section-kicker">Rules</span>
+                <h3 id="local-rules-title">Specific settings</h3>
+              </div>
+              <div className="local-rules-actions">
+                <span className={`local-rule-badge ${customised ? 'is-custom' : ''}`}>{customised ? 'Custom rules' : 'Format defaults'}</span>
+                <button type="button" className="local-rule-reset" onClick={resetToDefaults} disabled={!customised}>Reset to defaults</button>
+              </div>
+            </div>
+            <RulesDraftFields key={`draft-${formatId}-${resetKey}`} draft={draft} onChange={setDraft} />
+          </section>
+
+          <section className="local-seed-panel" aria-labelledby="local-seed-title">
+            <div className="local-rules-head">
+              <div>
+                <span className="local-section-kicker">World generation</span>
+                <h3 id="local-seed-title">Generation seed</h3>
+              </div>
+              {selected.dailySeed && (
+                <span className="local-rule-badge">Daily seed</span>
+              )}
+            </div>
+            <SeedField key={`seed-${formatId}-${resetKey}`} seed={seed} onChange={setSeed} />
+            <p className="local-seed-hint">Every run from this seed generates the same terrain, deposits and formations. Daily Challenge uses today’s shared seed by default.</p>
+          </section>
 
           <div className="local-upcoming" aria-label="Formats in development">
             <span>In development</span>
@@ -162,9 +233,12 @@ function LocalSetupPopout({ state, onChange, onClose }: { state: LobbyState; onC
           </div>
         </div>
 
-        <footer className="mp-foot">
+        <footer className="mp-foot local-setup-foot">
           <p>Local Play runs on this device. Progress saves automatically after each cleared wave.</p>
-          <button type="button" className="btn primary local-setup-done" onClick={onClose}>Done</button>
+          <div className="local-setup-actions">
+            <button type="button" className="btn ghost" onClick={onClose}>Cancel</button>
+            <button type="button" className="btn primary local-setup-done" onClick={apply}>Apply settings</button>
+          </div>
         </footer>
       </section>
     </div>,
@@ -180,24 +254,26 @@ interface TradingCardProps {
   researchPoints: number;
   playMode: PlayMode;
   onOpenProfile: () => void;
+  onEditProfile: () => void;
 }
 
-function TradingCard({ card, level, experience, experienceToNextLevel, researchPoints, playMode, onOpenProfile }: TradingCardProps) {
+function TradingCard({ card, level, experience, experienceToNextLevel, researchPoints, playMode, onOpenProfile, onEditProfile }: TradingCardProps) {
   const xpPercent = Math.max(0, Math.min(100, Math.round((experience / Math.max(1, experienceToNextLevel)) * 100)));
   const statusLabel = playMode === 'local' ? 'Offline · Local profile' : playMode === 'direct' ? 'Online · Direct Connection' : 'Online · Official Servers';
 
   return (
     <aside className="player-card-stage" aria-label="Player profile trading card">
-      <div className={`trading-card trading-card-${playMode}`} style={{ '--card-accent': card.accent } as CSSProperties}>
+      <span className="player-card-glow" aria-hidden="true" />
+      <article className={`trading-card trading-card-${playMode}`} style={{ '--card-accent': card.accent } as CSSProperties}>
         <div className="trading-card-frame" aria-hidden="true" />
         <header className="trading-card-top">
-          <span className="trading-card-brand">FRONTIER</span>
-          <span className="trading-card-edition">Command Card</span>
+          <span className="trading-card-brand"><i aria-hidden="true" />FRONTIER</span>
+          <span className="trading-card-edition">Command Card <em>01</em></span>
         </header>
 
         <div className="trading-card-portrait">
+          <span className="trading-card-orbit" aria-hidden="true" />
           <span className="trading-card-halo" aria-hidden="true" />
-          <span className="trading-card-hex" aria-hidden="true" />
           <PlayerAvatar avatar={card.avatar} name={card.username} className="trading-card-avatar" />
           <span className="trading-card-level" aria-label={`Level ${level}`}>
             <em>LVL</em>
@@ -206,7 +282,7 @@ function TradingCard({ card, level, experience, experienceToNextLevel, researchP
         </div>
 
         <div className="trading-card-identity">
-          <p className="trading-card-overline">Frontier Commander</p>
+          <p className="trading-card-overline">Field Commander</p>
           <h2>{card.username}</h2>
           <p className="trading-card-tagline">{card.tagline || 'Hold the line. Build the future.'}</p>
         </div>
@@ -231,13 +307,20 @@ function TradingCard({ card, level, experience, experienceToNextLevel, researchP
             <i aria-hidden="true" />
             {statusLabel}
           </span>
-          <button type="button" className="trading-card-record" onClick={onOpenProfile}>
-            Service record
-            <IconChevronRight size={13} />
-          </button>
+          <span className="trading-card-serial" aria-hidden="true">FR-{String(level).padStart(3, '0')}</span>
         </footer>
+      </article>
+      <div className="player-card-actions">
+        <button type="button" className="player-card-edit-btn" onClick={onEditProfile}>
+          <IconEdit size={14} aria-hidden="true" />
+          Edit profile
+        </button>
+        <button type="button" className="player-card-record-btn" onClick={onOpenProfile}>
+          Service record
+          <IconChevronRight size={13} aria-hidden="true" />
+        </button>
       </div>
-      <p className="player-card-caption">Local profile · <span>same card used when you connect online</span></p>
+      <p className="player-card-caption">Same card is shared when you play online.</p>
     </aside>
   );
 }
@@ -254,6 +337,7 @@ export function LobbyPlay({
   onConnectMultiplayer,
   onOpenResearch,
   onOpenProfile,
+  onEditProfile,
 }: LobbyPlayProps) {
   const progression = useProgression();
   const profile = progression.profile;
@@ -274,6 +358,8 @@ export function LobbyPlay({
 
   const playMode = playModeOf(state);
   const arcade = arcadeType(state.arcadeType);
+  const localDraft = localPlayDraft(state);
+  const customLocal = isCustomLocalDraft(state);
   const multiMode = multiplayerMode(state.multiplayerMode);
   const normalizedInput = normalizeServerUrl(serverInput);
   const nextMode = nextPlayMode(playMode);
@@ -655,16 +741,20 @@ export function LobbyPlay({
             {playMode === 'local' ? (
               <div className="play-local" role="tabpanel" id="play-panel-local" aria-labelledby="play-tab-local">
                 <div className="play-intro">
-                  <p className="play-kicker"><span className="play-live-dot" aria-hidden="true" />Offline · Local profile</p>
+                  <p className="play-kicker">
+                    <span className="play-live-dot" aria-hidden="true" />
+                    Offline · Local profile
+                    {customLocal && <span className="play-custom-pill">Custom rules</span>}
+                  </p>
                   <h1 className="play-title">{arcade.name}</h1>
                   <p className="play-desc">{arcade.blurb}</p>
                 </div>
 
                 <dl className="play-facts" aria-label={`${arcade.name} rules`}>
-                  <div><dt>Waves</dt><dd>{arcade.draft.totalWaves === 0 ? 'Endless' : arcade.draft.totalWaves}</dd></div>
-                  <div><dt>Base HP</dt><dd>{formatNumber(arcade.draft.baseHealth)}</dd></div>
-                  <div><dt>Credits</dt><dd>{formatCredits(arcade.draft.startingCredits)}</dd></div>
-                  <div><dt>Aircraft</dt><dd>{arcade.draft.aircraftEnabled ? 'On' : 'Off'}</dd></div>
+                  <div><dt>Waves</dt><dd>{localDraft.totalWaves === 0 ? 'Endless' : localDraft.totalWaves}</dd></div>
+                  <div><dt>Base HP</dt><dd>{formatNumber(localDraft.baseHealth)}</dd></div>
+                  <div><dt>Credits</dt><dd>{formatCredits(localDraft.startingCredits)}</dd></div>
+                  <div><dt>Aircraft</dt><dd>{localDraft.aircraftEnabled ? 'On' : 'Off'}</dd></div>
                 </dl>
 
                 <button
@@ -677,7 +767,9 @@ export function LobbyPlay({
                   <span className="play-config-icon" aria-hidden="true"><IconSettings size={18} /></span>
                   <span className="play-config-copy">
                     <b>Game setup</b>
-                    <em>{arcade.name} · {arcade.meta}</em>
+                    <em>
+                      {customLocal ? 'Custom rules' : arcade.name} · {localDraft.totalWaves === 0 ? 'Endless' : `${localDraft.totalWaves} waves`} · {formatCredits(localDraft.startingCredits)}
+                    </em>
                   </span>
                   <span className="play-config-action">Configure <IconChevronRight size={15} aria-hidden="true" /></span>
                 </button>
@@ -724,12 +816,12 @@ export function LobbyPlay({
                 )}
 
                 <div className="play-actions">
-                  <button type="button" className="play-primary" onClick={() => onDeployArcade(buildArcadeRules(state.arcadeType))}>
+                  <button type="button" className="play-primary" onClick={() => onDeployArcade(buildLocalPlayRules(state))}>
                     <IconPlay size={20} aria-hidden="true" />
                     <span>Start Game</span>
                   </button>
                   <p className="play-action-note">
-                    Starts immediately with {arcade.name} rules{arcade.dailySeed ? ' for today’s shared daily seed' : ''}.
+                    Starts immediately with {customLocal ? 'your custom rules' : `${arcade.name} rules`}.
                   </p>
                 </div>
               </div>
@@ -835,10 +927,11 @@ export function LobbyPlay({
           researchPoints={profile.researchPoints}
           playMode={playMode}
           onOpenProfile={onOpenProfile}
+          onEditProfile={onEditProfile}
         />
       </div>
 
-      {localSetupOpen && <LocalSetupPopout state={state} onChange={onChange} onClose={() => setLocalSetupOpen(false)} />}
+      {localSetupOpen && <LocalSetupPopout state={state} onApply={onChange} onClose={() => setLocalSetupOpen(false)} />}
     </section>
   );
 }
