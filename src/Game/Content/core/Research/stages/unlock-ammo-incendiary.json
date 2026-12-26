@@ -4,9 +4,8 @@
   "name": "Incendiary Ammo",
   "description": "Ammunition research (conventional ammunition): Impact ignites targets, adding burning damage over time.",
   "icon": "projectile",
-  "category": "Weapons & Projectiles",
-  "cost": 1,
-  "creditCost": 160,
+  "category": "Ammunition",
+  "cost": 3,
   "unlocks": [
     "ammo:incendiary"
   ],

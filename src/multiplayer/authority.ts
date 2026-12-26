@@ -10,6 +10,7 @@ import type { GameRules, SimEvent } from '../sim/types';
 import { applyAction, type ActionResult } from './actions';
 import {
   ALL_PERMISSIONS,
+  CONTROL_REJECT_COOLDOWN_MS,
   LOBBY_LIMITS,
   PRESET_CHAT_MESSAGES,
   PROTOCOL_VERSION,
@@ -28,6 +29,8 @@ import {
   type AdminPlayerInfo,
   type AdminRoomInfo,
   type ClientMessage,
+  type ControlRequestInfo,
+  type ControlRequestKind,
   type GameSpeed,
   type LobbyChatMessage,
   type LobbyPhase,
@@ -111,8 +114,15 @@ export class GameRoom {
   speed: GameSpeed = 1;
   /** Shared room auto-next-wave setting (server-timed for all players). */
   autoWaves = false;
+  /** True while the room simulation is paused by an accepted versus request. */
+  paused = false;
   /** Milliseconds remaining before the room auto-starts the next wave. */
   private autoWaveInMs = 0;
+  /** Pending versus control request awaiting an answer from the opposing side. */
+  private pendingRequest: ControlRequestInfo | null = null;
+  /** Per-requester reject cooldown timestamps (ms, `now()`-based). */
+  private readonly requestCooldowns = new Map<string, number>();
+  private requestSeq = 0;
   sim: Simulation;
   readonly players = new Map<string, RoomMember>();
   readonly snapshotRateHz: number;
@@ -308,6 +318,15 @@ export class GameRoom {
     const leaving = this.players.get(playerId);
     if (!leaving) return;
     this.players.delete(playerId);
+    this.requestCooldowns.delete(playerId);
+    if (this.pendingRequest) {
+      if (this.pendingRequest.requestedBy === playerId) {
+        this.pendingRequest = null;
+      } else {
+        const targets = this.pendingRequest.targetIds.filter((id) => id !== playerId);
+        this.pendingRequest = targets.length > 0 ? { ...this.pendingRequest, targetIds: targets } : null;
+      }
+    }
     if (this.hostId === playerId) {
       const next = (Array.from(this.players.values()).find((p) => p.online) ?? this.players.values().next().value) as RoomMember | undefined;
       this.hostId = next ? next.id : null;
@@ -434,7 +453,152 @@ export class GameRoom {
       events,
       autoWaves: this.autoWaves,
       autoWaveIn: Math.max(0, this.autoWaveInMs / 1000),
+      paused: this.paused,
+      request: this.pendingRequest ? { ...this.pendingRequest, targetIds: [...this.pendingRequest.targetIds] } : null,
+      cooldowns: this.cooldownSnapshot(),
     };
+  }
+
+  private cooldownSnapshot(): Record<string, number> {
+    const now = this.now();
+    const out: Record<string, number> = {};
+    for (const [playerId, until] of this.requestCooldowns) {
+      const remaining = Math.max(0, until - now);
+      if (remaining > 0) out[playerId] = remaining;
+    }
+    return out;
+  }
+
+  /** True while a versus-mode match (PvP or Team vs Team) is running in this room. */
+  private inVersusMatch(): boolean {
+    if (this.phase !== 'playing') return false;
+    const mode = this.sim.modeState?.mode ?? resolveGameMode(this.sim.rules);
+    return mode === 'pvp' || mode === 'team-vs-team';
+  }
+
+  private firstWaveAwaitingManualStart(): boolean {
+    return this.sim.wave <= 1 && this.sim.stats.wavesCleared === 0;
+  }
+
+  /** Player ids on the side(s) opposing the requester. */
+  private opposingPlayerIds(playerId: string): string[] {
+    const participants = this.sim.modeState?.participants ?? [];
+    const me = participants.find((p) => p.id === playerId);
+    if (!me) return Array.from(this.players.keys()).filter((id) => id !== playerId);
+    return participants
+      .filter((p) => p.id !== playerId && (me.teamId === null || p.teamId !== me.teamId))
+      .map((p) => p.id);
+  }
+
+  private clearControlState(): void {
+    this.pendingRequest = null;
+    this.requestCooldowns.clear();
+    this.paused = false;
+  }
+
+  private applyControlChange(kind: ControlRequestKind, speed?: GameSpeed): void {
+    if (kind === 'speed' && speed) {
+      this.speed = speed;
+      this.settings = { ...this.settings, speed, revision: this.settings.revision + 1 };
+      this.broadcast({ type: 'speed', speed });
+    } else if (kind === 'pause') {
+      this.paused = true;
+      this.accumulatorMs = 0;
+    } else if (kind === 'resume') {
+      this.paused = false;
+      this.accumulatorMs = 0;
+    }
+  }
+
+  /** Creates a versus-mode control request that the opposing side must accept or reject. */
+  private createControlRequest(playerId: string, kind: ControlRequestKind, speed: GameSpeed | null): boolean {
+    const member = this.players.get(playerId);
+    if (!member) return false;
+    if (kind === 'speed' && speed === null) {
+      this.sendError(playerId, 'bad_speed', 'Game speed must be 1×, 2× or 3×');
+      return false;
+    }
+    // Requests that match current state are harmless no-ops.
+    if (kind === 'speed' && speed === this.speed) return true;
+    if (kind === 'pause' && this.paused) return true;
+    if (kind === 'resume' && !this.paused) return true;
+    if (this.pendingRequest) {
+      this.sendError(playerId, 'request_pending', 'Another request is already waiting for an answer');
+      return false;
+    }
+    const now = this.now();
+    const cooldownUntil = this.requestCooldowns.get(playerId) ?? 0;
+    if (cooldownUntil > now) {
+      const secs = Math.ceil((cooldownUntil - now) / 1000);
+      this.sendError(playerId, 'request_cooldown', `Request on cooldown — rejected recently, try again in ${secs}s`);
+      return false;
+    }
+    const targetIds = this.opposingPlayerIds(playerId);
+    if (targetIds.length === 0) {
+      // No opposing player present: apply immediately.
+      this.applyControlChange(kind, speed ?? undefined);
+      this.broadcastState();
+      this.notifyChanged();
+      return true;
+    }
+    const label = kind === 'speed' ? `${speed}× speed` : kind === 'pause' ? 'pause' : 'resume';
+    this.pendingRequest = {
+      id: `req-${++this.requestSeq}`,
+      kind,
+      ...(kind === 'speed' ? { speed: speed as GameSpeed } : {}),
+      requestedBy: playerId,
+      requestedByName: member.card.username,
+      targetIds,
+      createdAt: now,
+    };
+    this.systemChat(`${member.card.username} requested ${label} — waiting for the opposing side`);
+    this.broadcastState();
+    this.notifyChanged();
+    return true;
+  }
+
+  /** Versus pause/resume request (in non-versus matches, pausing online is not offered). */
+  requestPauseFrom(playerId: string, paused: boolean): boolean {
+    if (this.phase !== 'playing') {
+      this.sendError(playerId, 'lobby_closed', 'Pause requests are only available during a match');
+      return false;
+    }
+    if (!this.inVersusMatch()) {
+      this.sendError(playerId, 'pause_unavailable', 'Pause requests are only available in versus matches');
+      return false;
+    }
+    return this.createControlRequest(playerId, paused ? 'pause' : 'resume', null);
+  }
+
+  /** Accepts or rejects the pending versus request; only the opposing side may respond. */
+  respondRequestFrom(playerId: string, id: string, accept: boolean): boolean {
+    const member = this.players.get(playerId);
+    if (!member) return false;
+    const req = this.pendingRequest;
+    if (!req || req.id !== id) {
+      this.sendError(playerId, 'no_request', 'That request is no longer pending');
+      return false;
+    }
+    if (req.requestedBy === playerId) {
+      this.sendError(playerId, 'own_request', 'You cannot answer your own request');
+      return false;
+    }
+    if (!req.targetIds.includes(playerId)) {
+      this.sendError(playerId, 'not_opponent', 'Only the opposing side can answer this request');
+      return false;
+    }
+    this.pendingRequest = null;
+    const label = req.kind === 'speed' ? `${req.speed}× speed` : req.kind;
+    if (accept) {
+      this.applyControlChange(req.kind, req.speed);
+      this.systemChat(`${member.card.username} accepted ${req.requestedByName}'s ${label} request`);
+    } else {
+      this.requestCooldowns.set(req.requestedBy, this.now() + CONTROL_REJECT_COOLDOWN_MS);
+      this.systemChat(`${member.card.username} rejected ${req.requestedByName}'s ${label} request`);
+    }
+    this.broadcastState();
+    this.notifyChanged();
+    return true;
   }
 
   private sendStateTo(playerId: string, events: SimEvent[]): void {
@@ -474,10 +638,16 @@ export class GameRoom {
     return true;
   }
 
-  /** Shared game-speed change (allowed by the changeSpeed permission; host always has it). */
+  /**
+   * Shared game-speed change. In a running versus match either side may request a speed and the
+   * opposing side accepts or rejects; otherwise the changeSpeed permission applies immediately.
+   */
   setSpeedFrom(playerId: string, rawSpeed: number): boolean {
-    if (!this.hasPermission(playerId, 'changeSpeed')) return this.permissionDenied(playerId, 'changeSpeed');
     const speed = parseGameSpeed(rawSpeed);
+    if (this.phase === 'playing' && this.inVersusMatch()) {
+      return this.createControlRequest(playerId, 'speed', speed);
+    }
+    if (!this.hasPermission(playerId, 'changeSpeed')) return this.permissionDenied(playerId, 'changeSpeed');
     if (speed === null) {
       this.sendError(playerId, 'bad_speed', 'Game speed must be 1×, 2× or 3×');
       return false;
@@ -503,7 +673,7 @@ export class GameRoom {
     if (this.autoWaves !== next) {
       this.autoWaves = next;
       this.autoWaveInMs = 0;
-      if (next && this.sim.status === 'playing' && !this.sim.deploying && !this.sim.waveActive) {
+      if (next && this.sim.status === 'playing' && !this.sim.deploying && !this.sim.waveActive && !this.firstWaveAwaitingManualStart()) {
         this.autoWaveInMs = AUTO_WAVE_DELAY_MS;
       }
       this.systemChat(`${member.card.username} turned auto-next wave ${next ? 'on' : 'off'}`);
@@ -612,6 +782,7 @@ export class GameRoom {
     this.autoWaveInMs = 0;
     this.pendingEvents = [];
     this.dirtyBroadcast = false;
+    this.clearControlState();
     this.systemChat(isRematch ? 'Host started a rematch' : 'Host started the match');
     const lobby = this.lobbyState();
     this.broadcastLobby();
@@ -635,6 +806,7 @@ export class GameRoom {
     this.phase = 'lobby';
     this.rules = this.settings.rules;
     this.speed = this.settings.speed;
+    this.clearControlState();
     this.sim = new Simulation(this.settings.rules);
     this.accumulatorMs = 0;
     this.broadcastAccumulatorMs = 0;
@@ -690,6 +862,12 @@ export class GameRoom {
       case 'setSpeed':
         this.setSpeedFrom(playerId, message.speed);
         return;
+      case 'requestPause':
+        this.requestPauseFrom(playerId, message.paused);
+        return;
+      case 'respondRequest':
+        this.respondRequestFrom(playerId, message.id, message.accept);
+        return;
       case 'setAutoWaves':
         this.setAutoWavesFrom(playerId, message.enabled);
         return;
@@ -725,18 +903,20 @@ export class GameRoom {
     }
     if (!anyOnline) return;
     const dt = Math.max(0, Math.min(250, Number.isFinite(dtMs) ? dtMs : 0));
-    this.accumulatorMs += dt * this.speed;
-    const stepMs = FIXED_DT * 1000;
-    let steps = 0;
-    // Advance only an active, non-deploying match. Simulation.update() itself guards those states.
-    while (this.accumulatorMs >= stepMs && steps < MAX_STEPS_PER_TICK) {
-      this.accumulatorMs -= stepMs;
-      steps++;
-      if (this.sim.status === 'playing' && !this.sim.deploying) this.sim.update(FIXED_DT);
-      this.flushEvents();
+    if (!this.paused) {
+      this.accumulatorMs += dt * this.speed;
+      const stepMs = FIXED_DT * 1000;
+      let steps = 0;
+      // Advance only an active, non-deploying match. Simulation.update() itself guards those states.
+      while (this.accumulatorMs >= stepMs && steps < MAX_STEPS_PER_TICK) {
+        this.accumulatorMs -= stepMs;
+        steps++;
+        if (this.sim.status === 'playing' && !this.sim.deploying) this.sim.update(FIXED_DT);
+        this.flushEvents();
+      }
+      if (steps >= MAX_STEPS_PER_TICK) this.accumulatorMs = 0;
+      this.updateAutoWave(dt);
     }
-    if (steps >= MAX_STEPS_PER_TICK) this.accumulatorMs = 0;
-    this.updateAutoWave(dt);
     this.broadcastAccumulatorMs += dt;
     const interval = 1000 / this.snapshotRateHz;
     if (this.dirtyBroadcast || this.broadcastAccumulatorMs >= interval) {
@@ -746,7 +926,7 @@ export class GameRoom {
 
   /** Server-side autoplay countdown: only runs while a match is active and at least one player is online. */
   private updateAutoWave(dtMs: number): void {
-    if (!this.autoWaves || this.sim.status !== 'playing' || this.sim.deploying || this.sim.waveActive) {
+    if (!this.autoWaves || this.sim.status !== 'playing' || this.sim.deploying || this.sim.waveActive || this.firstWaveAwaitingManualStart()) {
       this.autoWaveInMs = 0;
       return;
     }

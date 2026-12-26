@@ -4,9 +4,8 @@
   "name": "Quantum Rounds Ammo",
   "description": "Ammunition research (fantasy ammunition): Phased projectiles can pass through several targets in a line.",
   "icon": "projectile",
-  "category": "Weapons & Projectiles",
-  "cost": 2,
-  "creditCost": 1000,
+  "category": "Ammunition",
+  "cost": 4,
   "unlocks": [
     "ammo:quantum"
   ],

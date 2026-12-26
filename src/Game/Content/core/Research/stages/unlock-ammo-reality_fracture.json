@@ -4,9 +4,8 @@
   "name": "Reality Fracture Ammo",
   "description": "Ammunition research (fantasy ammunition): A distortion field slows enemies and disables their attacks while inside.",
   "icon": "projectile",
-  "category": "Weapons & Projectiles",
-  "cost": 3,
-  "creditCost": 1100,
+  "category": "Ammunition",
+  "cost": 5,
   "unlocks": [
     "ammo:reality_fracture"
   ],

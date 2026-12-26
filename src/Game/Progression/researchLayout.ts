@@ -48,28 +48,36 @@ const MOD_BASE_RADIUS = 350;
 const MIN_NODE_DISTANCE = 132;
 
 const CORE_ANCHOR_DEG: Record<string, number> = {
-  general: 270,
-  towers: 310,
-  weapons: 336,
-  walls: 360,
-  traps: 405,
-  vehicles: 455,
-  resources: 500,
-  terrain: 540,
-  environment: 585,
-  abilities: 620,
+  upgrades: 270,
+  towers: 315,
+  ammunition: 350,
+  defences: 30,
+  traps: 75,
+  vehicles: 115,
+  resources: 155,
+  logistics: 200,
+  general: 225,
+  weapons: 350,
+  walls: 30,
+  terrain: 240,
+  environment: 250,
+  abilities: 260,
 };
 
-const NAMED_CATEGORIES = ['general', 'towers', 'walls', 'traps', 'weapons', 'resources', 'vehicles', 'terrain', 'environment', 'abilities'];
+const NAMED_CATEGORIES = ['general', 'upgrades', 'towers', 'ammunition', 'defences', 'traps', 'vehicles', 'resources', 'logistics', 'firepower', 'terrain', 'environment', 'abilities'];
 
 export function normalizeResearchCategory(category: string): string {
   const key = (category || 'general').trim().toLowerCase();
   if (key === 'towers') return 'towers';
-  if (key === 'walls' || key === 'defences' || key === 'defenses') return 'walls';
+  if (key === 'ammunition' || key === 'ammo' || key === 'weapons & projectiles' || key === 'weapons' || key === 'projectiles') return 'ammunition';
+  if (key === 'defences' || key === 'defenses') return 'defences';
+  if (key === 'walls') return 'defences';
   if (key === 'traps') return 'traps';
-  if (key === 'weapons' || key === 'weapons & projectiles' || key === 'projectiles') return 'weapons';
   if (key === 'resources') return 'resources';
   if (key === 'vehicles') return 'vehicles';
+  if (key === 'logistics') return 'logistics';
+  if (key === 'upgrades' || key === 'upgrade') return 'upgrades';
+  if (key === 'firepower') return 'firepower';
   if (key === 'terrain') return 'terrain';
   if (key === 'environment' || key === 'environmental systems') return 'environment';
   if (key === 'abilities') return 'abilities';

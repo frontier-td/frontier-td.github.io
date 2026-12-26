@@ -4,8 +4,8 @@
   "name": "Frontier Logistics",
   "description": "Streamline supply lines across the frontier. Tower costs fall by another 5% and walls cost 10% less.",
   "icon": "command",
-  "category": "General",
-  "cost": 1,
+  "category": "Upgrades",
+  "cost": 2,
   "effects": [
     {
       "type": "cost",

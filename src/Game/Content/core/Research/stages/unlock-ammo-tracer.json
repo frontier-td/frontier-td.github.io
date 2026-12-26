@@ -4,9 +4,8 @@
   "name": "Tracer Ammo",
   "description": "Ammunition research (conventional ammunition): High-velocity rounds with alternating glowing trails. +18% projectile speed.",
   "icon": "projectile",
-  "category": "Weapons & Projectiles",
-  "cost": 0,
-  "creditCost": 90,
+  "category": "Ammunition",
+  "cost": 2,
   "unlocks": [
     "ammo:tracer"
   ],

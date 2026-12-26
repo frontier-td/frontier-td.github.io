@@ -5,8 +5,7 @@
   "description": "Unlock the Electrical Gate: a pass-through frame that repeatedly shocks ground vehicles crossing it.",
   "icon": "gate",
   "category": "Defences",
-  "cost": 1,
-  "creditCost": 200,
+  "cost": 3,
   "unlocks": [
     "defense:gate"
   ],

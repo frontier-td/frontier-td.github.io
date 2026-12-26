@@ -4,8 +4,8 @@
   "name": "Precision Tools",
   "description": "Machined barrels and improved optics increase tower range by 8%.",
   "icon": "crosshair",
-  "category": "Towers",
-  "cost": 1,
+  "category": "Upgrades",
+  "cost": 2,
   "effects": [
     {
       "type": "range",

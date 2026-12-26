@@ -5,8 +5,7 @@
   "description": "Trap unlock: lay Vanishing Roadway on open cells in any match. Snaps every 5th vehicle early on, slowing to every 10th later. Upgrades hold back the slowdown. Cost £40.",
   "icon": "trap",
   "category": "Traps",
-  "cost": 0,
-  "creditCost": 50,
+  "cost": 2,
   "unlocks": [
     "trap:roadway"
   ],

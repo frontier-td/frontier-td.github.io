@@ -39,6 +39,24 @@ export const PRESET_CHAT_MESSAGES: readonly string[] = [
 export const GAME_SPEEDS = [1, 2, 3] as const;
 export type GameSpeed = (typeof GAME_SPEEDS)[number];
 
+/** Cooldown applied to the requester after the opposing party rejects a versus control request. */
+export const CONTROL_REJECT_COOLDOWN_MS = 20_000;
+
+export type ControlRequestKind = 'speed' | 'pause' | 'resume';
+
+/** Pending versus-mode request that the opposing party must accept or reject. */
+export interface ControlRequestInfo {
+  id: string;
+  kind: ControlRequestKind;
+  /** Requested shared speed when kind === 'speed'. */
+  speed?: GameSpeed;
+  requestedBy: string;
+  requestedByName: string;
+  /** Player ids on the opposing side who may accept or reject. */
+  targetIds: string[];
+  createdAt: number;
+}
+
 export const PERMISSION_KEYS = ['startGame', 'editSettings', 'changeSpeed', 'chat'] as const;
 export type PermissionKey = (typeof PERMISSION_KEYS)[number];
 export type PermissionMap = Record<PermissionKey, boolean>;
@@ -197,6 +215,8 @@ export type ClientMessage =
   | { type: 'action'; seq: number; action: PlayerAction }
   | { type: 'updateLobby'; settings: LobbySettingsInput }
   | { type: 'setSpeed'; speed: number }
+  | { type: 'requestPause'; paused: boolean }
+  | { type: 'respondRequest'; id: string; accept: boolean }
   | { type: 'setAutoWaves'; enabled: boolean }
   | { type: 'setReady'; ready: boolean }
   | { type: 'lobbyChat'; text: string; kind?: 'text' | 'preset' }
@@ -229,7 +249,22 @@ export type ServerMessage =
   | { type: 'lobby'; lobby: LobbyState }
   | { type: 'gameStart'; rules: GameRules; lobby: LobbyState }
   | { type: 'speed'; speed: GameSpeed }
-  | { type: 'state'; tick: number; time: number; status: SimStatus; snapshot: SerializedSim; events: SimEvent[]; autoWaves?: boolean; autoWaveIn?: number }
+  | {
+      type: 'state';
+      tick: number;
+      time: number;
+      status: SimStatus;
+      snapshot: SerializedSim;
+      events: SimEvent[];
+      autoWaves?: boolean;
+      autoWaveIn?: number;
+      /** True while the match is paused by an accepted versus request. */
+      paused?: boolean;
+      /** Pending versus control request awaiting an answer from the opposing side. */
+      request?: ControlRequestInfo | null;
+      /** Remaining reject cooldown per requester id, in milliseconds. */
+      cooldowns?: Record<string, number>;
+    }
   | { type: 'players'; players: PlayerInfo[] }
   | { type: 'adminState'; config: ServerConfig; rooms: AdminRoomInfo[] }
   | { type: 'actionResult'; seq: number; action: string; result: ActionResult }
@@ -274,6 +309,12 @@ export interface ConnectionInfo {
   autoWaves: boolean;
   /** Seconds until the server starts the next wave automatically when autoWaves is on. */
   autoWaveIn: number;
+  /** True while the room simulation is paused (versus request accepted). */
+  paused: boolean;
+  /** Pending versus control request awaiting the opposing side. */
+  controlRequest: ControlRequestInfo | null;
+  /** Remaining cooldown (ms) before this player may send another control request. */
+  controlCooldownMs: number;
   /** Effective permissions for this player in the current room. */
   permissions: PermissionMap;
 }
@@ -325,6 +366,28 @@ export function sanitizeSpeed(raw: unknown, fallback: GameSpeed = 1): GameSpeed 
 export function parseGameSpeed(raw: unknown): GameSpeed | null {
   const n = typeof raw === 'number' && Number.isFinite(raw) ? Math.round(raw) : NaN;
   return (GAME_SPEEDS as readonly number[]).includes(n) ? (n as GameSpeed) : null;
+}
+
+/** Validates a pending control request from a server state message. */
+export function sanitizeControlRequest(raw: unknown): ControlRequestInfo | null {
+  if (!isRecord(raw)) return null;
+  const id = typeof raw.id === 'string' && /^[\w-]{1,64}$/.test(raw.id) ? raw.id : '';
+  const kind = raw.kind === 'speed' || raw.kind === 'pause' || raw.kind === 'resume' ? raw.kind : null;
+  const requestedBy = typeof raw.requestedBy === 'string' ? raw.requestedBy.slice(0, 80) : '';
+  if (!id || !kind || !requestedBy) return null;
+  const speed = kind === 'speed' ? sanitizeSpeed(raw.speed, 1) : undefined;
+  const targetIds = Array.isArray(raw.targetIds)
+    ? raw.targetIds.filter((v): v is string => typeof v === 'string').slice(0, 16)
+    : [];
+  return {
+    id,
+    kind,
+    ...(speed !== undefined ? { speed } : {}),
+    requestedBy,
+    requestedByName: cleanText(raw.requestedByName, LOBBY_LIMITS.usernameMax) || 'Player',
+    targetIds,
+    createdAt: typeof raw.createdAt === 'number' && Number.isFinite(raw.createdAt) ? raw.createdAt : 0,
+  };
 }
 
 export function sanitizePermissionMap(raw: unknown, base: PermissionMap = DEFAULT_PLAYER_PERMISSIONS): PermissionMap {
@@ -712,6 +775,15 @@ export function parseClientMessage(raw: unknown): ClientMessage | null {
     const speed = parseGameSpeed(raw.speed);
     return speed === null ? null : { type: 'setSpeed', speed };
   }
+  if (raw.type === 'requestPause') {
+    if (typeof raw.paused !== 'boolean') return null;
+    return { type: 'requestPause', paused: raw.paused };
+  }
+  if (raw.type === 'respondRequest') {
+    const id = typeof raw.id === 'string' && /^[\w-]{1,64}$/.test(raw.id) ? raw.id : '';
+    if (!id || typeof raw.accept !== 'boolean') return null;
+    return { type: 'respondRequest', id, accept: raw.accept };
+  }
   if (raw.type === 'setAutoWaves') {
     if (typeof raw.enabled !== 'boolean') return null;
     return { type: 'setAutoWaves', enabled: raw.enabled };
@@ -848,6 +920,21 @@ export function parseServerMessage(raw: unknown): ServerMessage | null {
       events,
       ...(typeof raw.autoWaves === 'boolean' ? { autoWaves: raw.autoWaves } : {}),
       ...(typeof raw.autoWaveIn === 'number' && Number.isFinite(raw.autoWaveIn) ? { autoWaveIn: Math.max(0, Math.min(60, raw.autoWaveIn)) } : {}),
+      ...(typeof raw.paused === 'boolean' ? { paused: raw.paused } : {}),
+      ...(raw.request === null ? { request: null } : (() => {
+        const request = sanitizeControlRequest(raw.request);
+        return request ? { request } : {};
+      })()),
+      ...(isRecord(raw.cooldowns)
+        ? {
+            cooldowns: Object.fromEntries(
+              Object.entries(raw.cooldowns)
+                .filter(([, v]) => typeof v === 'number' && Number.isFinite(v))
+                .slice(0, 32)
+                .map(([k, v]) => [k.slice(0, 80), Math.max(0, Math.min(120_000, v as number))]),
+            ),
+          }
+        : {}),
     };
   }
   if (raw.type === 'actionResult') {

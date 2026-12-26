@@ -4,8 +4,8 @@
   "name": "Reinforced Walls",
   "description": "Composite wall panels increase the durability of every wall by 20%.",
   "icon": "wall",
-  "category": "Walls",
-  "cost": 0,
+  "category": "Upgrades",
+  "cost": 2,
   "effects": [
     {
       "type": "hp",
@@ -15,7 +15,7 @@
     }
   ],
   "positionHint": {
-    "preferredDirection": 0.0,
+    "preferredDirection": 0,
     "preferredBranch": "walls"
   },
   "assets": {}

@@ -5,8 +5,7 @@
   "description": "Unlock the Black Hole Tower: a gravity well that drags enemies into a capture core. Nearby turrets lose 15% range and fire rate.",
   "icon": "void",
   "category": "Defences",
-  "cost": 3,
-  "creditCost": 600,
+  "cost": 5,
   "unlocks": [
     "defense:blackhole"
   ],

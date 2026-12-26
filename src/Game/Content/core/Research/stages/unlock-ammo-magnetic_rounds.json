@@ -4,9 +4,8 @@
   "name": "Magnetic Rounds Ammo",
   "description": "Ammunition research (experimental ammunition): Magnetic pulses drag nearby vehicles toward the impact and slow heavy armour.",
   "icon": "projectile",
-  "category": "Weapons & Projectiles",
-  "cost": 2,
-  "creditCost": 450,
+  "category": "Ammunition",
+  "cost": 4,
   "unlocks": [
     "ammo:magnetic_rounds"
   ],

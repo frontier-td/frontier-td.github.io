@@ -4,8 +4,8 @@
   "name": "Field Refining",
   "description": "Improved field refining increases resource yield by 10%.",
   "icon": "crystal",
-  "category": "Resources",
-  "cost": 0,
+  "category": "Upgrades",
+  "cost": 2,
   "effects": [
     {
       "type": "yield",

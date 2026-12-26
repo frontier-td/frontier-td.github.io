@@ -4,9 +4,8 @@
   "name": "Frost Nova Ammo",
   "description": "Ammunition research (fantasy ammunition): Impact expands into an icy field that chills or freezes enemies in radius.",
   "icon": "projectile",
-  "category": "Weapons & Projectiles",
-  "cost": 3,
-  "creditCost": 1000,
+  "category": "Ammunition",
+  "cost": 4,
   "unlocks": [
     "ammo:frost_nova"
   ],

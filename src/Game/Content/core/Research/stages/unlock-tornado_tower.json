@@ -5,8 +5,7 @@
   "description": "Blueprint unlock: build the Tornado Tower in any match. Summons a whirlwind that lifts nearby ground vehicles (not the Colossus) and pushes them back away from the base. Repeated pushes on the same vehicle have diminishing returns, so enemies can still close in. Damage upgrades strengthen the winds and push further. Construction cost £110.",
   "icon": "tower",
   "category": "Towers",
-  "cost": 2,
-  "creditCost": 300,
+  "cost": 3,
   "unlocks": [
     "weapon:tornado_tower"
   ],

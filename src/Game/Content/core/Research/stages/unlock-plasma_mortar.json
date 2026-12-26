@@ -5,8 +5,7 @@
   "description": "Blueprint unlock: build the Plasma Mortar in any match. Lobbed plasma shell. Arcs over walls and explodes in an area. Ground targets only. Construction cost £190.",
   "icon": "tower",
   "category": "Towers",
-  "cost": 2,
-  "creditCost": 420,
+  "cost": 4,
   "unlocks": [
     "weapon:plasma_mortar"
   ],

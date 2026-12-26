@@ -1330,17 +1330,33 @@ describe('shared auto-next wave in multiplayer', () => {
     expect(guest.connection()?.autoWaves).toBe(true);
     expect(room.lobbyState().chat.some((c) => c.kind === 'system' && /Guest turned auto-next wave on/.test(c.text))).toBe(true);
 
-    // Countdown runs on the server; no wave before ~3.5s.
+    // Wave 1 must be started manually even with autoplay enabled: no countdown and no auto-launch.
+    for (let i = 0; i < 100; i++) manager.tickAll(50);
+    await flush();
+    expect(room.sim.wave).toBe(1);
+    expect(room.sim.waveActive).toBe(false);
+    expect(guest.connection()?.autoWaveIn).toBe(0);
+    expect(host.connection()?.autoWaveIn).toBe(0);
+
+    // Manual wave 1 start; once it clears, autoplay takes over for later waves.
+    const hostId = host.connection()!.playerId!;
+    const started = room.applyActionFrom(hostId, 1, { type: 'startWave' });
+    expect(started.ok, started.reason).toBe(true);
+    expect(room.sim.waveActive).toBe(true);
+    const internal = room.sim as unknown as { spawnQueue: Array<{ time: number; type: string }>; finishWave(): void };
+    internal.spawnQueue = [{ time: 0, type: 'scout' }];
+    internal.finishWave();
     for (let i = 0; i < 40; i++) manager.tickAll(50);
     await flush();
     expect(room.sim.waveActive).toBe(false);
     expect(guest.connection()?.autoWaveIn).toBeGreaterThan(0.5);
     expect(host.connection()?.autoWaveIn).toBeCloseTo(guest.connection()?.autoWaveIn ?? -1, 4);
 
-    // Crossing the delay starts the wave authoritatively for everyone.
+    // Crossing the delay starts wave 2 authoritatively for everyone.
     for (let i = 0; i < 40; i++) manager.tickAll(50);
     await flush();
     expect(room.sim.waveActive).toBe(true);
+    expect(room.sim.wave).toBe(2);
     expect(host.sim.waveActive).toBe(true);
     expect(guest.sim.waveActive).toBe(true);
     expect(host.connection()?.autoWaves).toBe(true);
@@ -1386,9 +1402,9 @@ describe('multiplayer research gating', () => {
       const base = cardFor(name, 5);
       return sanitizePlayerCard({ ...base, stats: { ...base.stats, unlockedResearch: stages } });
     };
-    const hostCard = withStages('Host', ['core:unlock-wall', 'core:unlock-autocannon']);
-    const guestCard = withStages('Guest', ['core:unlock-wall', 'core:unlock-autocannon']);
-    expect(guestCard.stats.unlockedResearch).toEqual(['core:unlock-wall', 'core:unlock-autocannon']);
+    const hostCard = withStages('Host', ['core:unlock-wall']);
+    const guestCard = withStages('Guest', ['core:unlock-wall']);
+    expect(guestCard.stats.unlockedResearch).toEqual(['core:unlock-wall']);
     // Legacy cards without unlockedResearch stay unchanged (all-unlocked fallback for old clients/tests).
     expect('unlockedResearch' in cardFor('Legacy', 2).stats).toBe(false);
 
@@ -1407,8 +1423,8 @@ describe('multiplayer research gating', () => {
     expect(room.startGameFrom('host')).toBe(true);
     expect(room.phase).toBe('playing');
     expect(room.sim.modeState?.mode).toBe('pvp');
-    expect(room.sim.getPlayerResearchStages('host')).toEqual(['core:unlock-wall', 'core:unlock-autocannon']);
-    expect(room.sim.getPlayerResearchStages('guest')).toEqual(['core:unlock-wall', 'core:unlock-autocannon']);
+    expect(room.sim.getPlayerResearchStages('host')).toEqual(['core:unlock-wall']);
+    expect(room.sim.getPlayerResearchStages('guest')).toEqual(['core:unlock-wall']);
 
     // Guest cannot place a locked turret; the rejection is a research lock, not a territory/credit error.
     const locked = room.applyActionFrom('guest', 1, {
@@ -1418,29 +1434,262 @@ describe('multiplayer research gating', () => {
     expect(locked.ok).toBe(false);
     expect(locked.reason).toMatch(/Locked — research/i);
 
-    // Guest buys Flamethrower research with in-match credits; only Guest's unlock set changes.
+    // Guest permanently unlocks Flamethrower with profile RP (validated/persisted by the session);
+    // the authoritative sim just records the unlock for Guest and never charges in-match credits.
     const creditsBefore = room.sim.walletOf('guest');
     const bought = room.applyActionFrom('guest', 2, { type: 'unlockResearch', stageId: 'core:unlock-flamethrower' });
     expect(bought.ok, bought.reason).toBe(true);
-    expect(bought.cost).toBe(180);
-    expect(room.sim.walletOf('guest')).toBe(creditsBefore - 180);
+    expect(room.sim.walletOf('guest')).toBe(creditsBefore);
     expect(room.sim.getPlayerResearchStages('guest')).toContain('core:unlock-flamethrower');
     expect(room.sim.getPlayerResearchStages('host')).not.toContain('core:unlock-flamethrower');
-    // Duplicate and prerequisite failures are rejected without charging credits.
-    const guestCredits = room.sim.walletOf('guest');
-    expect(room.applyActionFrom('guest', 3, { type: 'unlockResearch', stageId: 'core:unlock-railcannon' }).ok).toBe(false);
-    expect(room.sim.walletOf('guest')).toBe(guestCredits);
+    // Duplicate and prerequisite failures are rejected.
+    expect(room.applyActionFrom('guest', 3, { type: 'unlockResearch', stageId: 'core:unlock-flamethrower' }).ok).toBe(false);
+    expect(room.applyActionFrom('guest', 4, { type: 'unlockResearch', stageId: 'core:unlock-railcannon' }).ok).toBe(false);
     // Host still cannot use Flamethrower; guest's research lock is cleared for it.
-    const hostLocked = room.applyActionFrom('host', 4, {
+    const hostLocked = room.applyActionFrom('host', 5, {
       type: 'placeStructure', kind: 'turret', x: 0, y: 0,
       config: { frameId: 'sentry', weaponId: 'flamethrower', modifierId: 'none', policy: 'closest' },
     });
     expect(hostLocked.ok).toBe(false);
     expect(hostLocked.reason).toMatch(/Locked — research/i);
-    const guestUnlocked = room.applyActionFrom('guest', 5, {
+    const guestUnlocked = room.applyActionFrom('guest', 6, {
       type: 'placeStructure', kind: 'turret', x: 0, y: 0,
       config: { frameId: 'sentry', weaponId: 'flamethrower', modifierId: 'none', policy: 'closest' },
     });
     expect(guestUnlocked.reason ?? '').not.toMatch(/Locked — research/i);
+  });
+});
+
+describe('versus speed and pause request system', () => {
+  it('parses pause/response messages and sanitizes pending request state', () => {
+    expect(parseClientMessage({ type: 'requestPause', paused: true })).toEqual({ type: 'requestPause', paused: true });
+    expect(parseClientMessage({ type: 'requestPause', paused: 'yes' })).toBeNull();
+    expect(parseClientMessage({ type: 'respondRequest', id: 'req-1', accept: false })).toEqual({ type: 'respondRequest', id: 'req-1', accept: false });
+    expect(parseClientMessage({ type: 'respondRequest', id: 'bad id', accept: true })).toBeNull();
+    expect(parseClientMessage({ type: 'respondRequest', id: 'req-1', accept: 'yes' })).toBeNull();
+
+    const state = parseServerMessage({
+      type: 'state',
+      tick: 5,
+      time: 1,
+      status: 'playing',
+      snapshot: { version: 2 },
+      events: [],
+      paused: true,
+      request: { id: 'req-9', kind: 'speed', speed: 3, requestedBy: 'p1', requestedByName: 'Host', targetIds: ['p2', 7], createdAt: 123 },
+      cooldowns: { p1: 12_000, p2: 'bad', p3: 999_999 },
+    });
+    expect(state).toMatchObject({
+      type: 'state',
+      paused: true,
+      request: { id: 'req-9', kind: 'speed', speed: 3, requestedBy: 'p1', targetIds: ['p2'] },
+      cooldowns: { p1: 12_000, p3: 120_000 },
+    });
+    expect(state?.type === 'state' && state.request).toBeTruthy();
+    const cleared = parseServerMessage({ type: 'state', tick: 1, time: 0, status: 'playing', snapshot: {}, events: [], paused: false, request: null });
+    expect(cleared).toMatchObject({ type: 'state', paused: false, request: null });
+  });
+
+  it('routes versus speed and pause through opponent accept/reject with a reject cooldown, and freezes time while paused', async () => {
+    const clock = { t: 1_000_000 };
+    const manager = new RoomManager({ snapshotRateHz: 30, now: () => clock.t });
+    const host = attachController(manager, 'vf-h', {
+      rules: rules({ gameMode: 'pvp' }),
+      network: { url: 'memory://versus', createRules: rules({ gameMode: 'pvp', startingCredits: 2000 }), playerName: 'Host', playerCard: cardFor('Host', 4) },
+    });
+    await flush();
+    const roomId = host.connection()!.roomId!;
+    const guest = attachController(manager, 'vf-g', {
+      rules: rules({ gameMode: 'pvp' }),
+      network: { url: 'memory://versus', roomId, playerName: 'Guest', playerCard: cardFor('Guest', 4) },
+    });
+    await flush();
+    const room = manager.rooms.get(roomId)!;
+    const hostId = host.connection()!.playerId!;
+    const guestId = guest.connection()!.playerId!;
+    expect(guest.setReady(true)).toBe(true);
+    await flush();
+    expect(host.startGame()).toBe(true);
+    await flush();
+    expect(room.phase).toBe('playing');
+    expect(host.connection()?.speed).toBe(1);
+    expect(guest.connection()?.paused).toBe(false);
+
+    // Host requests 2× speed: nothing changes until the opponent accepts.
+    expect(host.setGameSpeed(2)).toBe(true);
+    await flush();
+    let req = host.connection()?.controlRequest;
+    expect(req).toMatchObject({ kind: 'speed', speed: 2, requestedBy: hostId });
+    expect(req?.targetIds).toEqual([guestId]);
+    expect(host.connection()?.speed).toBe(1);
+    expect(guest.connection()?.controlRequest?.id).toBe(req?.id);
+    manager.tickAll(500);
+    await flush();
+    expect(room.speed).toBe(1);
+
+    // Rejecting starts the requester's cooldown and clears the request; no speed change.
+    expect(guest.respondRequest(req!.id, false)).toBe(true);
+    await flush();
+    expect(host.connection()?.controlRequest).toBeNull();
+    expect(guest.connection()?.controlRequest).toBeNull();
+    expect(host.connection()?.speed).toBe(1);
+    expect(host.connection()?.controlCooldownMs).toBeGreaterThan(15_000);
+    expect(guest.connection()?.controlCooldownMs).toBe(0);
+    expect(room.lobbyState().chat.some((c) => c.kind === 'system' && /Guest rejected Host's 2× speed request/.test(c.text))).toBe(true);
+
+    // While on cooldown the requester cannot send another request.
+    expect(host.setGameSpeed(3)).toBe(true);
+    await flush();
+    expect(host.connection()?.controlRequest).toBeNull();
+    expect(host.connection()?.error ?? '').toMatch(/cooldown/i);
+
+    // Cooldown expires with the clock; the next request can be accepted by the guest.
+    clock.t += 21_000;
+    manager.tickAll(50);
+    await flush();
+    expect(host.connection()?.controlCooldownMs).toBe(0);
+    expect(host.setGameSpeed(2)).toBe(true);
+    await flush();
+    req = guest.connection()?.controlRequest;
+    expect(req).toMatchObject({ kind: 'speed', speed: 2 });
+    // The requester cannot answer their own request.
+    expect(host.respondRequest(req!.id, true)).toBe(true);
+    await flush();
+    expect(host.connection()?.error ?? '').toMatch(/own request/i);
+    expect(room.speed).toBe(1);
+    expect(guest.respondRequest(req!.id, true)).toBe(true);
+    await flush();
+    expect(room.speed).toBe(2);
+    expect(host.connection()?.speed).toBe(2);
+    expect(guest.connection()?.speed).toBe(2);
+
+    // Pause request: accepted pause freezes simulation time while state broadcasts continue.
+    expect(guest.requestPause(true)).toBe(true);
+    await flush();
+    req = host.connection()?.controlRequest;
+    expect(req).toMatchObject({ kind: 'pause', requestedBy: guestId });
+    for (let i = 0; i < 10; i++) manager.tickAll(50);
+    await flush();
+    const beforePause = room.sim.time;
+    expect(host.respondRequest(req!.id, true)).toBe(true);
+    await flush();
+    expect(room.paused).toBe(true);
+    expect(host.connection()?.paused).toBe(true);
+    expect(guest.connection()?.paused).toBe(true);
+    for (let i = 0; i < 20; i++) manager.tickAll(50);
+    await flush();
+    expect(room.sim.time).toBe(beforePause);
+
+    // Resume requires another accepted request.
+    expect(host.requestPause(false)).toBe(true);
+    await flush();
+    req = guest.connection()?.controlRequest;
+    expect(req).toMatchObject({ kind: 'resume' });
+    expect(guest.respondRequest(req!.id, true)).toBe(true);
+    await flush();
+    expect(room.paused).toBe(false);
+    for (let i = 0; i < 10; i++) manager.tickAll(50);
+    await flush();
+    expect(room.sim.time).toBeGreaterThan(beforePause);
+
+    // Rematch clears pending requests, pause and cooldowns.
+    expect(host.requestPause(true)).toBe(true);
+    await flush();
+    expect(room.paused).toBe(false);
+    room.sim.status = 'defeat';
+    expect(room.startGameFrom(hostId)).toBe(true);
+    await flush();
+    expect(room.paused).toBe(false);
+    expect(host.connection()?.controlRequest).toBeNull();
+    expect(host.connection()?.paused).toBe(false);
+    expect(guest.connection()?.controlRequest).toBeNull();
+
+    guest.dispose();
+    host.dispose();
+  });
+
+  it('accepts answers from either opposing-team member in Team vs Team but never from allies or the requester', () => {
+    const manager = new RoomManager({ snapshotRateHz: 20 });
+    const sent = new Map<string, ServerMessage[]>();
+    const join = (id: string, extra: { create?: { rules: Rules }; roomId?: string }) => {
+      const messages: ServerMessage[] = [];
+      sent.set(id, messages);
+      const result = manager.connect({ id, send: (m) => messages.push(m) }, {
+        type: 'join',
+        version: PROTOCOL_VERSION,
+        ...extra,
+        player: { name: id, card: cardFor(id, 5) },
+      });
+      expect(result.ok).toBe(true);
+      return result;
+    };
+    const created = join('a1', { create: { rules: rules({ gameMode: 'team-vs-team', startingCredits: 2000 }) } });
+    const room = created.room!;
+    join('b1', { roomId: room.id });
+    join('a2', { roomId: room.id });
+    join('b2', { roomId: room.id });
+    for (const id of ['b1', 'a2', 'b2']) room.setReadyFrom(id, true);
+    expect(room.startGameFrom('a1')).toBe(true);
+    // Alternating teams: a1 + a2 vs b1 + b2.
+    expect(room.sim.modeState?.teams.find((t) => t.playerIds.includes('a1'))?.playerIds).toEqual(['a1', 'a2']);
+
+    room.handleClientMessage('a1', { type: 'setSpeed', speed: 3 });
+    const req = (sent.get('b1')!.filter((m) => m.type === 'state').pop() as Extract<ServerMessage, { type: 'state' }>).request;
+    expect(req).toMatchObject({ kind: 'speed', speed: 3, requestedBy: 'a1' });
+    expect(req?.targetIds.sort()).toEqual(['b1', 'b2']);
+
+    // Ally a2 cannot answer; requester a1 cannot answer; opponent b2 can accept.
+    room.handleClientMessage('a2', { type: 'respondRequest', id: req!.id, accept: true });
+    expect(room.speed).toBe(1);
+    expect(sent.get('a2')!.some((m) => m.type === 'error' && m.code === 'not_opponent')).toBe(true);
+    room.handleClientMessage('a1', { type: 'respondRequest', id: req!.id, accept: true });
+    expect(room.speed).toBe(1);
+    expect(sent.get('a1')!.some((m) => m.type === 'error' && m.code === 'own_request')).toBe(true);
+    room.handleClientMessage('b2', { type: 'respondRequest', id: req!.id, accept: true });
+    expect(room.speed).toBe(3);
+    expect(room.settings.speed).toBe(3);
+    expect(sent.get('a1')!.some((m) => m.type === 'speed' && m.speed === 3)).toBe(true);
+
+    // One pending request at a time; a rejected team request triggers cooldown for that requester only.
+    room.handleClientMessage('b1', { type: 'setSpeed', speed: 2 });
+    const pending = (sent.get('a1')!.filter((m) => m.type === 'state').pop() as Extract<ServerMessage, { type: 'state' }>).request!;
+    expect(pending.targetIds.sort()).toEqual(['a1', 'a2']);
+    room.handleClientMessage('a1', { type: 'setSpeed', speed: 1 });
+    expect(sent.get('a1')!.some((m) => m.type === 'error' && m.code === 'request_pending')).toBe(true);
+    room.handleClientMessage('a2', { type: 'respondRequest', id: pending.id, accept: false });
+    expect(room.speed).toBe(3);
+    room.handleClientMessage('b1', { type: 'setSpeed', speed: 1 });
+    expect(sent.get('b1')!.some((m) => m.type === 'error' && m.code === 'request_cooldown')).toBe(true);
+    // b2 was not the rejected requester, so b2 can still request.
+    room.handleClientMessage('b2', { type: 'setSpeed', speed: 2 });
+    const next = (sent.get('a1')!.filter((m) => m.type === 'state').pop() as Extract<ServerMessage, { type: 'state' }>).request;
+    expect(next).toMatchObject({ kind: 'speed', speed: 2, requestedBy: 'b2' });
+  });
+
+  it('rejects pause requests outside versus modes and keeps non-versus permission rules', () => {
+    const manager = new RoomManager({ snapshotRateHz: 20 });
+    const sent: ServerMessage[] = [];
+    const created = manager.connect({ id: 'p1', send: (m) => sent.push(m) }, {
+      type: 'join', version: PROTOCOL_VERSION,
+      create: { rules: rules({ startingCredits: 2000 }) },
+      player: { name: 'p1', card: cardFor('p1', 2) },
+    });
+    expect(created.ok).toBe(true);
+    const room = created.room!;
+    expect(created.room!.sim.modeState).toBeNull();
+    manager.connect({ id: 'p2', send: () => undefined }, {
+      type: 'join', version: PROTOCOL_VERSION, roomId: room.id, player: { name: 'p2', card: cardFor('p2', 2) },
+    });
+    room.setReadyFrom('p2', true);
+    expect(room.startGameFrom('p1')).toBe(true);
+    room.handleClientMessage('p1', { type: 'requestPause', paused: true });
+    expect(room.paused).toBe(false);
+    expect(sent.some((m) => m.type === 'error' && m.code === 'pause_unavailable')).toBe(true);
+    // Host has changeSpeed and changes co-op speed immediately, without a request.
+    room.handleClientMessage('p1', { type: 'setSpeed', speed: 2 });
+    expect(room.speed).toBe(2);
+    const state = sent.filter((m) => m.type === 'state').pop() as Extract<ServerMessage, { type: 'state' }>;
+    expect(state.request).toBeNull();
+    expect(state.paused).toBe(false);
   });
 });

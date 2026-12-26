@@ -5,8 +5,7 @@
   "description": "Blueprint unlock: build the Rail Cannon in any match. Long-range armour piercer. Cannot track aircraft. Excels at siege and boss components. Construction cost £160.",
   "icon": "tower",
   "category": "Towers",
-  "cost": 3,
-  "creditCost": 520,
+  "cost": 5,
   "unlocks": [
     "weapon:railcannon"
   ],

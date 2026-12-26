@@ -4,9 +4,8 @@
   "name": "Teleport Receiver",
   "description": "Unlock the Teleport Receiver: the exit pad for the warp network, keeping an open route to the base.",
   "icon": "portal",
-  "category": "General",
-  "cost": 1,
-  "creditCost": 220,
+  "category": "Logistics",
+  "cost": 3,
   "unlocks": [
     "structure:receiver"
   ],

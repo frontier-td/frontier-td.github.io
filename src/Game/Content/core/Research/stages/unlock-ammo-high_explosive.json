@@ -4,9 +4,8 @@
   "name": "High Explosive Ammo",
   "description": "Ammunition research (conventional ammunition): Detonates on impact with a much larger blast radius and stronger area damage.",
   "icon": "projectile",
-  "category": "Weapons & Projectiles",
-  "cost": 1,
-  "creditCost": 180,
+  "category": "Ammunition",
+  "cost": 3,
   "unlocks": [
     "ammo:high_explosive"
   ],

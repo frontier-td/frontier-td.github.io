@@ -5,8 +5,7 @@
   "description": "Blueprint unlock: build the Saw Blade Launcher in any match. Spins out a serrated blade that slices through every enemy in its lane. Damage upgrades fit hardened and diamond-tipped teeth. Ground only. Construction cost £95.",
   "icon": "tower",
   "category": "Towers",
-  "cost": 1,
-  "creditCost": 220,
+  "cost": 2,
   "unlocks": [
     "weapon:saw_blades"
   ],
@@ -16,8 +15,6 @@
     "preferredBranch": "weapon-saw_blades",
     "priority": 0
   },
-  "prerequisites": [
-    "core:unlock-autocannon"
-  ],
+  "prerequisites": [],
   "assets": {}
 }

@@ -58,6 +58,10 @@ export interface GameController {
   returnToLobby(): boolean;
   /** Requests a shared game-speed change (1×/2×/3×) in multiplayer; no-op locally. */
   setGameSpeed(speed: number): boolean;
+  /** Requests pause/resume in versus multiplayer matches; no-op locally. */
+  requestPause(paused: boolean): boolean;
+  /** Accepts or rejects a pending versus control request; no-op locally. */
+  respondRequest(id: string, accept: boolean): boolean;
   /** Requests a shared auto-next-wave toggle in multiplayer; no-op locally. */
   setAutoWaves(enabled: boolean): boolean;
   /** Manually retries a dropped connection/reconnect attempt immediately. */
@@ -132,6 +136,14 @@ export class LocalController implements GameController {
   }
 
   setGameSpeed(_speed: number): boolean {
+    return false;
+  }
+
+  requestPause(_paused: boolean): boolean {
+    return false;
+  }
+
+  respondRequest(_id: string, _accept: boolean): boolean {
     return false;
   }
 
@@ -227,6 +239,9 @@ export class RemoteController implements GameController {
       speed: 1,
       autoWaves: false,
       autoWaveIn: 0,
+      paused: false,
+      controlRequest: null,
+      controlCooldownMs: 0,
       permissions: { ...DEFAULT_PLAYER_PERMISSIONS },
     };
     const injected = options.transport;
@@ -341,6 +356,11 @@ export class RemoteController implements GameController {
     this.info.players = lobby.players;
     this.info.roomId = lobby.id;
     this.info.speed = parseGameSpeed(lobby.settings.speed) ?? 1;
+    if (lobby.phase === 'lobby') {
+      this.info.paused = false;
+      this.info.controlRequest = null;
+      this.info.controlCooldownMs = 0;
+    }
     const self = lobby.players.find((p) => p.id === this.info.playerId);
     if (self) this.info.permissions = sanitizePermissionMap(self.permissions, lobby.hostId === self.id ? ALL_PERMISSIONS : DEFAULT_PLAYER_PERMISSIONS);
   }
@@ -441,6 +461,9 @@ export class RemoteController implements GameController {
       }
       case 'gameStart': {
         this.applyLobbyInfo({ ...message.lobby, phase: 'playing' });
+        this.info.paused = false;
+        this.info.controlRequest = null;
+        this.info.controlCooldownMs = 0;
         this.info.error = undefined;
         this.info.errorCode = undefined;
         this.notify();
@@ -467,6 +490,9 @@ export class RemoteController implements GameController {
           (this.sim as unknown as { events: SimEvent[] }).events = [];
           if (typeof message.autoWaves === 'boolean') this.info.autoWaves = message.autoWaves;
           if (typeof message.autoWaveIn === 'number') this.info.autoWaveIn = message.autoWaveIn;
+          this.info.paused = Boolean(message.paused);
+          this.info.controlRequest = message.request ?? null;
+          this.info.controlCooldownMs = this.info.playerId ? message.cooldowns?.[this.info.playerId] ?? 0 : 0;
           this.hasState = true;
           if (message.events.length > 0) {
             for (const ev of message.events) this.serverEvents.push(ev);
@@ -724,6 +750,19 @@ export class RemoteController implements GameController {
     const next = parseGameSpeed(speed);
     if (next === null || this.info.phase === null) return false;
     return this.sendRaw({ type: 'setSpeed', speed: next });
+  }
+
+  /** Requests pause/resume in a versus match; the opposing side must accept or reject. */
+  requestPause(paused: boolean): boolean {
+    if (this.info.phase !== 'playing') return false;
+    return this.sendRaw({ type: 'requestPause', paused: Boolean(paused) });
+  }
+
+  /** Accepts or rejects the pending versus control request. */
+  respondRequest(id: string, accept: boolean): boolean {
+    if (this.info.phase !== 'playing') return false;
+    if (!/^[\w-]{1,64}$/.test(id)) return false;
+    return this.sendRaw({ type: 'respondRequest', id, accept: Boolean(accept) });
   }
 
   /** Requests a shared auto-next-wave toggle; the server runs one countdown for the whole room. */

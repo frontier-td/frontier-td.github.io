@@ -5,8 +5,7 @@
   "description": "Trap unlock: lay Spring Trap on open cells in any match. A spring-loaded board that launches a ground vehicle in a chosen spring direction — random chance, but guaranteed at least once every 5 vehicles. Cost £45.",
   "icon": "trap",
   "category": "Traps",
-  "cost": 1,
-  "creditCost": 160,
+  "cost": 3,
   "unlocks": [
     "trap:spring_trap"
   ],

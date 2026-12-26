@@ -4,9 +4,8 @@
   "name": "Singularity Rounds Ammo",
   "description": "Ammunition research (fantasy ammunition): Implodes into a short-lived singularity that swallows weakened non-boss enemies.",
   "icon": "projectile",
-  "category": "Weapons & Projectiles",
-  "cost": 3,
-  "creditCost": 1600,
+  "category": "Ammunition",
+  "cost": 5,
   "unlocks": [
     "ammo:singularity"
   ],

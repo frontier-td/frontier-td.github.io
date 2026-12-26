@@ -4,9 +4,8 @@
   "name": "Chain Lightning Ammo",
   "description": "Ammunition research (fantasy ammunition): Lightning leaps between nearby enemies with high retention.",
   "icon": "projectile",
-  "category": "Weapons & Projectiles",
-  "cost": 2,
-  "creditCost": 1000,
+  "category": "Ammunition",
+  "cost": 4,
   "unlocks": [
     "ammo:chain_lightning"
   ],

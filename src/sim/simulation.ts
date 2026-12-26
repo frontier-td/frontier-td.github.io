@@ -64,7 +64,6 @@ import {
   ammoFeature,
   defenseFeature,
   getFeatureStage,
-  getResearchCreditCost,
   getResearchStageById,
   getUnlockedFeatures,
   structureFeature,
@@ -164,8 +163,15 @@ import { RNG } from '../engine/math/rng';
 import { localId, canonicalId } from '../Game/Content/ContentIdentifier';
 import { getCostResearchModifiers } from '../Game/Progression/researchEffects';
 import {
+  aggregateFieldEffects,
+  fieldResearchNode,
+  validateFieldResearchUnlock,
+  type FieldResearchEffects,
+} from '../Game/Progression/fieldResearch';
+import {
   AMMUNITION,
   ammoPrerequisites,
+  ammoTrialCost,
   ammoUnlockChain,
   DEFENSE_DEFS,
   STANDARD_AMMO,
@@ -463,6 +469,12 @@ export class Simulation {
   private researchStagesByPlayer = new Map<string, Set<string>>();
   /** PvP / Team-vs-Team strategic missile silo and SAM state keyed by participant id. */
   private missileStates = new Map<string, PlayerMissileState>();
+  /** Per-run Field Research Points earned from boss waves (reset every new game). */
+  private fieldResearchPoints = new Map<string, number>();
+  /** Per-run Field Research nodes unlocked with Field RP (reset every new game). */
+  private fieldResearchNodes = new Map<string, Set<string>>();
+  /** Per-run temporary ammunition trials bought with in-game credits for this game only. */
+  private trialAmmo = new Map<string, Set<string>>();
   /**
    * Performance preference: maximum simultaneously active wave enemies (0 = unlimited).
    * Enforced by deferring new wave spawns, never by deleting enemies or skipping
@@ -736,7 +748,12 @@ export class Simulation {
    * matching profile persistence happens in the session (local/host flow);
    * the simulation owns prerequisite + credit validation and the unlock set.
    */
-  unlockResearchStage(stageId: string): { ok: boolean; reason?: string; cost?: number; name?: string } {
+  /**
+   * Adds a permanently researched stage to the acting player's simulation state.
+   * Permanent nodes are paid for with profile Research Points (validated and
+   * persisted by the progression service); the simulation only owns unlock state.
+   */
+  unlockResearchStage(stageId: string): { ok: boolean; reason?: string; name?: string } {
     const key = this.walletKey();
     const stages = this.researchStagesByPlayer.get(key);
     if (!stages) return { ok: false, reason: 'Research is already unlocked' };
@@ -748,13 +765,105 @@ export class Simulation {
       const names = missing.map((id) => getResearchStageById(id)?.name ?? id).join(', ');
       return { ok: false, reason: `Requires ${names} first` };
     }
-    const cost = getResearchCreditCost(def);
-    if (this.credits < cost) return { ok: false, reason: `Insufficient credits — need £${cost}`, cost };
-    this.credits -= cost;
-    this.stats.creditsSpent += cost;
     stages.add(def.id);
     this.emit({ type: 'researchUnlock', stageId: def.id, name: def.name, playerId: key });
-    return { ok: true, cost, name: def.name };
+    return { ok: true, name: def.name };
+  }
+
+  // -------------------------------------------------------------------------
+  // Per-run Field Research (temporary upgrades) and ammunition trials
+  // -------------------------------------------------------------------------
+
+  /** Run-scoped Field Research state for a player (defaults to the acting player). */
+  getFieldResearchState(playerId?: string | null): { points: number; nodes: string[] } {
+    const key = playerId ?? this.walletKey();
+    return {
+      points: Math.max(0, Math.floor(this.fieldResearchPoints.get(key) ?? 0)),
+      nodes: Array.from(this.fieldResearchNodes.get(key) ?? []),
+    };
+  }
+
+  /** Run-scoped temporary ammo trials for a player (defaults to the acting player). */
+  getTrialAmmo(playerId?: string | null): string[] {
+    const key = playerId ?? this.walletKey();
+    return Array.from(this.trialAmmo.get(key) ?? []);
+  }
+
+  private fieldEffectsForKey(key: string): FieldResearchEffects {
+    return aggregateFieldEffects(this.fieldResearchNodes.get(key) ?? []);
+  }
+
+  /** Player key used for field bonuses on a structure. */
+  private fieldOwnerKey(s: Structure): string {
+    if (s.ownerId) return s.ownerId;
+    if (this.modeState && s.kind === 'base' && s.teamId) {
+      const team = this.modeState.teams.find((t) => t.id === s.teamId);
+      return team?.playerIds[0] ?? this.walletKey();
+    }
+    return this.modeState ? this.walletKey() : SOLO_WALLET;
+  }
+
+  /** Current Field Research point total for the acting player. */
+  get fieldPoints(): number {
+    return this.getFieldResearchState().points;
+  }
+
+  /**
+   * Unlocks a temporary Field Research node for the acting player using Field RP
+   * earned from boss waves. Resets at the start of every new game.
+   */
+  unlockFieldResearch(nodeId: string): { ok: boolean; reason?: string; cost?: number; points?: number; name?: string } {
+    const key = this.walletKey();
+    const unlocked = this.fieldResearchNodes.get(key) ?? new Set<string>();
+    const points = Math.max(0, Math.floor(this.fieldResearchPoints.get(key) ?? 0));
+    const check = validateFieldResearchUnlock(nodeId, unlocked, points);
+    if (!check.ok) return { ok: false, reason: check.reason, cost: check.cost };
+    const def = fieldResearchNode(nodeId)!;
+    if (!this.fieldResearchNodes.has(key)) this.fieldResearchNodes.set(key, unlocked);
+    unlocked.add(def.id);
+    const remaining = points - (check.cost ?? 0);
+    this.fieldResearchPoints.set(key, remaining);
+    this.emit({ type: 'fieldResearchUnlock', nodeId: def.id, name: def.name, playerId: key, points: remaining });
+    return { ok: true, cost: check.cost, points: remaining, name: def.name };
+  }
+
+  /** Awards 1 Field RP to every living player (solo player gets 1) after a boss wave. */
+  private awardBossWaveFieldPoints(wave: number): void {
+    const keys = this.modeState
+      ? this.modeState.participants.filter((p) => p.alive).map((p) => p.id)
+      : [SOLO_WALLET];
+    for (const key of keys) {
+      const total = Math.max(0, Math.floor(this.fieldResearchPoints.get(key) ?? 0)) + 1;
+      this.fieldResearchPoints.set(key, total);
+      this.emit({ type: 'fieldResearchPoint', playerId: key, amount: 1, total, wave });
+    }
+  }
+
+  /** True when the ammo round can be equipped by the acting player right now (permanent or this-game trial). */
+  isAmmoAvailable(ammoId: string): boolean {
+    if (ammoId === 'standard') return true;
+    if (!AMMUNITION[ammoId]) return false;
+    if (this.isFeatureUnlocked(ammoFeature(ammoId))) return true;
+    return this.trialAmmo.get(this.walletKey())?.has(ammoId) ?? false;
+  }
+
+  /** Buys a per-game temporary trial of an ammunition type with credits (resets next game). */
+  unlockAmmoTrial(ammoId: string): { ok: boolean; reason?: string; cost?: number } {
+    const ammo = AMMUNITION[ammoId];
+    if (!ammo) return { ok: false, reason: 'Unknown ammunition' };
+    if (ammoId === 'standard') return { ok: false, reason: 'Standard ammunition is always available' };
+    if (this.isFeatureUnlocked(ammoFeature(ammoId))) return { ok: false, reason: 'Already permanently researched' };
+    const key = this.walletKey();
+    const set = this.trialAmmo.get(key) ?? new Set<string>();
+    if (set.has(ammoId)) return { ok: false, reason: 'Already trialed for this game' };
+    const cost = ammoTrialCost(ammoId);
+    if (this.credits < cost) return { ok: false, reason: `Insufficient credits — need £${Math.ceil(cost - this.credits)} more`, cost };
+    this.credits -= cost;
+    this.stats.creditsSpent += cost;
+    this.trialAmmo.set(key, set);
+    set.add(ammoId);
+    this.emit({ type: 'ammoTrial', ammoId, playerId: key, cost });
+    return { ok: true, cost };
   }
 
   // -------------------------------------------------------------------------
@@ -1768,9 +1877,9 @@ export class Simulation {
     if (kind === 'turret' && config) {
       const weaponLock = this.featureLockedReason(weaponFeature(config.weaponId));
       if (weaponLock) return fail(weaponLock);
-      if (config.ammoId) {
-        const ammoLock = this.featureLockedReason(ammoFeature(config.ammoId));
-        if (ammoLock) return fail(ammoLock);
+      if (config.ammoId && !this.isAmmoAvailable(config.ammoId)) {
+        const stage = getFeatureStage(ammoFeature(config.ammoId));
+        return fail(`Locked — research ${stage?.name ?? `${AMMUNITION[config.ammoId]?.name ?? config.ammoId} ammo`} or trial it for this game`);
       }
     }
     if (kind === 'airbase' && !this.rules.aircraftEnabled) return fail('Aircraft system is disabled in these rules');
@@ -1984,8 +2093,8 @@ export class Simulation {
     if (!weapon) return null;
     // Display / unlock order is the sequential chain (cheapest tier first, no wave gating).
     const compatible = ammoUnlockChain(s.config.weaponId, weapon.family);
-    // Ammunition availability is persistent research, not purchased per turret.
-    const unlocked = compatible.filter((id) => this.isFeatureUnlocked(ammoFeature(id)));
+    // Ammunition availability comes from permanent research or a per-game credit trial.
+    const unlocked = compatible.filter((id) => this.isAmmoAvailable(id));
     if (!unlocked.includes('standard')) unlocked.unshift('standard');
     const equipped = unlocked.includes(s.config.ammoId ?? 'standard') ? (s.config.ammoId ?? 'standard') : 'standard';
     return {
@@ -2007,10 +2116,9 @@ export class Simulation {
     if (!ammo || !weapon) return { ok: false, reason: 'Unknown ammunition' };
     const compatible = compatibleAmmoFor(s.config.weaponId, weapon.family);
     if (!compatible.includes(ammoId)) return { ok: false, reason: `${ammo.name} is not compatible with ${weapon.name}` };
-    const feature = ammoFeature(ammoId);
-    if (!this.isFeatureUnlocked(feature)) {
-      const stage = getFeatureStage(feature);
-      return { ok: false, reason: `Locked — research ${stage?.name ?? `${ammo.name} ammo`} in Research first` };
+    if (!this.isAmmoAvailable(ammoId)) {
+      const stage = getFeatureStage(ammoFeature(ammoId));
+      return { ok: false, reason: `Locked — research ${stage?.name ?? `${ammo.name} ammo`} or trial it for this game` };
     }
     // Keep the legacy per-turret list in sync with researched ammunition for old saves/UI.
     const unlocked = s.ammoUnlocked && s.ammoUnlocked.length > 0 ? s.ammoUnlocked : ['standard'];
@@ -2059,9 +2167,9 @@ export class Simulation {
     if (!canMountWeaponOnWall(config.weaponId) || !WEAPONS[config.weaponId]) return { ok: false, reason: 'This weapon cannot be mounted on a wall' };
     const mountLock = this.featureLockedReason(weaponFeature(config.weaponId));
     if (mountLock) return { ok: false, reason: mountLock };
-    if (config.ammoId) {
-      const ammoLock = this.featureLockedReason(ammoFeature(config.ammoId));
-      if (ammoLock) return { ok: false, reason: ammoLock };
+    if (config.ammoId && !this.isAmmoAvailable(config.ammoId)) {
+      const stage = getFeatureStage(ammoFeature(config.ammoId));
+      return { ok: false, reason: `Locked — research ${stage?.name ?? `${AMMUNITION[config.ammoId]?.name ?? config.ammoId} ammo`} or trial it for this game` };
     }
     const cost = this.wallMountCost(config);
     if (this.credits < cost) return { ok: false, reason: `Insufficient credits — need £${cost}` };
@@ -2263,8 +2371,10 @@ export class Simulation {
   private updateMiners(dt: number): void {
     for (const s of this.structures.values()) {
       if (s.kind !== 'miner' || s.hp <= 0) continue;
-      // Yield scales with the current wave (capped) and the miner's prestige tier.
-      const total = (s.buffer ?? 0) + minerYieldPerSec(s.level ?? 0, s.prestige ?? 0, this.wave) * dt;
+      // Yield scales with the current wave (capped), prestige tier and Field Research mining bonuses.
+      const ownerKey = this.fieldOwnerKey(s);
+      const fx = this.fieldEffectsForKey(ownerKey);
+      const total = (s.buffer ?? 0) + minerYieldPerSec(s.level ?? 0, s.prestige ?? 0, this.wave) * (1 + fx.minerYieldPct) * dt;
       const whole = Math.floor(total);
       if (whole > 0) {
         s.buffer = total - whole;
@@ -2519,7 +2629,9 @@ export class Simulation {
   repairCostFor(s: Structure): number {
     const missing = Math.max(0, s.maxHp - s.hp);
     if (missing <= 0) return 0;
-    return Math.max(1, Math.ceil(missing * 0.5));
+    const fx = this.fieldEffectsForKey(this.fieldOwnerKey(s));
+    const multiplier = Math.max(0.3, 1 + fx.repairCostPct);
+    return Math.max(1, Math.round(Math.ceil(missing * 0.5) * multiplier));
   }
 
   repairStructure(id: number): { ok: boolean; reason?: string; cost?: number } {
@@ -2731,13 +2843,19 @@ export class Simulation {
       ? this.modeState.participants.filter((p) => p.alive).map((p) => p.id)
       : [];
     if (recipients.length > 0) {
-      // Co-op / divided modes: each surviving commander earns their own wave income.
-      for (const id of recipients) this.creditWallet(id, bonus);
-      this.stats.creditsEarned += bonus * recipients.length;
+      // Co-op / divided modes: each surviving commander earns their own wave income (with their Field Research bonus).
+      for (const id of recipients) {
+        const scaled = Math.round(bonus * (1 + this.fieldEffectsForKey(id).waveBonusPct));
+        this.creditWallet(id, scaled);
+        this.stats.creditsEarned += scaled;
+      }
     } else {
-      this.credits += bonus;
-      this.stats.creditsEarned += bonus;
+      const scaled = Math.round(bonus * (1 + this.fieldEffectsForKey(SOLO_WALLET).waveBonusPct));
+      this.credits += scaled;
+      this.stats.creditsEarned += scaled;
     }
+    // Boss waves award run-scoped Field Research Points (exactly 1 per boss wave per living player).
+    const bossWave = this.spawnQueue.some((entry) => Boolean(ENEMIES[entry.type]?.boss));
     this.stats.wavesCleared++;
     for (const s of this.structures.values()) {
       const turret = s.kind === 'turret' ? s : s.kind === 'wall' ? s.mount : undefined;
@@ -2756,6 +2874,7 @@ export class Simulation {
       bonus,
     });
     this.emit({ type: 'waveClear', wave, bonus });
+    if (bossWave) this.awardBossWaveFieldPoints(wave);
     if (this.rules.totalWaves > 0 && wave >= this.rules.totalWaves) {
       this.resolveFinalWaveVictory();
     } else {
@@ -2865,7 +2984,7 @@ export class Simulation {
   // -------------------------------------------------------------------------
 
   eligibility(t: TurretStructure, e: Enemy, componentId: string | null, stats?: TurretStats): Eligibility {
-    const st = stats ?? computeTurretStats(t.config, t.upgrades);
+    const st = stats ?? this.getTurretStats(t);
     const cx = t.x + 0.5;
     const cy = t.y + 0.5;
     const distance = Math.hypot(e.x - cx, e.y - cy);
@@ -2995,9 +3114,18 @@ export class Simulation {
     return factor;
   }
 
-  /** Effective turret stats including black-hole interference (used by simulation and UI). */
+  /** Effective turret stats including run Field Research bonuses and Black Hole interference. */
   getTurretStats(t: TurretStructure): TurretStats {
     const stats = computeTurretStats(t.config, t.upgrades);
+    const fx = this.fieldEffectsForKey(this.fieldOwnerKey(t));
+    if (fx.damagePct || fx.fireRatePct || fx.rangePct || fx.armorPenFlat || fx.critChanceFlat) {
+      stats.damage *= 1 + fx.damagePct;
+      stats.fireRate *= 1 + fx.fireRatePct;
+      stats.range *= 1 + fx.rangePct;
+      stats.armorPen = Math.min(1, stats.armorPen + fx.armorPenFlat);
+      stats.critChance = Math.min(1, stats.critChance + fx.critChanceFlat);
+      stats.dps = stats.damage * stats.fireRate;
+    }
     const factor = this.turretInterference(t);
     if (factor < 0.999) {
       stats.range *= factor;
@@ -6382,6 +6510,11 @@ export class Simulation {
       runMetrics: { ...this.runMetrics, ammoUsed: [...this.runMetrics.ammoUsed], killsByCategory: { ...this.runMetrics.killsByCategory } },
       wallets: { ...this.wallets },
       researchStages: Object.fromEntries(Array.from(this.researchStagesByPlayer.entries()).map(([key, stages]) => [key, Array.from(stages)])),
+      fieldResearch: Object.fromEntries(Array.from(new Set([...this.fieldResearchPoints.keys(), ...this.fieldResearchNodes.keys()])).map((key) => [
+        key,
+        { points: Math.max(0, Math.floor(this.fieldResearchPoints.get(key) ?? 0)), nodes: Array.from(this.fieldResearchNodes.get(key) ?? []) },
+      ])),
+      trialAmmo: Object.fromEntries(Array.from(this.trialAmmo.entries()).map(([key, set]) => [key, Array.from(set)])),
       missileStates: Object.fromEntries(Array.from(this.missileStates.entries()).map(([key, st]) => [key, { ...st }])),
       modeState: this.modeState
         ? {
@@ -6411,6 +6544,21 @@ export class Simulation {
       Object.entries(data.researchStages ?? {})
         .filter(([, ids]) => Array.isArray(ids))
         .map(([key, ids]) => [key, new Set((ids as unknown[]).filter((id): id is string => typeof id === 'string'))]),
+    );
+    sim.fieldResearchPoints = new Map();
+    sim.fieldResearchNodes = new Map();
+    for (const [key, raw] of Object.entries(data.fieldResearch ?? {})) {
+      if (!raw || typeof raw !== 'object') continue;
+      const r = raw as { points?: unknown; nodes?: unknown };
+      const points = typeof r.points === 'number' && Number.isFinite(r.points) ? Math.max(0, Math.floor(r.points)) : 0;
+      const nodes = Array.isArray(r.nodes) ? r.nodes.filter((id): id is string => typeof id === 'string' && Boolean(fieldResearchNode(id))) : [];
+      sim.fieldResearchPoints.set(key, points);
+      sim.fieldResearchNodes.set(key, new Set(nodes));
+    }
+    sim.trialAmmo = new Map(
+      Object.entries(data.trialAmmo ?? {})
+        .filter(([, ids]) => Array.isArray(ids))
+        .map(([key, ids]) => [key, new Set((ids as unknown[]).filter((id): id is string => typeof id === 'string' && Boolean(AMMUNITION[id])))]),
     );
     sim.missileStates = new Map();
     for (const [key, raw] of Object.entries(data.missileStates ?? {})) {

@@ -4,8 +4,8 @@
   "name": "Incendiary Research",
   "description": "Refined incendiaries increase burn ability effectiveness by 10%.",
   "icon": "flame",
-  "category": "Abilities",
-  "cost": 1,
+  "category": "Upgrades",
+  "cost": 2,
   "effects": [
     {
       "type": "burn",

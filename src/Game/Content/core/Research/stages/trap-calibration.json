@@ -4,8 +4,8 @@
   "name": "Trap Calibration",
   "description": "Standardised trap mechanisms reduce trap construction costs by 10%.",
   "icon": "trap",
-  "category": "Traps",
-  "cost": 0,
+  "category": "Upgrades",
+  "cost": 2,
   "effects": [
     {
       "type": "cost",

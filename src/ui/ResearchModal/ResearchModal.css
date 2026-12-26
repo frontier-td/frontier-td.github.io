@@ -1,0 +1,27 @@
+.research-modal-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 78;
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  padding: 14px;
+  background: rgba(2, 6, 10, 0.78);
+  backdrop-filter: blur(8px);
+  animation: lobbyFadeIn 140ms ease both;
+}
+.research-modal-frame {
+  width: min(1480px, 100%);
+  height: 100%;
+  min-height: 0;
+  border-radius: 20px;
+  overflow: hidden;
+  border: 1px solid rgba(132, 164, 178, 0.22);
+  box-shadow: 0 36px 100px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  animation: lobbyPopIn 180ms ease both;
+}
+.rtv-footer-note { font-size: 10px; letter-spacing: 0.06em; color: #8aa0ad; }
+@media (max-width: 760px) {
+  .research-modal-layer { padding: 0; }
+  .research-modal-frame { border-radius: 0; border: 0; }
+}

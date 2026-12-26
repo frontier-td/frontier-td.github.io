@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { UpgradeStat } from '../../sim/types';
 import { POLICY_OPTIONS, TRAP_DEFS, WEAPONS, turretCost } from '../../sim/content';
-import { AMMUNITION, DEFENSE_DEFS, UPGRADE_DEFS, UPGRADE_ORDER, WALL_MOUNTABLE_WEAPONS, safeUpgradeLevel } from '../../sim/arsenal';
+import { AMMUNITION, DEFENSE_DEFS, UPGRADE_DEFS, UPGRADE_ORDER, WALL_MOUNTABLE_WEAPONS, ammoTrialCost, safeUpgradeLevel } from '../../sim/arsenal';
 import type { FocusReport } from '../../sim/simulation';
 import type { DepositPanelInfo, EnemyPanelInfo, ObstaclePanelInfo, Snapshot, StructurePanelInfo, TurretPanelInfo } from '../../session';
 import { formatCredits, formatNumber, formatPercent } from '../../engine/format';
@@ -249,6 +249,7 @@ interface StructurePanelProps {
   onSetPolicy: (id: number, policy: TurretPanelInfo['policy']) => void;
   onUpgrade: (id: number, stat: UpgradeStat) => void;
   onSetAmmo: (id: number, ammoId: string) => void;
+  onTrialAmmo: (ammoId: string) => void;
   onUpgradeDefense: (id: number, stat: 'damage' | 'range' | 'frequency' | 'efficiency') => void;
   onUpgradeWall: (id: number) => void;
   onMountWall: (id: number, weaponId: string) => void;
@@ -295,6 +296,7 @@ function TurretDetails({
   onSetPolicy,
   onUpgrade,
   onSetAmmo,
+  onTrialAmmo,
   onSell,
   onRepair,
   onOpenWorkshop,
@@ -306,6 +308,7 @@ function TurretDetails({
   onSetPolicy: StructurePanelProps['onSetPolicy'];
   onUpgrade: StructurePanelProps['onUpgrade'];
   onSetAmmo: StructurePanelProps['onSetAmmo'];
+  onTrialAmmo: StructurePanelProps['onTrialAmmo'];
   onSell: StructurePanelProps['onSell'];
   onRepair: StructurePanelProps['onRepair'];
   onOpenWorkshop: () => void;
@@ -387,6 +390,9 @@ function TurretDetails({
             const unlocked = t.ammo.unlocked.includes(id);
             const equipped = t.ammo.equipped === id;
             const locked = !unlocked;
+            const trialed = t.ammo.trialed.includes(id);
+            const trialCost = ammoTrialCost(id);
+            const cannotAffordTrial = locked && !trialed && credits < trialCost;
             const effects = ammoEffectsSummary(id);
             return (
               <div className={`ammo-row cat-${a.category} ${equipped ? 'equipped' : ''} ${locked ? 'blocked' : ''}`} key={id}>
@@ -397,22 +403,35 @@ function TurretDetails({
                   <b>{a.name} <em>{a.category}</em></b>
                   <p>{a.description}</p>
                   {effects && <small>{effects}</small>}
-                  {locked && <small className="ammo-prereq">Research required — unlock {a.name} in the Research panel (R)</small>}
+                  {trialed && unlocked && <small className="ammo-prereq">Trial active this game only</small>}
+                  {locked && !trialed && <small className="ammo-prereq">Locked — research it permanently with RP or trial it for £{trialCost} this game</small>}
                 </div>
-                <button
-                  type="button"
-                  className={`btn ${equipped ? 'ghost' : 'secondary'} small ammo-btn`}
-                  disabled={equipped || locked}
-                  title={equipped ? 'Equipped' : locked ? `Locked — research ${a.name} ammunition in Research` : 'Equip this ammunition'}
-                  onClick={() => onSetAmmo(t.id, id)}
-                >
-                  {equipped ? 'Equipped' : locked ? 'Locked' : 'Equip'}
-                </button>
+                {locked && !trialed ? (
+                  <button
+                    type="button"
+                    className="btn secondary small ammo-btn"
+                    disabled={cannotAffordTrial}
+                    title={cannotAffordTrial ? `Need £${trialCost - credits} more for a one-game ammo trial` : `Trial ${a.name} for this game only · £${trialCost} (resets next game)`}
+                    onClick={() => onTrialAmmo(id)}
+                  >
+                    Trial · £{trialCost}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className={`btn ${equipped ? 'ghost' : 'secondary'} small ammo-btn`}
+                    disabled={equipped}
+                    title={equipped ? 'Equipped' : 'Equip this ammunition'}
+                    onClick={() => onSetAmmo(t.id, id)}
+                  >
+                    {equipped ? 'Equipped' : 'Equip'}
+                  </button>
+                )}
               </div>
             );
           })}
         </div>
-        <p className="field-help">Ammunition types unlock permanently through Research — they are shared by every weapon that can fire them and persist across sessions. Equipping and switching researched rounds is free; there is no per-shot charge.</p>
+        <p className="field-help">Ammunition types are researched permanently with Research Points on the Research tree, shared by every weapon that can fire them and persisted across sessions. Prefer to test first? Trial a round for this game only with credits — trials and their equipped rounds reset next game. Switching between available rounds is free.</p>
       </section>
 
       {/* ---- Unlimited progressive upgrades ---- */}
@@ -561,6 +580,7 @@ export function StructurePanel({
   onSetPolicy,
   onUpgrade,
   onSetAmmo,
+  onTrialAmmo,
   onUpgradeDefense,
   onUpgradeWall,
   onMountWall,
@@ -751,6 +771,7 @@ export function StructurePanel({
           onSetPolicy={onSetPolicy}
           onUpgrade={onUpgrade}
           onSetAmmo={onSetAmmo}
+          onTrialAmmo={onTrialAmmo}
           onSell={onSell}
           onRepair={onRepair}
           onOpenWorkshop={onOpenWorkshop}
@@ -1090,6 +1111,7 @@ export function StructurePanel({
                 onSetPolicy={onSetPolicy}
                 onUpgrade={onUpgrade}
                 onSetAmmo={onSetAmmo}
+                onTrialAmmo={onTrialAmmo}
                 onSell={onSell}
                 onRepair={onRepair}
                 onOpenWorkshop={onOpenWorkshop}

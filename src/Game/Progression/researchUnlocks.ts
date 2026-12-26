@@ -10,9 +10,11 @@ import { TRAP_DEFS, WEAPONS } from '../../sim/content';
 import type { TrapKind } from '../../sim/types';
 
 export const DEFAULT_UNLOCKED_FEATURES: readonly string[] = [
+  // Natural terrain and the base-issue Autocannon + standard ammunition are always available.
   'terrain:water',
   'terrain:lava',
   'ammo:standard',
+  'weapon:autocannon',
 ];
 
 export function weaponFeature(weaponId: string): string {
@@ -150,7 +152,7 @@ export interface FeatureLockStatus {
   unlocked: boolean;
   stageId: string | null;
   stageName: string | null;
-  creditCost: number;
+  /** Persistent Research Point price to unlock this feature. */
   rpCost: number;
 }
 
@@ -163,7 +165,6 @@ export function getFeatureLockStatus(feature: string, unlockedStageIds: readonly
     unlocked,
     stageId: stage?.id ?? null,
     stageName: stage?.name ?? null,
-    creditCost: stage ? getResearchCreditCost(stage) : 0,
     rpCost: stage?.cost ?? 0,
   };
 }

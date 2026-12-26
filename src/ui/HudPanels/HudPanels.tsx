@@ -1,6 +1,6 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import type { TrapKind, TurretConfig, WeaponFamily } from '../../sim/types';
-import { AIRBASE_COST, ENEMIES, MINER_COST, MODIFIERS, RUNWAY_COST, TRAP_DEFS, TRAP_ORDER, WEAPONS, turretCost, waveBonus } from '../../sim/content';
+import { AIRBASE_COST, ENEMIES, MINER_COST, RUNWAY_COST, TRAP_DEFS, TRAP_ORDER, WEAPONS, turretCost, waveBonus } from '../../sim/content';
 import { DEFENSE_DEFS, DEFENSE_ORDER, TERRAIN_DEFS, type DefenseType, type EngineeredTerrain } from '../../sim/arsenal';
 import { enemyIntelligence, intelligenceSummaryText } from '../../sim/intelligence';
 import {
@@ -12,8 +12,6 @@ import {
   type FeatureLockStatus,
 } from '../../Game/Progression/researchUnlocks';
 import type { Snapshot } from '../../session';
-import { researchManager } from '../../Game/Progression/ResearchService';
-import { useProgression } from '../../Game/Progression/useProgression';
 import { formatCredits, formatNumber } from '../../engine/format';
 import { InfoButton } from '../InfoButton/InfoButton';
 import {
@@ -248,8 +246,6 @@ export function BuildPanel({ snap, onClose, onPickTurret, onPickAirbase, onPickR
   const teleporterMaxed = snap.teleporterCount >= snap.teleporterMax;
   const teleporterAffordable = !teleporterMaxed && credits >= snap.nextTeleporterCost;
   const receiverAffordable = credits >= snap.receiverCost;
-  // Air-capable turrets are only offered when the optional aircraft system is enabled.
-  const visiblePresets = TURRET_PRESETS.filter((preset) => snap.aircraftEnabled || !WEAPONS[preset.config.weaponId].airSpecialist);
   const lockOf = (feature: string): FeatureLockStatus | undefined => snap.features?.[feature];
   const locked = (feature: string): boolean => {
     const status = lockOf(feature);
@@ -258,12 +254,47 @@ export function BuildPanel({ snap, onClose, onPickTurret, onPickAirbase, onPickR
   const lockTitle = (feature: string): string => {
     const status = lockOf(feature);
     return status && !status.unlocked
-      ? `Locked — research ${status.stageName ?? 'this item'} in Research (${formatCredits(status.creditCost)})`
+      ? `Locked — research ${status.stageName ?? 'this item'} in Research (${status.rpCost} RP)`
       : '';
   };
+  const [hideLocked, setHideLocked] = useState<boolean>(() => {
+    try {
+      return typeof localStorage !== 'undefined' && localStorage.getItem('frontier-hide-locked-v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const toggleHideLocked = (next: boolean): void => {
+    setHideLocked(next);
+    try {
+      if (typeof localStorage !== 'undefined') localStorage.setItem('frontier-hide-locked-v1', next ? '1' : '0');
+    } catch {
+      // storage unavailable — preference applies for this panel only
+    }
+  };
+  // Air-capable turrets are only offered when the optional aircraft system is enabled; locked entries can be hidden.
+  const visiblePresets = TURRET_PRESETS.filter((preset) => (snap.aircraftEnabled || !WEAPONS[preset.config.weaponId].airSpecialist)
+    && (!hideLocked || !locked(weaponFeature(preset.config.weaponId))));
+  const visibleTraps = TRAP_ORDER.filter((trapId) => !hideLocked || !locked(trapFeature(trapId)));
+  const visibleDefenses = DEFENSE_ORDER.filter((type) => !hideLocked || !locked(defenseFeature(type)));
+  const showMiner = !hideLocked || !locked(structureFeature('miner'));
+  const showTeleporter = !hideLocked || !locked(structureFeature('teleporter'));
+  const showReceiver = !hideLocked || !locked(structureFeature('receiver'));
+  const showRunway = !hideLocked || !locked(structureFeature('runway'));
+  const showAirbase = !hideLocked || !locked(structureFeature('airbase'));
+  const showTeleportSection = showTeleporter || showReceiver;
+  const showSupportSection = showRunway || (snap.aircraftEnabled ? (snap.hasAirbase || showAirbase) : !hideLocked);
+  const lockedCount = Object.values(snap.features ?? {}).filter((f) => f.gated && !f.unlocked).length;
 
   return (
     <PanelShell kind="build" labelId="panel-build-title" title="Build" subtitle="Pick something to place on the grid." infoTopic="build" onClose={onClose}>
+      <div className="build-lock-toggle">
+        <label>
+          <input type="checkbox" checked={hideLocked} onChange={(e) => toggleHideLocked(e.target.checked)} />
+          <span>Hide locked</span>
+        </label>
+        <em>{lockedCount === 0 ? 'Everything unlocked' : `${lockedCount} locked in research tree`}</em>
+      </div>
       <div className="panel-section">
         <SectionLabel topic="workshop">Defence</SectionLabel>
         {snap.towerCostMult > 1.001 && (
@@ -272,6 +303,9 @@ export function BuildPanel({ snap, onClose, onPickTurret, onPickAirbase, onPickR
           </p>
         )}
         <div className="build-list">
+          {visiblePresets.length === 0 && (
+            <p className="panel-empty">No unlocked towers match the current filters. Turn off Hide locked or research more towers.</p>
+          )}
           {visiblePresets.map((preset) => {
             const cost = Math.round(turretCost(preset.config) * snap.towerCostMult);
             const affordable = credits >= cost;
@@ -365,11 +399,12 @@ export function BuildPanel({ snap, onClose, onPickTurret, onPickAirbase, onPickR
         </div>
       )}
 
+      {visibleTraps.length > 0 && (
       <div className="panel-section">
         <SectionLabel topic="traps">Traps</SectionLabel>
         <p className="field-help">Traps can be placed on any open cell. Line narrow paths with them to catch the biggest columns of enemies.</p>
         <div className="build-list">
-          {TRAP_ORDER.map((trapId) => {
+          {visibleTraps.map((trapId) => {
             const trap = TRAP_DEFS[trapId];
             const affordable = credits >= trap.cost;
             const feature = trapFeature(trapId);
@@ -405,7 +440,9 @@ export function BuildPanel({ snap, onClose, onPickTurret, onPickAirbase, onPickR
           })}
         </div>
       </div>
+      )}
 
+      {showMiner && (
       <div className="panel-section">
         <SectionLabel>Economy</SectionLabel>
         <p className="field-help">Passive income you have to defend: enemies within 5 grid squares of a miner divert to destroy it. Yield scales with the current wave.</p>
@@ -445,12 +482,14 @@ export function BuildPanel({ snap, onClose, onPickTurret, onPickAirbase, onPickR
           })()}
         </div>
       </div>
+      )}
 
+      {showTeleportSection && (
       <div className="panel-section">
         <SectionLabel>Teleport network</SectionLabel>
         <p className="field-help">Warp gates pull any ground vehicle that crosses the pad and drop it at a receiver. Gates are stackable up to {snap.teleporterMax}; each costs 1.5× the previous.</p>
         <div className="build-list">
-          {(() => {
+          {showTeleporter && (() => {
             const feature = structureFeature('teleporter');
             const featureStatus = lockOf(feature);
             const isLocked = locked(feature);
@@ -491,7 +530,7 @@ export function BuildPanel({ snap, onClose, onPickTurret, onPickAirbase, onPickR
               </button>
             );
           })()}
-          {(() => {
+          {showReceiver && (() => {
             const feature = structureFeature('receiver');
             const featureStatus = lockOf(feature);
             const isLocked = locked(feature);
@@ -525,10 +564,12 @@ export function BuildPanel({ snap, onClose, onPickTurret, onPickAirbase, onPickR
           })()}
         </div>
       </div>
+      )}
 
+      {showSupportSection && (
       <div className="panel-section">
         <SectionLabel topic="aircraft">Support</SectionLabel>
-        {(() => {
+        {showRunway && (() => {
           const feature = structureFeature('runway');
           const featureStatus = lockOf(feature);
           const isLocked = locked(feature);
@@ -576,7 +617,7 @@ export function BuildPanel({ snap, onClose, onPickTurret, onPickAirbase, onPickR
                 <span className="build-item-desc">{snap.aircraftCount} of {snap.aircraftCapacity} interceptors airborne. Select the Airbase on the grid to build more.</span>
               </span>
             </div>
-          ) : (() => {
+          ) : showAirbase ? (() => {
             const feature = structureFeature('airbase');
             const featureStatus = lockOf(feature);
             const isLocked = locked(feature);
@@ -602,7 +643,7 @@ export function BuildPanel({ snap, onClose, onPickTurret, onPickAirbase, onPickR
                 </span>
               </button>
             );
-          })()
+          })() : null
         ) : (
           <div className="build-item static locked">
             <span className="build-item-icon">
@@ -618,12 +659,14 @@ export function BuildPanel({ snap, onClose, onPickTurret, onPickAirbase, onPickR
           </div>
         )}
       </div>
+      )}
 
+      {visibleDefenses.length > 0 && (
       <div className="panel-section">
         <SectionLabel>Engineering structures</SectionLabel>
         <p className="field-help">Non-projectile defences that shape the battlefield. Select one for interactive placement and range preview.</p>
         <div className="build-list engineering-list">
-          {DEFENSE_ORDER.map((type) => {
+          {visibleDefenses.map((type) => {
             const def = DEFENSE_DEFS[type];
             const cost = Math.round(def.cost * snap.towerCostMult);
             const affordable = credits >= cost;
@@ -661,6 +704,7 @@ export function BuildPanel({ snap, onClose, onPickTurret, onPickAirbase, onPickR
           })}
         </div>
       </div>
+      )}
 
       <div className="panel-section">
         <SectionLabel>Terrain engineering</SectionLabel>
@@ -718,167 +762,6 @@ export function BuildPanel({ snap, onClose, onPickTurret, onPickAirbase, onPickR
             </span>
             <span className="build-item-desc">Purchase the next survey ring to reveal more territory in every direction. {snap.exploration.label} explored so far. Price rises with each ring.</span>
           </span>
-        </button>
-      </div>
-    </PanelShell>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Research panel
-// ---------------------------------------------------------------------------
-
-interface ResearchPanelProps {
-  snap: Snapshot;
-  onClose: () => void;
-  onManageTurret: (id: number) => void;
-  onOpenWorkshop: () => void;
-  onUnlockResearch: (stageId: string) => void;
-}
-
-export function ResearchPanel({ snap, onClose, onManageTurret, onOpenWorkshop, onUnlockResearch }: ResearchPanelProps) {
-  const progression = useProgression();
-
-  const stages = researchManager.getAllStages();
-  const stageById = new Map(stages.map((s) => [s.id, s]));
-  const states = researchManager.getStageStates();
-  const unlockStages = stages.filter((s) => (s.unlocks?.length ?? 0) > 0);
-  const unlockedStages = unlockStages.filter((s) => states[s.id]?.state === 'unlocked');
-  const openStages = unlockStages
-    .filter((s) => states[s.id]?.state === 'available')
-    .sort((a, b) => researchManager.getCreditCost(a) - researchManager.getCreditCost(b) || a.name.localeCompare(b.name));
-  const lockedStages = unlockStages
-    .filter((s) => states[s.id]?.state === 'locked' || states[s.id]?.state === 'unavailable')
-    .sort((a, b) => a.category.localeCompare(b.category) || a.name.localeCompare(b.name));
-
-  return (
-    <PanelShell
-      kind="research"
-      labelId="panel-research-title"
-      title="Research"
-      subtitle="Unlock towers, ammo, traps and defences with credits — unlocks persist across sessions."
-      infoTopic="research"
-      onClose={onClose}
-    >
-      <div className="panel-section">
-        <SectionLabel topic="research">Available to unlock</SectionLabel>
-        {openStages.length === 0 ? (
-          <p className="panel-empty">All currently reachable equipment is already researched. Unlock a prerequisite to reveal more.</p>
-        ) : (
-          <div className="research-list">
-            {openStages.map((stage) => {
-              const check = researchManager.canUnlockWithCredits(stage.id, snap.credits);
-              const cost = researchManager.getCreditCost(stage);
-              const unlockLabels = researchManager.getUnlockLabels(stage);
-              return (
-                <div className="research-row battle-research-row" key={stage.id}>
-                  <span className={`research-dot ${check.ok ? '' : 'unaffordable'}`} aria-hidden="true" />
-                  <div className="research-text">
-                    <div className="research-title">
-                      <b>{stage.name}</b>
-                      <em>{stage.category}{cost > 0 ? ` · ${formatCredits(cost)}` : ' · Free'}</em>
-                    </div>
-                    <p>{unlockLabels.length > 0 ? `Unlocks: ${unlockLabels.join(', ')}. ` : ''}{stage.description}</p>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn secondary small battle-research-btn"
-                    disabled={!check.ok}
-                    title={check.ok ? `Unlock ${stage.name} for ${formatCredits(cost)}` : check.reason}
-                    onClick={() => onUnlockResearch(stage.id)}
-                  >
-                    {cost > 0 ? `Unlock · ${formatCredits(cost)}` : 'Unlock · Free'}
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        )}
-        <p className="field-help">Unlocks bought here are saved to your profile immediately and remain unlocked in future matches. The Research screen in the main menu can also unlock stages with research points earned from levelling.</p>
-      </div>
-
-      <div className="panel-section">
-        <SectionLabel topic="research">Research progress</SectionLabel>
-        <div className="stat-row three">
-          <div><span>Equipment researched</span><b>{unlockedStages.length} / {unlockStages.length}</b></div>
-          <div><span>Credits</span><b className="credit">{formatCredits(snap.credits)}</b></div>
-          <div><span>Research points</span><b>{progression.profile.researchPoints}</b></div>
-        </div>
-        {lockedStages.length > 0 && (
-          <details className="battle-locked-list">
-            <summary>Locked equipment ({lockedStages.length}) — prerequisites required</summary>
-            <ul>
-              {lockedStages.map((stage) => {
-                const state = states[stage.id];
-                const missing = (state?.missingPrerequisites ?? []).map((id) => stageById.get(id)?.name ?? id);
-                const cost = researchManager.getCreditCost(stage);
-                return (
-                  <li key={stage.id}>
-                    <b>{stage.name}</b> · {stage.category} · {cost > 0 ? formatCredits(cost) : 'Free'}
-                    {missing.length > 0 && <em> — requires {missing.join(', ')}</em>}
-                  </li>
-                );
-              })}
-            </ul>
-          </details>
-        )}
-      </div>
-
-      <div className="panel-section">
-        <SectionLabel topic="tower-performance">Field upgrades</SectionLabel>
-        {snap.turrets.length === 0 ? (
-          <p className="panel-empty">No turrets built yet. Once a turret is placed, select it to buy Damage, Fire Rate and Range upgrades.</p>
-        ) : (
-          <div className="research-list">
-            {snap.turrets.map((t) => (
-              <div className={`upgrade-summary-row ${t.warning ? 'warned' : ''}`} key={t.id}>
-                <div className="upgrade-summary-text">
-                  <b>
-                    {t.weaponName}
-                    {t.warning && <span className="inline-warning" title={t.warning.detail}> · {t.warning.title}</span>}
-                  </b>
-                  <em>
-                    {t.frameName} · Damage {t.upgrades.damage}/3 · Fire rate {t.upgrades.rate}/3 · Range {t.upgrades.range}/3
-                  </em>
-                </div>
-                <button type="button" className="btn ghost small" onClick={() => onManageTurret(t.id)}>
-                  Manage
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-
-      <div className="panel-section">
-        <SectionLabel topic="workshop">Payloads</SectionLabel>
-        <div className="research-list">
-          {(['incendiary', 'cryo'] as const).map((id) => {
-            const m = MODIFIERS[id];
-            return (
-              <div className={`research-row family-${id === 'cryo' ? 'laser' : 'kinetic'}`} key={id}>
-                <span className="research-dot" aria-hidden="true" />
-                <div className="research-text">
-                  <div className="research-title">
-                    <b>{m.name}</b>
-                    <em>{formatCredits(m.cost)}</em>
-                  </div>
-                  <p>{m.description}</p>
-                </div>
-                <span className="mini-tag">Workshop</span>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-
-      <div className="panel-callout">
-        <div>
-          <b>Want a specialised loadout?</b>
-          <p>Combine a chassis, weapon and payload in the Turret Workshop, or select a placed turret to buy upgrades.</p>
-        </div>
-        <button type="button" className="btn secondary small" onClick={onOpenWorkshop}>
-          Open Workshop
         </button>
       </div>
     </PanelShell>

@@ -342,15 +342,16 @@ export function buildTowerGuide(): TowerGuideData {
   const mechanics: GuideMechanicBlock[] = [
     {
       id: 'research',
-      title: 'Research unlocks',
-      summary: 'Every placeable tower, ammunition type, trap, defence and support structure must be researched; natural terrain and standard ammo start unlocked.',
+      title: 'Research trees',
+      summary: 'Permanent unlocks use profile Research Points; Field Research is a temporary per-game tree paid with Field RP from boss waves. Autocannon, standard ammo and natural terrain start unlocked.',
       lines: [
-        'Locked items show a Locked badge in the Build panel. Click one to open Research (R) in battle.',
-        'Available research stages list their credit price and what they unlock. Buying with in-match credits unlocks permanently and saves to your profile immediately.',
-        'Prerequisites enforce an order: advanced towers need earlier tower blueprints, defences chain from walls, and ammunition unlocks along conventional → experimental → fantasy chains.',
-        'Ammunition research is shared by every compatible turret; equipping researched rounds is free with no per-shot cost.',
-        'The main-menu Research screen can also unlock stages with research points earned from levelling; both paths persist across sessions.',
-        'Water and lava channels are natural terrain and remain unlocked by default, as does standard ammunition.',
+        'The Autocannon is base-unlocked; all other towers, ammo, traps, defences, walls, runway, airbase, miner, teleporter and receiver are research-gated.',
+        'Open Research (R) in battle for a full-screen skill tree with two tabs: Field Research and Permanent Unlocks. The main-menu Research screen shows the same Permanent Unlocks tree and shares progress with in-game purchases.',
+        'Permanent nodes cost at least 2 Research Points. Earn 1 Research Point per level, plus +2 bonus on every 10th level. Levelling is deliberately slow (one match rarely gives more than a couple of levels).',
+        'Clearing a boss wave (every fifth wave) awards exactly 1 Field Research Point. Field nodes cost 2–5 Field RP and reset — together with unspent Field RP — whenever a new game starts.',
+        'Ammunition branches off tower unlocks: each tower has Standard ammo, and permanent ammo nodes add more rounds for every compatible turret. You can also trial a locked ammo type for the current game only with credits; trials reset next game.',
+        'Locked items show a Locked badge in Build; use the Hide locked toggle at the top of Build to hide them (the base Autocannon always stays visible).',
+        'Locked weapons and ammunition are disabled in the Turret Workshop and turret panels until researched or trialed.',
       ],
     },
     {

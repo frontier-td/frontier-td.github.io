@@ -5,8 +5,7 @@
   "description": "Blueprint unlock: build the Pulse Laser in any match. Instant beam. Shreds shields and light armour; strong anti-air. Construction cost £140.",
   "icon": "tower",
   "category": "Towers",
-  "cost": 1,
-  "creditCost": 200,
+  "cost": 2,
   "unlocks": [
     "weapon:pulse_laser"
   ],
@@ -16,8 +15,6 @@
     "preferredBranch": "weapon-pulse_laser",
     "priority": 0
   },
-  "prerequisites": [
-    "core:unlock-autocannon"
-  ],
+  "prerequisites": [],
   "assets": {}
 }

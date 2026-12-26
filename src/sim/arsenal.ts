@@ -225,6 +225,13 @@ export function ammoUnlockState(
   return { ok: true, prerequisite: prev };
 }
 
+/** In-match credit cost to trial an ammunition type for the current game only. */
+export function ammoTrialCost(ammoId: string): number {
+  const a = AMMUNITION[ammoId];
+  if (!a) return 0;
+  return Math.max(30, Math.round((a.unlockCost * 2.5) / 5) * 5);
+}
+
 /** Potency multiplier for ammunition-specific special effects (not base damage). */
 export function ammoPotency(level: number): number {
   return 1 + 0.08 * Math.max(0, level);

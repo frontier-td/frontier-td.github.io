@@ -5,8 +5,7 @@
   "description": "Unlock the Radiation Tower: emits a persistent radiation field that damages enemies inside its radius.",
   "icon": "radiation",
   "category": "Defences",
-  "cost": 1,
-  "creditCost": 180,
+  "cost": 2,
   "unlocks": [
     "defense:radiation"
   ],

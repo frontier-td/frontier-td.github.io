@@ -4,8 +4,8 @@
   "name": "Salvage Protocols",
   "description": "Battlefield salvage recovers more material. Resource yield rises 8% and tower costs fall 4%.",
   "icon": "crystal",
-  "category": "Resources",
-  "cost": 1,
+  "category": "Upgrades",
+  "cost": 2,
   "effects": [
     {
       "type": "yield",

@@ -4,9 +4,8 @@
   "name": "Armour Piercing Ammo",
   "description": "Ammunition research (conventional ammunition): Tungsten-cored penetrators trade a little raw damage for +0.30 armour penetration.",
   "icon": "projectile",
-  "category": "Weapons & Projectiles",
-  "cost": 0,
-  "creditCost": 140,
+  "category": "Ammunition",
+  "cost": 2,
   "unlocks": [
     "ammo:armor_piercing"
   ],

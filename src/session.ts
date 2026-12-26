@@ -85,13 +85,12 @@ import { ScriptRuntime } from './Game/ModRuntime/ScriptRuntime';
 import type { ScriptHost } from './Game/ModRuntime/GameApi';
 import { utf8Decode } from './Game/Security/Bytes';
 import { getSettings, nextFrameSchedule, subscribeSettings, updateSettings, type FrameRateLimit, type GameSettings } from './settings';
-import { PROGRESSION_CONFIG } from './Game/Progression/progressionConfig';
+import { PROGRESSION_CONFIG, researchPointsEarnedForLevels } from './Game/Progression/progressionConfig';
 import { awardExperience, getPlayerProfile, getPublicPlayerInfo, getProgressionRevision, subscribeProgression } from './Game/Progression/profileService';
 import { researchManager } from './Game/Progression/ResearchService';
 import {
   defenseFeature,
   getFeatureStageMap,
-  getResearchCreditCost,
   getUnlockedFeatures,
   structureFeature,
   terrainFeature,
@@ -219,7 +218,7 @@ export interface TurretPanelInfo {
   shotsFired: number;
   shotsHit: number;
   accuracy: number | null;
-  ammo: { compatible: string[]; unlocked: string[]; equipped: string; prerequisites: Record<string, string | null> };
+  ammo: { compatible: string[]; unlocked: string[]; equipped: string; prerequisites: Record<string, string | null>; trialed: string[] };
   mountedOnWall?: boolean;
 }
 
@@ -583,6 +582,12 @@ export interface Snapshot {
   features: Record<string, FeatureLockStatus>;
   /** PvP / Team-vs-Team missile silo and SAM command state for the acting player. */
   missileCommand: MissileCommandInfo;
+  /** Per-run Field Research points/nodes for the acting player (reset every new game). */
+  fieldResearch: { points: number; nodes: string[] };
+  /** Ammunition types temporarily trialed this game for the acting player. */
+  trialAmmo: string[];
+  /** True in PvP / Team vs Team matches (drives versus proposals and strategic UI). */
+  versusMode: boolean;
   blackholePreview: BlackholePreviewInfo | null;
   /** Network session info when playing as a multiplayer client; null for local play. */
   connection: ConnectionInfo | null;
@@ -994,6 +999,9 @@ export class GameSession {
         conn.errorCode ?? '',
         conn.reconnectAttempt ?? 0,
         conn.autoWaves ? 'auto:1' : 'auto:0',
+        conn.paused ? 'paused' : 'running',
+        conn.controlRequest ? `${conn.controlRequest.id}:${conn.controlRequest.kind}:${conn.controlRequest.speed ?? ''}` : 'no-req',
+        String(Math.ceil(conn.controlCooldownMs / 1000)),
         JSON.stringify(conn.permissions),
       ].join('|');
       if (meta !== this.lastConnectionMeta) {
@@ -1242,18 +1250,16 @@ export class GameSession {
       return;
     }
     if (this.controller.local) this.sim.setPlayerResearchStages(null, profile.unlockedResearch);
+    // Level-up feedback is centralised here so rewards from any source notify the player once.
     if (profile.level > this.lastPlayerLevel) {
+      const gained = researchPointsEarnedForLevels(profile.level) - researchPointsEarnedForLevels(this.lastPlayerLevel);
       runtime.dispatchEvent('player:level-up', {
         fromLevel: this.lastPlayerLevel,
         toLevel: profile.level,
-        researchPoints: profile.level - this.lastPlayerLevel,
+        researchPoints: gained,
         level: profile.level,
         researchPointsAvailable: profile.researchPoints,
       });
-    }
-    // Level-up feedback is centralised here so rewards from any source notify the player once.
-    if (profile.level > this.lastPlayerLevel) {
-      const gained = profile.level - this.lastPlayerLevel;
       this.pushToast(
         `LEVEL UP — Level ${this.lastPlayerLevel} → ${profile.level} · +${gained} research point${gained === 1 ? '' : 's'} earned`,
         'good',
@@ -1531,9 +1537,31 @@ export class GameSession {
           this.audio.play('upgrade');
           break;
         case 'researchUnlock':
-          this.audio.play('upgrade');
-          this.pushToast(`Researched ${ev.name} — unlocked and saved`, 'good');
+          if (this.isOwnPlayerKey(ev.playerId)) {
+            this.audio.play('upgrade');
+            this.pushToast(`Permanently researched: ${ev.name}`, 'good');
+          }
           break;
+        case 'fieldResearchPoint':
+          if (this.isOwnPlayerKey(ev.playerId)) {
+            this.audio.play('upgrade');
+            this.pushToast(`Boss wave cleared — +1 Field Research Point (${ev.total} available this game)`, 'good');
+          }
+          break;
+        case 'fieldResearchUnlock':
+          if (this.isOwnPlayerKey(ev.playerId)) {
+            this.audio.play('upgrade');
+            this.pushToast(`Field research unlocked: ${ev.name} · ${ev.points} Field RP left`, 'good');
+          }
+          break;
+        case 'ammoTrial': {
+          if (this.isOwnPlayerKey(ev.playerId)) {
+            this.audio.play('upgrade');
+            const ammoName = AMMUNITION[ev.ammoId]?.name ?? ev.ammoId;
+            this.pushToast(`Ammo trial: ${ammoName} available for this game only · -£${ev.cost}`, 'good');
+          }
+          break;
+        }
         case 'barricadePlace':
           this.audio.play('place');
           break;
@@ -2252,13 +2280,46 @@ export class GameSession {
   // -------------------------------------------------------------------------
 
   togglePause(): void {
+    if (this.sim.status !== 'playing' || this.sim.deploying || this.modal === 'summary') return;
     if (!this.controller.local) {
-      this.deny('Pause is solo-only — multiplayer matches run continuously');
+      // Versus matches: either party can request a pause or resume and the opposing side answers.
+      const conn = this.controller.connection();
+      if (!conn) return;
+      if (!this.isVersusSnapshot()) {
+        this.deny('Pause requests are only available in versus matches — other online matches run continuously');
+        return;
+      }
+      if (conn.controlRequest) {
+        this.deny(conn.controlRequest.requestedBy === conn.playerId
+          ? 'Waiting for the opposing side to answer your request'
+          : 'Answer the pending request first');
+        return;
+      }
+      if (conn.controlCooldownMs > 0) {
+        this.deny(`Request rejected recently — try again in ${Math.ceil(conn.controlCooldownMs / 1000)}s`);
+        return;
+      }
+      if (this.controller.requestPause(!conn.paused)) this.audio.play('ui');
+      else this.deny('Could not send the pause request');
+      this.emitNow();
       return;
     }
-    if (this.sim.status !== 'playing' || this.sim.deploying || this.modal === 'summary') return;
     this.paused = !this.paused;
     this.audio.play('ui');
+    this.emitNow();
+  }
+
+  /** True while the current match is a versus mode (PvP or Team vs Team). */
+  private isVersusSnapshot(): boolean {
+    const mode = this.sim.modeState?.mode;
+    return mode === 'pvp' || mode === 'team-vs-team';
+  }
+
+  /** Accepts or rejects the pending versus control request (speed/pause) from the opposing side. */
+  respondControlRequest(id: string, accept: boolean): void {
+    if (this.controller.local) return;
+    if (this.controller.respondRequest(id, accept)) this.audio.play('ui');
+    else this.deny('Could not answer the request');
     this.emitNow();
   }
 
@@ -2272,8 +2333,23 @@ export class GameSession {
       this.emitNow();
       return;
     }
-    // Multiplayer: speed is shared with the whole room and authorised by the server.
-    if (this.controller.connection()?.phase !== 'playing') return;
+    // Multiplayer: speed is shared with the whole room. In versus matches this becomes a request
+    // the opposing side accepts or rejects; otherwise the server authorises it via permission.
+    const conn = this.controller.connection();
+    if (conn?.phase !== 'playing') return;
+    if (this.isVersusSnapshot()) {
+      if (conn.controlRequest) {
+        this.deny(conn.controlRequest.requestedBy === conn.playerId
+          ? 'Waiting for the opposing side to answer your request'
+          : 'Answer the pending request first');
+        return;
+      }
+      if (conn.controlCooldownMs > 0) {
+        this.deny(`Request rejected recently — try again in ${Math.ceil(conn.controlCooldownMs / 1000)}s`);
+        return;
+      }
+      if (next === conn.speed) return;
+    }
     if (this.controller.setGameSpeed(next)) this.audio.play('ui');
     else this.deny('Could not change the shared game speed');
     this.emitNow();
@@ -2859,28 +2935,55 @@ export class GameSession {
    * deducts credits (locally or on the authoritative server) and the unlock is
    * persisted to the profile so it survives reloads and future sessions.
    */
-  unlockResearch(stageId: string): void {
-    if (this.sim.status !== 'playing' || this.sim.deploying) return;
+  unlockResearch(stageId: string): boolean {
+    if (this.sim.status !== 'playing') return false;
     const stage = researchManager.getStage(stageId);
     if (!stage) {
       this.deny('Unknown research stage');
-      return;
+      return false;
     }
-    const check = researchManager.canUnlockWithCredits(stageId, this.sim.credits);
+    // Permanent unlocks spend persistent profile Research Points and are saved to the profile.
+    const check = researchManager.canUnlock(stageId);
     if (!check.ok) {
       this.deny(check.reason ?? 'Cannot research this yet');
-      return;
+      return false;
     }
     const res = this.act({ type: 'unlockResearch', stageId });
     if (!res.ok) {
       this.deny(res.reason ?? 'Could not research this stage');
-      return;
+      return false;
     }
-    const granted = researchManager.grantUnlocked(stageId, 'battle');
-    if (!granted.ok && !/already unlocked/i.test(granted.reason ?? '')) {
-      this.pushToast(`Researched in match, but profile save failed: ${granted.reason}`, 'warn');
+    const unlocked = researchManager.unlock(stageId, 'battle');
+    if (!unlocked.ok && !/already unlocked/i.test(unlocked.reason ?? '')) {
+      this.deny(unlocked.reason ?? 'Profile could not save this research');
+      return false;
     }
     this.emitNow();
+    return true;
+  }
+
+  /** Unlocks a temporary Field Research node with Field RP earned from boss waves (resets next game). */
+  unlockFieldResearch(nodeId: string): boolean {
+    if (this.sim.status !== 'playing') return false;
+    const res = this.act({ type: 'unlockFieldResearch', nodeId });
+    if (!res.ok) {
+      this.deny(res.reason ?? 'Could not unlock field research');
+      return false;
+    }
+    this.emitNow();
+    return true;
+  }
+
+  /** Buys a temporary per-game ammunition trial with credits (resets at the start of the next game). */
+  unlockAmmoTrial(ammoId: string): boolean {
+    if (this.sim.status !== 'playing') return false;
+    const res = this.act({ type: 'unlockAmmoTrial', ammoId });
+    if (!res.ok) {
+      this.deny(res.reason ?? 'Could not start this ammunition trial');
+      return false;
+    }
+    this.emitNow();
+    return true;
   }
 
   upgradeMissileSilo(): void {
@@ -2991,6 +3094,11 @@ export class GameSession {
       this.autoWaveIn = 0;
       return;
     }
+    // The first wave always needs a manual Start after the base is placed; autoplay resumes from later waves.
+    if (this.sim.wave <= 1 && this.sim.stats.wavesCleared === 0) {
+      this.autoWaveIn = 0;
+      return;
+    }
     if (this.isPaused()) return; // hold the countdown while the pause/tower menu is open
     if (this.autoWaveIn <= 0) this.autoWaveIn = AUTO_WAVE_DELAY;
     this.autoWaveIn -= dt;
@@ -3077,8 +3185,18 @@ export class GameSession {
       // storage may be unavailable — preference still applies for this session
     }
     if (!this.autoWaves) this.autoWaveIn = 0;
-    else if (!this.sim.deploying && !this.sim.waveActive && this.sim.status === 'playing') this.autoWaveIn = AUTO_WAVE_DELAY;
-    this.pushToast(this.autoWaves ? `Autoplay on — next wave auto-starts in ${Math.round(AUTO_WAVE_DELAY)}s` : 'Autoplay paused', 'info');
+    else if (!this.sim.deploying && !this.sim.waveActive && this.sim.status === 'playing' && !(this.sim.wave <= 1 && this.sim.stats.wavesCleared === 0)) {
+      this.autoWaveIn = AUTO_WAVE_DELAY;
+    }
+    const firstWaveManual = this.autoWaves && this.sim.wave <= 1 && this.sim.stats.wavesCleared === 0;
+    this.pushToast(
+      this.autoWaves
+        ? firstWaveManual
+          ? 'Autoplay on — start wave 1 manually; later waves auto-start'
+          : `Autoplay on — next wave auto-starts in ${Math.round(AUTO_WAVE_DELAY)}s`
+        : 'Autoplay paused',
+      'info',
+    );
     this.emitNow();
   }
 
@@ -3236,7 +3354,13 @@ export class GameSession {
       shotsFired: t.shotsFired,
       shotsHit: t.shotsHit,
       accuracy: accuracyLabel(t.shotsFired, t.shotsHit),
-      ammo: { compatible: ammoInfo.compatible, unlocked: ammoInfo.unlocked, equipped: ammoInfo.equipped, prerequisites: ammoInfo.prerequisites },
+      ammo: {
+        compatible: ammoInfo.compatible,
+        unlocked: ammoInfo.unlocked,
+        equipped: ammoInfo.equipped,
+        prerequisites: ammoInfo.prerequisites,
+        trialed: this.sim.getTrialAmmo(this.currentPlayerId()),
+      },
       mountedOnWall,
     };
   }
@@ -3601,6 +3725,13 @@ export class GameSession {
     return null;
   }
 
+  /** True when a simulation event's playerId refers to the local human player. */
+  private isOwnPlayerKey(playerId: string): boolean {
+    if (!this.sim.modeState) return true; // solo: the only human controls every wallet key
+    const self = this.controller.connection()?.playerId ?? this.sim.activePlayerId;
+    return Boolean(self && playerId === self);
+  }
+
   /** Lock status for every research-gated placement feature for the acting player. */
   private buildFeatureStatuses(): Record<string, FeatureLockStatus> {
     const stages = this.sim.getPlayerResearchStages(this.currentPlayerId());
@@ -3613,7 +3744,6 @@ export class GameSession {
         unlocked: unlockedSet === null ? true : unlockedSet.has(feature),
         stageId: stage.id,
         stageName: stage.name,
-        creditCost: getResearchCreditCost(stage),
         rpCost: stage.cost,
       };
     }
@@ -3710,7 +3840,9 @@ export class GameSession {
       enemiesAlive: sim.enemies.size,
       status: sim.status,
       rules: sim.rules,
-      paused: this.controller.local && !sim.deploying ? this.isPaused() : false,
+      paused: this.controller.local
+        ? (!sim.deploying && this.isPaused())
+        : Boolean(this.controller.connection()?.paused && sim.status === 'playing' && sim.modeState && (sim.modeState.mode === 'pvp' || sim.modeState.mode === 'team-vs-team')),
       speed: this.controller.local ? this.speed : this.controller.connection()?.speed ?? 1,
       autoWaves: this.controller.local ? this.autoWaves : this.controller.connection()?.autoWaves ?? false,
       autoWaveIn: (() => {
@@ -3774,6 +3906,9 @@ export class GameSession {
       analysis: buildCombatAnalysis(sim),
       features: this.buildFeatureStatuses(),
       missileCommand: this.buildMissileCommand(),
+      fieldResearch: sim.getFieldResearchState(this.currentPlayerId()),
+      trialAmmo: sim.getTrialAmmo(this.currentPlayerId()),
+      versusMode: sim.modeState?.mode === 'pvp' || sim.modeState?.mode === 'team-vs-team',
       blackholePreview: this.buildBlackholePreview(),
       connection: this.controller.connection(),
     };

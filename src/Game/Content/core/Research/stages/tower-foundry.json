@@ -4,8 +4,8 @@
   "name": "Tower Foundry",
   "description": "Standardised turret assemblies. All towers deal 5% more damage.",
   "icon": "tower",
-  "category": "Towers",
-  "cost": 0,
+  "category": "Upgrades",
+  "cost": 2,
   "effects": [
     {
       "type": "damage",

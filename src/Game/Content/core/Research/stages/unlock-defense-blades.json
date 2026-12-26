@@ -5,8 +5,7 @@
   "description": "Unlock the Rotating Blade Tower: spinning blades cut enemies that enter its radius.",
   "icon": "saw",
   "category": "Defences",
-  "cost": 1,
-  "creditCost": 220,
+  "cost": 3,
   "unlocks": [
     "defense:blades"
   ],

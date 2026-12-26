@@ -5,8 +5,7 @@
   "description": "Unlock the Push Tower: mass-sensitive force pulses fling light units further and can shove them into hazards.",
   "icon": "wind",
   "category": "Defences",
-  "cost": 1,
-  "creditCost": 180,
+  "cost": 2,
   "unlocks": [
     "defense:push"
   ],

@@ -5,8 +5,7 @@
   "description": "Unlock the Runway: a 4×2 airstrip (£220, 360 HP) that launches two autonomous fighter jets to strafe ground and air targets. Stackable.",
   "icon": "aircraft",
   "category": "Vehicles",
-  "cost": 0,
-  "creditCost": 120,
+  "cost": 2,
   "unlocks": [
     "structure:runway"
   ],

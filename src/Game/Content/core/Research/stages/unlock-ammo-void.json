@@ -4,9 +4,8 @@
   "name": "Void Rounds Ammo",
   "description": "Ammunition research (fantasy ammunition): Impact tears a temporary gravitational distortion that pulls enemies inward.",
   "icon": "projectile",
-  "category": "Weapons & Projectiles",
-  "cost": 2,
-  "creditCost": 900,
+  "category": "Ammunition",
+  "cost": 4,
   "unlocks": [
     "ammo:void"
   ],

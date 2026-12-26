@@ -4,9 +4,8 @@
   "name": "Thermobaric Rounds Ammo",
   "description": "Ammunition research (experimental ammunition): Fuel-air warheads produce a huge burning blast, devastating clustered targets.",
   "icon": "projectile",
-  "category": "Weapons & Projectiles",
-  "cost": 2,
-  "creditCost": 480,
+  "category": "Ammunition",
+  "cost": 4,
   "unlocks": [
     "ammo:thermobaric_rounds"
   ],

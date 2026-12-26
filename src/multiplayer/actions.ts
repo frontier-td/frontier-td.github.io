@@ -34,6 +34,8 @@ export type PlayerAction =
   | { type: 'upgradeMiner'; id: number }
   | { type: 'prestigeMiner'; id: number }
   | { type: 'unlockResearch'; stageId: string }
+  | { type: 'unlockFieldResearch'; nodeId: string }
+  | { type: 'unlockAmmoTrial'; ammoId: string }
   | { type: 'upgradeMissileSilo' }
   | { type: 'upgradeSam' }
   | { type: 'launchMissileStrike'; targetId: number; count: number }
@@ -66,6 +68,8 @@ export interface ActionResult {
   upkeep?: number;
   stageId?: string;
   name?: string;
+  points?: number;
+  ammoId?: string;
   level?: number;
   missiles?: number;
   interceptors?: number;
@@ -93,6 +97,8 @@ export interface ActionTarget {
   upgradeMiner(id: number): ActionResult;
   prestigeMiner(id: number): ActionResult;
   unlockResearchStage(stageId: string): { ok: boolean; reason?: string; cost?: number; name?: string };
+  unlockFieldResearch(nodeId: string): { ok: boolean; reason?: string; cost?: number; points?: number; name?: string };
+  unlockAmmoTrial(ammoId: string): { ok: boolean; reason?: string; cost?: number };
   upgradeMissileSilo(): ActionResult;
   upgradeSam(): ActionResult;
   launchMissileStrike(targetId: number, count: number): ActionResult;
@@ -142,6 +148,14 @@ export function applyAction(target: ActionTarget, action: PlayerAction): ActionR
     case 'unlockResearch': {
       const res = target.unlockResearchStage(action.stageId);
       return { ...res, ...(res.ok ? { stageId: action.stageId } : {}) };
+    }
+    case 'unlockFieldResearch': {
+      const res = target.unlockFieldResearch(action.nodeId);
+      return { ...res, ...(res.ok ? { nodeId: action.nodeId } : {}) };
+    }
+    case 'unlockAmmoTrial': {
+      const res = target.unlockAmmoTrial(action.ammoId);
+      return { ...res, ...(res.ok ? { ammoId: action.ammoId } : {}) };
     }
     case 'upgradeMissileSilo':
       return target.upgradeMissileSilo();
@@ -359,6 +373,16 @@ export function sanitizeAction(raw: unknown): PlayerAction | null {
     const stageId = asString(raw.stageId, 120);
     if (!stageId || !/^[a-z0-9-]+:[a-z0-9-]+$/i.test(stageId)) return null;
     return { type: 'unlockResearch', stageId };
+  }
+  if (t === 'unlockFieldResearch') {
+    const nodeId = asString(raw.nodeId, 120);
+    if (!nodeId || !/^[a-z0-9-]+$/i.test(nodeId)) return null;
+    return { type: 'unlockFieldResearch', nodeId };
+  }
+  if (t === 'unlockAmmoTrial') {
+    const ammoId = asString(raw.ammoId, 80);
+    if (!ammoId || !/^[a-z0-9_-]+$/i.test(ammoId)) return null;
+    return { type: 'unlockAmmoTrial', ammoId };
   }
   if (t === 'upgradeMissileSilo' || t === 'upgradeSam') {
     return { type: t };

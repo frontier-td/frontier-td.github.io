@@ -4,8 +4,8 @@
   "name": "Cryo Stabilizers",
   "description": "Stabilised cryo compounds increase slow ability effectiveness by 10%.",
   "icon": "cryo",
-  "category": "Abilities",
-  "cost": 2,
+  "category": "Upgrades",
+  "cost": 3,
   "effects": [
     {
       "type": "slow",

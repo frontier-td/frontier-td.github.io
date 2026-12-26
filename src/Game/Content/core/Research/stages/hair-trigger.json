@@ -4,8 +4,8 @@
   "name": "Hair-Trigger Mechanisms",
   "description": "Sensitive triggers increase trap durability by 15%.",
   "icon": "trap",
-  "category": "Traps",
-  "cost": 1,
+  "category": "Upgrades",
+  "cost": 2,
   "effects": [
     {
       "type": "hp",

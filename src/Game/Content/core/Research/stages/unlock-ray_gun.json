@@ -5,8 +5,7 @@
   "description": "Blueprint unlock: build the Ray Gun in any match. Fires a piercing ray that scorches every enemy in a straight line, dealing 75% damage after the first. Can sweep aircraft. Construction cost £130.",
   "icon": "tower",
   "category": "Towers",
-  "cost": 2,
-  "creditCost": 340,
+  "cost": 4,
   "unlocks": [
     "weapon:ray_gun"
   ],

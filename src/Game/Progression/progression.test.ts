@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { coreRegistry } from '../Content/coreContent';
 import type { ResearchStageDef } from '../Content/domainTypes';
 import { computeTurretStats, emptyUpgrades, turretCost } from '../../sim/content';
-import { xpForLevel, PROGRESSION_CONFIG } from './progressionConfig';
+import { researchPointsEarnedForLevels, researchPointsForLevel, xpForLevel, PROGRESSION_CONFIG } from './progressionConfig';
 import {
   applyExperienceReward,
   applyResearchPurchase,
@@ -37,34 +37,75 @@ describe('player progression', () => {
     expect(p.totalResearchPointsEarned).toBe(0);
     expect(p.totalResearchPointsSpent).toBe(0);
     expect(p.unlockedResearch).toEqual([]);
-    expect(p.experienceToNextLevel).toBe(100);
-    expect(publicPlayerInfo(p)).toMatchObject({ level: 0, availableResearchPoints: 0, experienceToNextLevel: 100 });
+    expect(p.experienceToNextLevel).toBe(150);
+    expect(publicPlayerInfo(p)).toMatchObject({ level: 0, availableResearchPoints: 0, experienceToNextLevel: 150 });
   });
 
-  it('uses the configurable level-zero XP curve (100 + 50 × L)', () => {
-    expect([0, 1, 2, 3, 4, 5, 9].map((l) => xpForLevel(l))).toEqual([100, 150, 200, 250, 300, 350, 550]);
-    const custom = { ...PROGRESSION_CONFIG, curve: { ...PROGRESSION_CONFIG.curve, baseXp: 20, perLevelXp: 10 } };
+  it('uses the slow quadratic XP curve (150 + 85 × L + 18 × L²)', () => {
+    expect([0, 1, 2, 3, 4, 5, 9].map((l) => xpForLevel(l))).toEqual([150, 253, 392, 567, 778, 1025, 2373]);
+    const custom = { ...PROGRESSION_CONFIG, curve: { ...PROGRESSION_CONFIG.curve, baseXp: 20, perLevelXp: 10, minXp: 10 } };
     const { result } = applyExperienceReward(createInitialRecord(1), { source: 'test', amount: 25, reason: 'custom curve' }, 2, custom);
     expect(result.ok).toBe(true);
     expect(result.levelsGained).toBe(1);
   });
 
-  it('processes multiple level-ups individually with one research point each (350 XP from L0 → level 2, 100 XP, 2 RP)', () => {
+  it('takes far longer to level than the old curve so one match cannot yield dozens of levels', () => {
+    // A strong single match (e.g. 20 waves + boss kills + victory) stays in the low single digits.
     const record = createInitialRecord(1);
-    const { record: next, result, notice } = applyExperienceReward(record, { source: 'match', amount: 350, reason: 'Match reward', idempotencyKey: 'match-1' }, 2);
+    const typicalMatchXp = 500;
+    const { record: next } = applyExperienceReward(record, { source: 'match', amount: typicalMatchXp, reason: 'Match reward', idempotencyKey: 'match-typical' }, 2);
+    expect(next.profile.level).toBe(2);
+    // Reaching level 10 now needs over 10,000 XP.
+    let cumulative = 0;
+    for (let l = 0; l < 10; l++) cumulative += xpForLevel(l);
+    expect(cumulative).toBe(10455);
+  });
+
+  it('processes multiple level-ups individually with one research point each (430 XP from L0 → level 2, 27 XP, 2 RP)', () => {
+    const record = createInitialRecord(1);
+    const { record: next, result, notice } = applyExperienceReward(record, { source: 'match', amount: 430, reason: 'Match reward', idempotencyKey: 'match-1' }, 2);
     expect(result.ok).toBe(true);
     expect(next.profile.level).toBe(2);
-    expect(next.profile.experience).toBe(100);
-    expect(next.profile.experienceToNextLevel).toBe(200);
+    expect(next.profile.experience).toBe(27);
+    expect(next.profile.experienceToNextLevel).toBe(392);
     expect(next.profile.researchPoints).toBe(2);
     expect(next.profile.totalResearchPointsEarned).toBe(2);
-    expect(next.profile.totalExperienceEarned).toBe(350);
+    expect(next.profile.totalExperienceEarned).toBe(430);
     const earned = next.transactions.filter((t) => t.type === 'earned');
     expect(earned).toHaveLength(2);
     expect(earned.map((t) => t.level).sort()).toEqual([1, 2]);
     expect(notice).toMatchObject({ fromLevel: 0, toLevel: 2, researchPoints: 2 });
     // Experience and points are never split across separate transactions.
     expect(next.transactions.length).toBe(2);
+  });
+
+  it('grants +2 bonus research points on top of the normal point at every 10th level', () => {
+    expect(researchPointsForLevel(1)).toBe(1);
+    expect(researchPointsForLevel(9)).toBe(1);
+    expect(researchPointsForLevel(10)).toBe(3);
+    expect(researchPointsForLevel(20)).toBe(3);
+    expect(researchPointsEarnedForLevels(9)).toBe(9);
+    expect(researchPointsEarnedForLevels(10)).toBe(12);
+    expect(researchPointsEarnedForLevels(20)).toBe(24);
+    let cumulative = 0;
+    for (let l = 0; l < 10; l++) cumulative += xpForLevel(l);
+    let next = createInitialRecord(1);
+    let remaining = cumulative;
+    let chunk = 0;
+    while (remaining > 0) {
+      const amount = Math.min(PROGRESSION_CONFIG.rewards.maxSingleReward, remaining);
+      next = applyExperienceReward(next, { source: 'match', amount, reason: 'Reach level 10', idempotencyKey: `milestone-10-${chunk++}` }, 2 + chunk).record;
+      remaining -= amount;
+    }
+    expect(next.profile.level).toBe(10);
+    expect(next.profile.experience).toBe(0);
+    expect(next.profile.researchPoints).toBe(12);
+    expect(next.profile.totalResearchPointsEarned).toBe(12);
+    expect(next.profile.totalExperienceEarned).toBe(cumulative);
+    // Level 10's earned transaction carries the bonus amount (3 instead of 1).
+    const levelTen = next.transactions.find((t) => t.type === 'earned' && t.level === 10);
+    expect(levelTen).toBeDefined();
+    expect(levelTen?.amount).toBe(3);
   });
 
   it('rejects invalid, negative, oversized and duplicate rewards', () => {
@@ -97,7 +138,7 @@ describe('player progression', () => {
     const legacy = normalizeProgressionRecord({ version: 1, profile: { level: 7, experience: 820, totalExperienceEarned: 5000, researchPoints: 6, unlockedResearch: ['core:tower-foundry'] } }, 50);
     expect(legacy.profile.level).toBe(0);
     expect(legacy.profile.experience).toBe(0);
-    expect(legacy.profile.experienceToNextLevel).toBe(100);
+    expect(legacy.profile.experienceToNextLevel).toBe(150);
     expect(legacy.profile.researchPoints).toBe(0);
     expect(legacy.profile.totalExperienceEarned).toBe(0);
     expect(legacy.profile.unlockedResearch).toEqual([]);
@@ -107,10 +148,10 @@ describe('player progression', () => {
     expect(malformed.profile.researchPoints).toBe(0);
     // A v2 profile with a mismatched stored level is rebuilt from its earned XP only.
     const repaired = normalizeProgressionRecord({ version: 2, profile: { level: 7, experience: 820, totalExperienceEarned: 350, researchPoints: 99, totalResearchPointsSpent: 0 } }, 60);
-    expect(repaired.profile.level).toBe(2);
-    expect(repaired.profile.experience).toBe(100);
-    expect(repaired.profile.researchPoints).toBe(2);
-    expect(repaired.profile.totalResearchPointsEarned).toBe(2);
+    expect(repaired.profile.level).toBe(1);
+    expect(repaired.profile.experience).toBe(200);
+    expect(repaired.profile.researchPoints).toBe(1);
+    expect(repaired.profile.totalResearchPointsEarned).toBe(1);
     // No level/XP is invented from a bare level value with no earned XP.
     const invented = normalizeProgressionRecord({ version: 2, profile: { level: 7, experience: 500, researchPoints: 6, totalExperienceEarned: 0 } }, 60);
     expect(invented.profile.level).toBe(0);
@@ -144,7 +185,8 @@ describe('startup progression safety', () => {
 describe('research points and unlocks', () => {
   it('deducts points only on successful unlock and records a spent transaction', () => {
     const record = createInitialRecord(1);
-    const after = applyExperienceReward(record, { source: 'test', amount: 350, reason: 'test' }, 2).record;
+    const after = applyExperienceReward(record, { source: 'test', amount: 403, reason: 'test' }, 2).record;
+    expect(after.profile.level).toBe(2);
     expect(after.profile.researchPoints).toBe(2);
     const free = applyResearchPurchase(after, { id: 'core:tower-foundry', cost: 0, prerequisites: [] }, 3);
     expect(free.result.ok).toBe(true);
@@ -166,24 +208,25 @@ describe('research points and unlocks', () => {
     expect(insufficient.result.ok).toBe(false);
     expect(insufficient.record.profile.researchPoints).toBe(0);
 
-    const funded = applyExperienceReward(record, { source: 'test', amount: 350, reason: 'test' }, 2).record;
+    const funded = applyExperienceReward(record, { source: 'test', amount: 403, reason: 'test' }, 2).record;
     const ok = applyResearchPurchase(funded, { id: 'core:tower-foundry', cost: 1, prerequisites: [] }, 3).record;
     const again = applyResearchPurchase(ok, { id: 'core:tower-foundry', cost: 1, prerequisites: [] }, 4);
     expect(again.result.ok).toBe(false);
     expect(again.record.profile.researchPoints).toBe(ok.profile.researchPoints);
   });
 
-  it('unlocks via the central service, applies effects and awards research-unlock XP', () => {
-    awardExperience({ source: 'test', amount: 300, reason: 'fund research' }); // level 2, 2 RP
-    expect(getPlayerProfile().level).toBe(2);
-    expect(getPlayerProfile().researchPoints).toBe(2);
+  it('unlocks via the central service with profile RP, applies effects and does not award unlock XP', () => {
+    awardExperience({ source: 'test', amount: 3165, reason: 'fund research' }); // level 6, 6 RP
+    expect(getPlayerProfile().level).toBe(6);
+    expect(getPlayerProfile().researchPoints).toBe(6);
     const beforeCost = turretCost({ frameId: 'sentry', weaponId: 'autocannon', modifierId: 'none', policy: 'closest' });
     const beforeDamage = computeTurretStats({ frameId: 'sentry', weaponId: 'autocannon', modifierId: 'none', policy: 'closest' }, emptyUpgrades()).damage;
     expect(researchManager.unlock('core:field-command').ok).toBe(true);
     expect(researchManager.unlock('core:tower-foundry').ok).toBe(true);
     expect(researchManager.unlock('core:precision-tools').ok).toBe(true);
-    // Unlock costs: field-command 0, tower-foundry 0, precision-tools 1 -> 1 point remains.
-    expect(getPlayerProfile().researchPoints).toBe(1);
+    // Unlock costs: field-command 2, tower-foundry 2, precision-tools 2 -> 0 points remain.
+    expect(getPlayerProfile().researchPoints).toBe(0);
+    expect(getPlayerProfile().totalExperienceEarned).toBe(3165); // research no longer feeds XP
     const afterCost = turretCost({ frameId: 'sentry', weaponId: 'autocannon', modifierId: 'none', policy: 'closest' });
     const afterDamage = computeTurretStats({ frameId: 'sentry', weaponId: 'autocannon', modifierId: 'none', policy: 'closest' }, emptyUpgrades()).damage;
     expect(afterCost).toBeLessThan(beforeCost);
@@ -193,18 +236,21 @@ describe('research points and unlocks', () => {
     expect(mods.rangeMult).toBeCloseTo(1.08, 5);
     const info = publicPlayerInfo(getPlayerProfile());
     expect(info.unlockedResearch).toContain('core:precision-tools');
-    expect(info.totalResearchPointsEarned).toBe(2);
+    expect(info.totalResearchPointsEarned).toBe(6);
   });
 
   it('validates unlocks through the manager and exposes state', () => {
-    awardExperience({ source: 'test', amount: 100, reason: 'level up' }); // 1 RP
+    awardExperience({ source: 'test', amount: 1362, reason: 'four levels' }); // level 4, 4 RP
+    expect(getPlayerProfile().researchPoints).toBe(4);
     expect(researchManager.getStageState('core:precision-tools').state).toBe('locked');
     expect(researchManager.unlock('core:precision-tools').ok).toBe(false); // locked
-    expect(researchManager.unlock('core:tower-foundry').ok).toBe(true); // free root
+    expect(researchManager.unlock('core:tower-foundry').ok).toBe(true); // root, costs 2
+    expect(getPlayerProfile().researchPoints).toBe(2);
     expect(researchManager.getStageState('core:precision-tools').state).toBe('available');
-    expect(researchManager.unlock('core:precision-tools').ok).toBe(true);
+    expect(researchManager.unlock('core:precision-tools').ok).toBe(true); // costs 2
     expect(researchManager.getStageState('core:tower-foundry').state).toBe('unlocked');
-    expect(researchManager.unlock('core:precision-tools').ok).toBe(false);
+    expect(getPlayerProfile().researchPoints).toBe(0);
+    expect(researchManager.unlock('core:precision-tools').ok).toBe(false); // duplicate
   });
 });
 
@@ -217,12 +263,17 @@ describe('research content and procedural layout', () => {
       for (const pre of stage.prerequisites ?? []) expect(coreRegistry.research.getStage(pre)).toBeDefined();
     }
     const categories = new Set(stages.map((s) => s.category));
-    for (const cat of ['Towers', 'Walls', 'Traps', 'Resources', 'Vehicles', 'Terrain', 'Environmental Systems', 'Abilities', 'General']) {
+    for (const cat of ['Towers', 'Ammunition', 'Defences', 'Traps', 'Vehicles', 'Resources', 'Logistics', 'Upgrades']) {
       expect(categories.has(cat)).toBe(true);
     }
     const graph = analyzeResearchStages(stages);
     expect(graph.cycleIds.size).toBe(0);
     expect(graph.unavailable.size).toBe(0);
+    // Every research node costs more than 1 RP (no free or 1-point stages).
+    for (const stage of stages) expect(stage.cost, stage.id).toBeGreaterThanOrEqual(2);
+    // Autocannon is base-unlocked and no longer has a research stage.
+    expect(stages.some((s) => s.id === 'core:unlock-autocannon')).toBe(false);
+    expect(researchManager.getStage('core:unlock-autocannon')).toBeUndefined();
   });
 
   it('rejects circular and missing prerequisites in graph analysis', () => {

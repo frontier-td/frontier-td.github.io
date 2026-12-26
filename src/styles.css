@@ -17,6 +17,7 @@
 @import './ui/GameModesDialog/GameModesDialog.css';
 @import './ui/TowerGuide/TowerGuideDialog.css';
 @import './ui/TowerMakeup/TowerMakeupDialog.css';
+@import './ui/ResearchTree/ResearchTreeView.css';
 @import './ui/ModePopout/ModePopout.css';
 @import './ui/ChallengesScreen/ChallengesScreen.css';
 @import './ui/ResearchScreen/ResearchScreen.css';

@@ -4,8 +4,8 @@
   "name": "Ballistics Lab",
   "description": "A dedicated ballistics lab. All towers deal 4% more damage and gain 0.03 armour penetration.",
   "icon": "projectile",
-  "category": "Weapons & Projectiles",
-  "cost": 1,
+  "category": "Upgrades",
+  "cost": 2,
   "effects": [
     {
       "type": "damage",
@@ -21,7 +21,7 @@
     }
   ],
   "positionHint": {
-    "preferredDirection": -1.0,
+    "preferredDirection": -1,
     "preferredBranch": "weapons"
   },
   "assets": {},

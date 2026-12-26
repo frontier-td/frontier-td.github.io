@@ -4,8 +4,8 @@
   "name": "Rapid Loaders",
   "description": "Faster reload mechanisms increase tower fire rate by 6%.",
   "icon": "rate",
-  "category": "Towers",
-  "cost": 1,
+  "category": "Upgrades",
+  "cost": 2,
   "effects": [
     {
       "type": "fireRate",

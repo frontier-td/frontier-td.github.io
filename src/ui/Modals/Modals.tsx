@@ -93,7 +93,7 @@ export function TowerCreatorModal({ snap, onClose, onDraft, onConfirm }: TowerCr
                       className={`option-card weapon-${w.family} ${active ? 'active' : ''} ${locked ? 'locked' : ''}`}
                       aria-pressed={active}
                       disabled={locked}
-                      title={locked ? `Locked — research ${lockStatus?.stageName ?? w.name} in Research${lockStatus ? ` (${formatCredits(lockStatus.creditCost)})` : ''}` : undefined}
+                      title={locked ? `Locked — research ${lockStatus?.stageName ?? w.name} in Research${lockStatus ? ` (${lockStatus.rpCost} RP)` : ''}` : undefined}
                       onClick={() => onDraft({ weaponId: id })}
                     >
                       <span className="option-top">

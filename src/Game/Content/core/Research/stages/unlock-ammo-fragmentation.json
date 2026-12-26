@@ -4,9 +4,8 @@
   "name": "Fragmentation Ammo",
   "description": "Ammunition research (conventional ammunition): Bursts into multiple damaging fragments around the impact point.",
   "icon": "projectile",
-  "category": "Weapons & Projectiles",
-  "cost": 1,
-  "creditCost": 200,
+  "category": "Ammunition",
+  "cost": 3,
   "unlocks": [
     "ammo:fragmentation"
   ],

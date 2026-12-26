@@ -4,8 +4,8 @@
   "name": "Armour-Piercing Rounds",
   "description": "Tungsten-cored rounds add 0.05 armour penetration to every tower.",
   "icon": "pierce",
-  "category": "Weapons & Projectiles",
-  "cost": 2,
+  "category": "Upgrades",
+  "cost": 3,
   "effects": [
     {
       "type": "armorPen",

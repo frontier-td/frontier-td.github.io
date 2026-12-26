@@ -4,9 +4,8 @@
   "name": "Plasma Rounds Ammo",
   "description": "Ammunition research (fantasy ammunition): High-energy bolts burst into searing plasma and ignite survivors.",
   "icon": "projectile",
-  "category": "Weapons & Projectiles",
-  "cost": 2,
-  "creditCost": 720,
+  "category": "Ammunition",
+  "cost": 3,
   "unlocks": [
     "ammo:plasma"
   ],
@@ -16,6 +15,8 @@
     "preferredBranch": "ammo-2",
     "priority": 0
   },
-  "prerequisites": [],
+  "prerequisites": [
+    "core:unlock-pulse_laser"
+  ],
   "assets": {}
 }

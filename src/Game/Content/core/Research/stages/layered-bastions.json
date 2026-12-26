@@ -4,8 +4,8 @@
   "name": "Layered Bastions",
   "description": "Layered armour belts increase wall durability by a further 25%.",
   "icon": "wall",
-  "category": "Walls",
-  "cost": 2,
+  "category": "Upgrades",
+  "cost": 3,
   "effects": [
     {
       "type": "hp",

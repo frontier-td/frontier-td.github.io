@@ -4,9 +4,8 @@
   "name": "Hollow Point Ammo",
   "description": "Ammunition research (conventional ammunition): Expanding rounds deal bonus damage to lightly armoured targets.",
   "icon": "projectile",
-  "category": "Weapons & Projectiles",
-  "cost": 0,
-  "creditCost": 140,
+  "category": "Ammunition",
+  "cost": 2,
   "unlocks": [
     "ammo:hollow_point"
   ],

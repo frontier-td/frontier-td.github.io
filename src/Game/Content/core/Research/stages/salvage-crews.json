@@ -4,8 +4,8 @@
   "name": "Salvage Crews",
   "description": "Dedicated salvage crews increase resource yield by 8% and reduce tower costs by 3%.",
   "icon": "environment",
-  "category": "Environmental Systems",
-  "cost": 1,
+  "category": "Upgrades",
+  "cost": 2,
   "effects": [
     {
       "type": "yield",

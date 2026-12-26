@@ -4,8 +4,8 @@
   "name": "Field Surveying",
   "description": "Survey teams map safer routes, improving friendly movement across terrain by 5%.",
   "icon": "terrain",
-  "category": "Terrain",
-  "cost": 0,
+  "category": "Upgrades",
+  "cost": 2,
   "effects": [
     {
       "type": "movement",
@@ -15,7 +15,7 @@
     }
   ],
   "positionHint": {
-    "preferredDirection": 3.0,
+    "preferredDirection": 3,
     "preferredBranch": "terrain"
   },
   "assets": {}

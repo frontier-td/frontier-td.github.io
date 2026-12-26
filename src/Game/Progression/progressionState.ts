@@ -1,5 +1,7 @@
 import {
   PROGRESSION_CONFIG,
+  researchPointsEarnedForLevels,
+  researchPointsForLevel,
   xpForLevel,
   type ProgressionConfig,
 } from './progressionConfig';
@@ -137,16 +139,16 @@ export function normalizeProgressionRecord(raw: unknown, now = Date.now(), confi
   if (version !== PROFILE_VERSION) return initial;
   const p = r.profile && typeof r.profile === 'object' ? (r.profile as Record<string, unknown>) : {};
   const totalExperienceEarned = nonNegInt(p.totalExperienceEarned, 0);
-  // Derive level and current-level XP strictly from earned experience.
+  // Derive level and current-level XP strictly from earned experience, and derive
+  // research points from the levels achieved (1 per level + 2 bonus every 10th level).
   let level = 0;
   let experience = totalExperienceEarned;
-  let earnedPoints = 0;
   while (level < config.curve.maxLevel && experience >= xpForLevel(level, config)) {
     experience -= xpForLevel(level, config);
     level++;
-    earnedPoints++;
   }
   if (level >= config.curve.maxLevel) experience = 0;
+  const earnedPoints = researchPointsEarnedForLevels(level, config);
   const spent = Math.min(nonNegInt(p.totalResearchPointsSpent, 0), earnedPoints);
   const profile: PlayerProfile = {
     version: PROFILE_VERSION,
@@ -235,6 +237,7 @@ export function applyExperienceReward(
   profile.lastPlayedAt = now;
 
   let levelsGained = 0;
+  let researchPointsGained = 0;
   const fromLevel = profile.level;
   const transactionIds: string[] = [];
   while (profile.level < config.curve.maxLevel) {
@@ -242,13 +245,16 @@ export function applyExperienceReward(
     if (profile.experience < required) break;
     profile.experience -= required;
     profile.level += 1;
-    profile.researchPoints += 1;
-    profile.totalResearchPointsEarned += 1;
+    // 1 research point per level, plus 2 bonus points whenever the new level is a multiple of 10.
+    const gained = researchPointsForLevel(profile.level, config);
+    profile.researchPoints += gained;
+    profile.totalResearchPointsEarned += gained;
+    researchPointsGained += gained;
     levelsGained += 1;
     const tx: ResearchTransaction = {
       id: makeProgressionId('rp', now),
       type: 'earned',
-      amount: 1,
+      amount: gained,
       source: 'level-up',
       timestamp: now,
       level: profile.level,
@@ -266,7 +272,7 @@ export function applyExperienceReward(
       kind: 'level-up',
       fromLevel,
       toLevel: profile.level,
-      researchPoints: levelsGained,
+      researchPoints: researchPointsGained,
       createdAt: now,
     };
   }
@@ -281,7 +287,7 @@ export function applyExperienceReward(
       ok: true,
       awarded: validation.amount,
       levelsGained,
-      researchPointsEarned: levelsGained,
+      researchPointsEarned: researchPointsGained,
       notice,
     },
     notice,

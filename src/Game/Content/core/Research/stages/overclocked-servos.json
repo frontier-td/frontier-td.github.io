@@ -4,8 +4,8 @@
   "name": "Overclocked Servos",
   "description": "High-output servos increase tower fire rate by a further 8%.",
   "icon": "rate",
-  "category": "Towers",
-  "cost": 2,
+  "category": "Upgrades",
+  "cost": 3,
   "effects": [
     {
       "type": "fireRate",

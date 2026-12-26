@@ -652,6 +652,9 @@ export type SimEvent =
   | { type: 'sell'; x: number; y: number }
   | { type: 'upgrade'; x: number; y: number; entityId?: string; structureKind?: StructureKind }
   | { type: 'researchUnlock'; stageId: string; name: string; playerId: string }
+  | { type: 'fieldResearchPoint'; playerId: string; amount: number; total: number; wave: number }
+  | { type: 'fieldResearchUnlock'; nodeId: string; name: string; playerId: string; points: number }
+  | { type: 'ammoTrial'; ammoId: string; playerId: string; cost: number }
   | { type: 'spawn'; x: number; y: number; boss: boolean }
   | { type: 'focus'; enemyId: number | null; mode: TargetingMode }
   | { type: 'waveStart'; wave: number }
@@ -819,6 +822,10 @@ export interface SerializedSim {
   modeState?: ModeState | null;
   /** Per-player unlocked research stage ids (absent = legacy all-unlocked gating). */
   researchStages?: Record<string, string[]>;
+  /** Per-run Field Research state keyed by player wallet id (resets each new game). */
+  fieldResearch?: Record<string, { points: number; nodes: string[] }>;
+  /** Per-run temporarily trialed ammunition ids keyed by player wallet id. */
+  trialAmmo?: Record<string, string[]>;
   /** PvP / Team-vs-Team strategic missile silo and SAM state per participant. */
   missileStates?: Record<string, PlayerMissileState>;
   /** Engineered terrain blocks (optional for legacy saves). */

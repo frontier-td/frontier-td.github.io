@@ -4,8 +4,8 @@
   "name": "Field Command",
   "description": "Establish the frontier command doctrine. All tower construction costs are reduced by 5%.",
   "icon": "command",
-  "category": "General",
-  "cost": 0,
+  "category": "Upgrades",
+  "cost": 2,
   "effects": [
     {
       "type": "cost",

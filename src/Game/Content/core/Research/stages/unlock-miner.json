@@ -5,8 +5,7 @@
   "description": "Unlock the Resource Miner: build on resource deposits for wave-scaled passive income. Prestige tiers raise extraction far beyond the base £5/s.",
   "icon": "crystal",
   "category": "Resources",
-  "cost": 0,
-  "creditCost": 80,
+  "cost": 2,
   "unlocks": [
     "structure:miner"
   ],

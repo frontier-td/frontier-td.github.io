@@ -4,9 +4,8 @@
   "name": "EMP Rounds Ammo",
   "description": "Ammunition research (experimental ammunition): Disables enemy electronics for a short window, interrupting attacks and abilities.",
   "icon": "projectile",
-  "category": "Weapons & Projectiles",
-  "cost": 1,
-  "creditCost": 420,
+  "category": "Ammunition",
+  "cost": 3,
   "unlocks": [
     "ammo:emp_rounds"
   ],

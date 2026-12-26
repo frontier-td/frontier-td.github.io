@@ -4,8 +4,8 @@
   "name": "Entrenchment",
   "description": "Prepared earthworks increase wall durability by 10%.",
   "icon": "terrain",
-  "category": "Terrain",
-  "cost": 1,
+  "category": "Upgrades",
+  "cost": 2,
   "effects": [
     {
       "type": "hp",

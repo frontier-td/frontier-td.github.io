@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { GameRules, SaveGame } from '../../sim/types';
-import type { ConnectionInfo, NetworkOptions } from '../../multiplayer/protocol';
+import type { ConnectionInfo, ControlRequestInfo, NetworkOptions } from '../../multiplayer/protocol';
 import { AIRBASE_COST, ENEMIES, MINER_COST, RUNWAY_COST, TRAP_DEFS, WEAPONS, turretCost } from '../../sim/content';
 import { DEFENSE_DEFS, TERRAIN_DEFS } from '../../sim/arsenal';
 import { localId } from '../../Game/Content/ContentIdentifier';
@@ -11,7 +11,8 @@ import { EnemyPanel, StructurePanel, DepositPanel, ObstaclePanel } from '../Pane
 import { PauseMenu, SummaryModal, TowerCreatorModal } from '../Modals/Modals';
 import { PreGameLobby } from '../PreGameLobby/PreGameLobby';
 import { MatchChat } from '../MatchChat/MatchChat';
-import { BuildPanel, ResearchPanel, BasePanel, CreditsPanel, WavePanel, SettingsPanel } from '../HudPanels/HudPanels';
+import { BuildPanel, BasePanel, CreditsPanel, WavePanel, SettingsPanel } from '../HudPanels/HudPanels';
+import { ResearchModal } from '../ResearchModal/ResearchModal';
 import { CombatPanel, GuidePanel } from '../InfoPanels/InfoPanels';
 import { TowerMakeupDialog } from '../TowerMakeup/TowerMakeupDialog';
 import { InfoContext } from '../InfoButton/InfoButton';
@@ -55,6 +56,12 @@ function baseTone(ratio: number): 'green' | 'amber' | 'red' {
   if (ratio > 0.55) return 'green';
   if (ratio > 0.28) return 'amber';
   return 'red';
+}
+
+function controlRequestLabel(req: ControlRequestInfo): string {
+  if (req.kind === 'speed') return `${req.speed ?? 1}× speed`;
+  if (req.kind === 'pause') return 'a pause';
+  return 'resume';
 }
 
 function shortPreview(snap: Snapshot): string {
@@ -615,6 +622,16 @@ export function GameScreen({ rules, save, network, audio, onExit, onRestart }: G
   const tutorialPrompt = tutorial.prompt;
   const hasOverlay = panel !== null && snap.modal === 'none' && !snap.deploy.active;
   const strugglingCount = snap.combat.struggling.length;
+  const conn = snap.connection;
+  const pendingRequest = conn?.controlRequest ?? null;
+  const isOwnPending = Boolean(pendingRequest && conn?.playerId && pendingRequest.requestedBy === conn.playerId);
+  const canRespondPending = Boolean(
+    pendingRequest && conn?.playerId && pendingRequest.requestedBy !== conn.playerId
+    && (pendingRequest.targetIds.length === 0 || pendingRequest.targetIds.includes(conn.playerId)),
+  );
+  const cooldownSecs = conn ? Math.ceil(conn.controlCooldownMs / 1000) : 0;
+  const versusControlLocked = Boolean(conn && snap.versusMode && (pendingRequest || cooldownSecs > 0));
+  const controlLockTitle = pendingRequest ? 'A control request is waiting for an answer' : `Request rejected recently — try again in ${cooldownSecs}s`;
 
   const togglePanel = (id: PanelId) => {
     const next = panel === id ? null : id;
@@ -730,16 +747,22 @@ export function GameScreen({ rules, save, network, audio, onExit, onRestart }: G
             </div>
 
             <div className="hud-right">
-              {!snap.connection && (
+              {(!snap.connection || snap.versusMode) && (
                 <button
                   type="button"
                   className={`icon-btn ${snap.paused ? 'active' : ''}`}
                   onClick={() => s.togglePause()}
+                  disabled={versusControlLocked}
                   aria-label={snap.paused ? 'Resume simulation' : 'Pause simulation'}
-                  title={snap.paused ? 'Resume (Space)' : 'Pause (Space)'}
+                  title={versusControlLocked ? controlLockTitle : snap.connection ? (snap.paused ? 'Request resume (opponent must accept)' : 'Request pause (opponent must accept)') : snap.paused ? 'Resume (Space)' : 'Pause (Space)'}
                 >
                   {snap.paused ? <IconPlay size={17} /> : <IconPause size={17} />}
                 </button>
+              )}
+              {conn && snap.versusMode && cooldownSecs > 0 && !pendingRequest && (
+                <span className="control-cooldown" title="Rejected requests trigger a short cooldown before you can request again">
+                  Cooldown {cooldownSecs}s
+                </span>
               )}
               <div
                 className={`speed-group ${snap.connection ? 'shared' : ''}`}
@@ -747,14 +770,20 @@ export function GameScreen({ rules, save, network, audio, onExit, onRestart }: G
                 aria-label={snap.connection ? 'Shared game speed' : 'Simulation speed'}
                 title={
                   snap.connection
-                    ? snap.connection.permissions.changeSpeed
-                      ? 'Shared game speed — applies to everyone in the room'
-                      : 'Shared game speed — you do not have permission to change it'
+                    ? snap.versusMode
+                      ? 'Versus speed — request a speed and the opposing side accepts or rejects'
+                      : snap.connection.permissions.changeSpeed
+                        ? 'Shared game speed — applies to everyone in the room'
+                        : 'Shared game speed — you do not have permission to change it'
                     : 'Simulation speed'
                 }
               >
                 {[1, 2, 3].map((n) => {
-                  const speedLocked = Boolean(snap.connection && !snap.connection.permissions.changeSpeed);
+                  const speedLocked = snap.connection
+                    ? snap.versusMode
+                      ? versusControlLocked
+                      : !snap.connection.permissions.changeSpeed
+                    : false;
                   return (
                     <button
                       key={n}
@@ -763,7 +792,11 @@ export function GameScreen({ rules, save, network, audio, onExit, onRestart }: G
                       onClick={() => s.setSpeed(n)}
                       disabled={speedLocked}
                       aria-pressed={!snap.paused && snap.speed === n}
-                      title={speedLocked ? `${n}× shared speed (permission required)` : snap.connection ? `${n}× shared speed` : `${n}× speed`}
+                      title={speedLocked
+                        ? snap.versusMode ? controlLockTitle : `${n}× shared speed (permission required)`
+                        : snap.connection
+                          ? snap.versusMode ? `${n}× speed — request (opposing side must accept)` : `${n}× shared speed`
+                          : `${n}× speed`}
                     >
                       {n}×
                     </button>
@@ -856,9 +889,38 @@ export function GameScreen({ rules, save, network, audio, onExit, onRestart }: G
           {snap.baseFlash > 0 && <div key={`b${snap.baseFlash}`} className="fx-base-hit" aria-hidden="true" />}
           {snap.waveFlash > 0 && <div key={`w${snap.waveFlash}`} className="fx-wave-start" aria-hidden="true" />}
 
+          {pendingRequest && conn && snap.modal === 'none' && (
+            <div className={`control-request-banner ${isOwnPending ? 'waiting' : 'incoming'}`} role="status">
+              <div className="control-request-copy">
+                <b>
+                  {isOwnPending
+                    ? `Request sent — ${controlRequestLabel(pendingRequest)}`
+                    : canRespondPending
+                      ? `${pendingRequest.requestedByName} requests ${controlRequestLabel(pendingRequest)}`
+                      : `Your side requested ${controlRequestLabel(pendingRequest)}`}
+                </b>
+                <span>
+                  {isOwnPending || !canRespondPending
+                    ? 'Waiting for the opposing side to accept or reject'
+                    : 'Accept or reject — a rejection starts their request cooldown'}
+                </span>
+              </div>
+              {canRespondPending && (
+                <div className="control-request-actions">
+                  <button type="button" className="btn primary small" onClick={() => s.respondControlRequest(pendingRequest.id, true)}>
+                    Accept
+                  </button>
+                  <button type="button" className="btn ghost small" onClick={() => s.respondControlRequest(pendingRequest.id, false)}>
+                    Reject
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
           {snap.paused && snap.modal === 'none' && (
             <div className="paused-banner" role="status">
-              <IconPause size={13} /> Paused — press Space to resume
+              <IconPause size={13} /> {conn ? 'Match paused — request resume to continue' : 'Paused — press Space to resume'}
             </div>
           )}
 
@@ -887,6 +949,7 @@ export function GameScreen({ rules, save, network, audio, onExit, onRestart }: G
                 onSetPolicy={(id, policy) => s.setTurretPolicy(id, policy)}
                 onUpgrade={(id, stat) => s.upgradeTurret(id, stat)}
                 onSetAmmo={(id, ammoId) => s.setTurretAmmo(id, ammoId)}
+                onTrialAmmo={(ammoId) => s.unlockAmmoTrial(ammoId)}
                 onUpgradeDefense={(id, stat) => s.upgradeDefense(id, stat)}
                 onUpgradeWall={(id) => s.upgradeWall(id)}
                 onMountWall={(id, weaponId) => s.mountWallWeapon(id, weaponId)}
@@ -1015,7 +1078,7 @@ export function GameScreen({ rules, save, network, audio, onExit, onRestart }: G
                   aria-pressed={snap.buildTool?.kind === 'wall'}
                   title={
                     snap.features?.['structure:wall'] && !snap.features['structure:wall'].unlocked
-                      ? `Walls locked — research ${snap.features['structure:wall'].stageName} in Research (${formatCredits(snap.features['structure:wall'].creditCost)})`
+                      ? `Walls locked — research ${snap.features['structure:wall'].stageName} in Research (${snap.features['structure:wall'].rpCost} RP)`
                       : 'Walls — click or drag to place. Shape enemy routes (Q)'
                   }
                 >
@@ -1028,7 +1091,7 @@ export function GameScreen({ rules, save, network, audio, onExit, onRestart }: G
                   className={`action-btn ${panel === 'research' ? 'active' : ''}`}
                   onClick={() => togglePanel('research')}
                   aria-expanded={panel === 'research'}
-                  title="Research — weapon systems, upgrades and payloads (R)"
+                  title="Research — Field Research and permanent unlock trees (R)"
                 >
                   <IconResearch size={21} />
                   <span>Research</span>
@@ -1157,19 +1220,12 @@ export function GameScreen({ rules, save, network, audio, onExit, onRestart }: G
             />
           )}
           {panel === 'research' && snap.modal === 'none' && (
-            <ResearchPanel
+            <ResearchModal
               snap={snap}
               onClose={() => setPanel(null)}
-              onManageTurret={(id) => {
-                setPanel(null);
-                s.selectStructureById(id);
-              }}
-              onOpenWorkshop={() => {
-                setPanel(null);
-                s.openTowerCreator();
-                tutorial.complete('turret_workshop');
-              }}
-              onUnlockResearch={(stageId) => s.unlockResearch(stageId)}
+              onUnlockPermanent={(stageId) => s.unlockResearch(stageId)}
+              onUnlockField={(nodeId) => s.unlockFieldResearch(nodeId)}
+              onTrialAmmo={(ammoId) => s.unlockAmmoTrial(ammoId)}
             />
           )}
           {panel === 'base' && snap.modal === 'none' && (

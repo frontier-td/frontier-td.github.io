@@ -4,8 +4,8 @@
   "name": "High-Velocity Slugs",
   "description": "Lighter sabots add 4% tower damage and 15% projectile speed.",
   "icon": "projectile",
-  "category": "Weapons & Projectiles",
-  "cost": 2,
+  "category": "Upgrades",
+  "cost": 3,
   "effects": [
     {
       "type": "damage",

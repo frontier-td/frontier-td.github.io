@@ -4,8 +4,8 @@
   "name": "Flight Control",
   "description": "Modernised flight control increases aircraft durability by 15%.",
   "icon": "aircraft",
-  "category": "Vehicles",
-  "cost": 1,
+  "category": "Upgrades",
+  "cost": 2,
   "effects": [
     {
       "type": "hp",

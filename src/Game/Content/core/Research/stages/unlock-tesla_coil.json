@@ -5,8 +5,7 @@
   "description": "Blueprint unlock: build the Tesla Coil in any match. Chain lightning arcs from the primary target to up to three more enemies within 2.8 cells, losing 25% damage per jump. Tracks aircraft. Construction cost £120.",
   "icon": "tower",
   "category": "Towers",
-  "cost": 2,
-  "creditCost": 320,
+  "cost": 4,
   "unlocks": [
     "weapon:tesla_coil"
   ],

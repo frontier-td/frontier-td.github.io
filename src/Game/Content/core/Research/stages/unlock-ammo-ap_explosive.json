@@ -4,9 +4,8 @@
   "name": "AP Explosive Ammo",
   "description": "Ammunition research (conventional ammunition): Combines improved armour penetration with a compact explosive charge.",
   "icon": "projectile",
-  "category": "Weapons & Projectiles",
-  "cost": 2,
-  "creditCost": 260,
+  "category": "Ammunition",
+  "cost": 4,
   "unlocks": [
     "ammo:ap_explosive"
   ],

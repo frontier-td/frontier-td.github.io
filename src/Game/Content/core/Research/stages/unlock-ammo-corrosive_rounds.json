@@ -4,9 +4,8 @@
   "name": "Corrosive Rounds Ammo",
   "description": "Ammunition research (experimental ammunition): Acid doses stack damage over time and eat through heavy armour.",
   "icon": "projectile",
-  "category": "Weapons & Projectiles",
-  "cost": 1,
-  "creditCost": 390,
+  "category": "Ammunition",
+  "cost": 3,
   "unlocks": [
     "ammo:corrosive_rounds"
   ],

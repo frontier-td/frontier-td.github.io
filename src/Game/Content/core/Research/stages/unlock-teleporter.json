@@ -4,9 +4,8 @@
   "name": "Teleporter Gate",
   "description": "Unlock the Teleporter Gate: a drivable warp pad that sends ground vehicles crossing it to a linked receiver.",
   "icon": "portal",
-  "category": "General",
-  "cost": 1,
-  "creditCost": 260,
+  "category": "Logistics",
+  "cost": 3,
   "unlocks": [
     "structure:teleporter"
   ],

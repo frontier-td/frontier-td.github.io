@@ -4,8 +4,8 @@
   "name": "Interceptor Uplink",
   "description": "Direct telemetry links increase interceptor damage by 10%.",
   "icon": "aircraft",
-  "category": "Vehicles",
-  "cost": 2,
+  "category": "Upgrades",
+  "cost": 3,
   "effects": [
     {
       "type": "damage",

@@ -12,7 +12,7 @@ import {
   minerWaveMultiplier,
   minerYieldPerSec,
 } from './content';
-import { AMMUNITION, DEFENSE_ORDER } from './arsenal';
+import { AMMUNITION, DEFENSE_ORDER, ammoTrialCost } from './arsenal';
 import {
   ammoFeature,
   defenseFeature,
@@ -23,6 +23,7 @@ import {
   trapFeature,
   weaponFeature,
 } from '../Game/Progression/researchUnlocks';
+import { FIELD_RESEARCH_NODES, fieldResearchNode, validateFieldResearchUnlock } from '../Game/Progression/fieldResearch';
 import { researchManager } from '../Game/Progression/ResearchService';
 import {
   awardExperience,
@@ -162,11 +163,15 @@ beforeEach(() => {
 });
 
 describe('research unlock catalog', () => {
-  it('gates every weapon, ammunition type, trap, defence and support structure behind an ordered research stage', () => {
+  it('gates every weapon except base Autocannon, every ammo type except standard, traps, defences and support structures behind a research stage', () => {
     const gates = getFeatureStageMap();
     for (const weapon of Object.values(WEAPONS)) {
       if (!weapon) continue;
-      expect(gates.has(weaponFeature(weapon.id)), `weapon ${weapon.id}`).toBe(true);
+      if (weapon.id.replace(/^core:/, '') === 'autocannon') {
+        expect(gates.has(weaponFeature(weapon.id))).toBe(false);
+      } else {
+        expect(gates.has(weaponFeature(weapon.id)), `weapon ${weapon.id}`).toBe(true);
+      }
     }
     for (const id of Object.keys(AMMUNITION)) {
       if (id === 'standard') expect(gates.has(ammoFeature(id))).toBe(false);
@@ -177,73 +182,77 @@ describe('research unlock catalog', () => {
     for (const kind of ['wall', 'airbase', 'runway', 'miner', 'teleporter', 'receiver'] as const) {
       expect(gates.has(structureFeature(kind)), `structure ${kind}`).toBe(true);
     }
-    // Natural terrain and baseline ammunition are always unlocked by default.
+    // Natural terrain, baseline ammunition and the Autocannon are always unlocked by default.
     const defaults = getUnlockedFeatures([]);
     expect(defaults.has(terrainFeature('water'))).toBe(true);
     expect(defaults.has(terrainFeature('lava'))).toBe(true);
     expect(defaults.has(ammoFeature('standard'))).toBe(true);
+    expect(defaults.has(weaponFeature('autocannon'))).toBe(true);
     expect(gates.has(terrainFeature('water'))).toBe(false);
     expect(gates.has(terrainFeature('lava'))).toBe(false);
-    expect(defaults.has(weaponFeature('autocannon'))).toBe(false);
     expect(defaults.has(structureFeature('miner'))).toBe(false);
+    expect(defaults.has(weaponFeature('flamethrower'))).toBe(false);
 
-    // Every unlock stage has a positive in-battle credit price and a readable unlock label.
+    // Every unlock stage costs at least 2 RP and has a readable unlock label; ammo branches off towers.
     for (const [feature, stage] of gates) {
       expect(stage.unlocks, feature).toContain(feature);
-      expect(researchManager.getCreditCost(stage)).toBeGreaterThan(0);
+      expect(stage.cost, `${feature} cost`).toBeGreaterThanOrEqual(2);
       expect(researchManager.getUnlockLabels(stage).length).toBeGreaterThan(0);
     }
     // Prerequisites form a valid acyclic graph with no missing references.
     expect(researchManager.getUnavailableStageIds()).toEqual([]);
-    // Ordered progression: advanced weapons require earlier unlocks, and ammo chains are sequential.
+    // Ordered progression: advanced weapons require earlier unlocks, and ammo branches from tower unlocks.
     expect(researchManager.getStage('core:unlock-lava_coater')?.prerequisites).toContain('core:unlock-flamethrower');
     expect(researchManager.getStage('core:unlock-ammo-high_explosive')?.prerequisites).toContain('core:unlock-ammo-incendiary');
-    expect(researchManager.getStage('core:unlock-ammo-plasma')?.prerequisites ?? []).toEqual([]);
+    expect(researchManager.getStage('core:unlock-ammo-cryo_rounds')?.prerequisites).toContain('core:unlock-cryo_emitter');
+    expect(researchManager.getStage('core:unlock-ammo-plasma')?.prerequisites).toContain('core:unlock-pulse_laser');
     expect(researchManager.getStage('core:unlock-ammo-void')?.prerequisites).toContain('core:unlock-ammo-plasma');
     expect(TRAP_ORDER.length).toBeGreaterThanOrEqual(5);
     expect(TRAP_DEFS.spring_trap.name).toMatch(/Spring/i);
   });
 
-  it('persists battle research grants to the profile with prerequisite checks and awards research XP once', () => {
-    expect(researchManager.canUnlockWithCredits('core:unlock-autocannon', 0).ok).toBe(false);
-    expect(researchManager.canUnlockWithCredits('core:unlock-autocannon', 60).ok).toBe(true);
-    // Prerequisite enforcement: flamethrower needs autocannon first.
-    expect(researchManager.grantUnlocked('core:unlock-flamethrower').ok).toBe(false);
-    expect(researchManager.grantUnlocked('core:unlock-autocannon').ok).toBe(true);
-    expect(getPlayerProfile().unlockedResearch).toContain('core:unlock-autocannon');
-    expect(researchManager.getStageState('core:unlock-autocannon').state).toBe('unlocked');
-    expect(researchManager.getUnlockedFeatureSet().has(weaponFeature('autocannon'))).toBe(true);
-    expect(researchManager.grantUnlocked('core:unlock-autocannon').ok).toBe(false); // duplicate
+  it('persists battle research grants to the profile with prerequisite checks without awarding unlock XP', () => {
+    // Prerequisite enforcement: Lava Coater needs Flamethrower first.
+    expect(researchManager.grantUnlocked('core:unlock-lava_coater').ok).toBe(false);
     expect(researchManager.grantUnlocked('core:unlock-flamethrower').ok).toBe(true);
-    const xpAfterUnlock = getPlayerProfile().totalExperienceEarned;
-    expect(xpAfterUnlock).toBeGreaterThan(0);
-    expect(researchManager.grantUnlocked('core:unlock-flamethrower').ok).toBe(false);
-    expect(getPlayerProfile().totalExperienceEarned).toBe(xpAfterUnlock);
+    expect(getPlayerProfile().unlockedResearch).toContain('core:unlock-flamethrower');
+    expect(researchManager.getStageState('core:unlock-flamethrower').state).toBe('unlocked');
+    expect(researchManager.getUnlockedFeatureSet().has(weaponFeature('flamethrower'))).toBe(true);
+    expect(researchManager.grantUnlocked('core:unlock-flamethrower').ok).toBe(false); // duplicate
+    // Research no longer feeds XP; levels come only from play.
+    expect(getPlayerProfile().totalExperienceEarned).toBe(0);
+    expect(researchManager.grantUnlocked('core:unlock-lava_coater').ok).toBe(true);
     // The unlock list survives serialisation/normalisation as a new session would load it.
     const snapshot = JSON.parse(JSON.stringify(getProgressionRecord()));
     const reloaded = normalizeProgressionRecord(snapshot);
-    expect(reloaded.profile.unlockedResearch).toEqual(expect.arrayContaining(['core:unlock-autocannon', 'core:unlock-flamethrower']));
-    expect(getUnlockedFeatures(reloaded.profile.unlockedResearch).has(weaponFeature('flamethrower'))).toBe(true);
+    expect(reloaded.profile.unlockedResearch).toEqual(expect.arrayContaining(['core:unlock-flamethrower', 'core:unlock-lava_coater']));
+    expect(getUnlockedFeatures(reloaded.profile.unlockedResearch).has(weaponFeature('lava_coater'))).toBe(true);
 
-    // Menu research-point path remains available for the same stages.
+    // Menu / in-game permanent RP path uses profile Research Points and costs more than 1 per node.
     replaceProgressionForTests(createInitialRecord(1_700_000_000_000));
-    awardExperience({ source: 'test', amount: 1000, reason: 'Five levels for RP research' });
+    awardExperience({ source: 'test', amount: 2140, reason: 'Five levels for RP research' });
+    expect(getPlayerProfile().level).toBe(5);
     expect(getPlayerProfile().researchPoints).toBe(5);
-    expect(researchManager.unlock('core:unlock-autocannon').ok).toBe(true);
-    expect(researchManager.unlock('core:unlock-flamethrower').ok).toBe(true);
-    expect(getPlayerProfile().researchPoints).toBe(4);
-    expect(researchManager.getUnlockedFeatureSet().has(weaponFeature('flamethrower'))).toBe(true);
+    expect(researchManager.unlock('core:unlock-flamethrower').ok).toBe(true); // 2 RP
+    expect(getPlayerProfile().researchPoints).toBe(3);
+    expect(researchManager.unlock('core:unlock-lava_coater').ok).toBe(true); // 3 RP
+    expect(getPlayerProfile().researchPoints).toBe(0);
+    expect(researchManager.getUnlockedFeatureSet().has(weaponFeature('lava_coater'))).toBe(true);
   });
 });
 
 describe('simulation research gating and in-battle purchasing', () => {
-  it('locks every placement for a fresh profile except natural terrain and standard ammo, then unlocks with credits', () => {
+  it('keeps Autocannon and natural terrain unlocked, locks everything else for a fresh profile, and applies permanent RP stages without credit costs', () => {
     const sim = createSim();
     sim.setPlayerResearchStages(null, []);
     sim.credits = 100000;
-    // Everything placed is locked.
+    const PULSE: TurretConfig = { ...AUTOCANNON, weaponId: 'pulse_laser' };
+    // Autocannon is base-unlocked and placeable immediately.
+    const autoCell = findPlaceableCell(sim, 'turret', AUTOCANNON);
+    expect(sim.canPlace('turret', autoCell.x, autoCell.y, AUTOCANNON).ok).toBe(true);
+    // Everything else gated is locked.
     const lockedChecks = [
-      sim.canPlace('turret', 2, 0, AUTOCANNON),
+      sim.canPlace('turret', 2, 0, PULSE),
       sim.canPlace('wall', 2, 0),
       sim.canPlace('miner', 2, 0),
       sim.canPlace('runway', 2, 0),
@@ -262,21 +271,20 @@ describe('simulation research gating and in-battle purchasing', () => {
     expect(sim.isFeatureUnlocked(terrainFeature('water'))).toBe(true);
     expect(sim.isFeatureUnlocked(terrainFeature('lava'))).toBe(true);
     expect(sim.isFeatureUnlocked(ammoFeature('standard'))).toBe(true);
+    expect(sim.isAmmoAvailable('tracer')).toBe(false);
     expect(sim.canPlaceTerrain('water', 20, 20).reason ?? '').not.toMatch(/Locked/);
     expect(sim.placeTerrain('water', 20, 20).reason ?? '').not.toMatch(/Locked/);
-    // Standard ammo works even with zero research, but other rounds are locked.
-    // Configured players can buy unlocks with in-match credits.
+    // Permanent research stages add to the simulation unlock set with no in-match credit charge.
     const creditsBefore = sim.credits;
     sim.drainEvents();
-    const buy = sim.unlockResearchStage('core:unlock-autocannon');
-    expect(buy.ok, buy.reason).toBe(true);
-    expect(buy.cost).toBe(60);
-    expect(sim.credits).toBe(creditsBefore - 60);
-    expect(sim.drainEvents().some((ev) => ev.type === 'researchUnlock' && ev.stageId === 'core:unlock-autocannon')).toBe(true);
-    expect(sim.unlockResearchStage('core:unlock-autocannon').ok).toBe(false);
-    // Now the Autocannon can be placed; other towers stay locked.
-    expect(sim.canPlace('turret', 2, 0, AUTOCANNON).ok).toBe(true);
-    expect(sim.canPlace('turret', 2, 0, { ...AUTOCANNON, weaponId: 'pulse_laser' }).reason).toMatch(/Locked/);
+    const pulseUnlock = sim.unlockResearchStage('core:unlock-pulse_laser');
+    expect(pulseUnlock.ok, pulseUnlock.reason).toBe(true);
+    expect(sim.credits).toBe(creditsBefore);
+    expect(sim.drainEvents().some((ev) => ev.type === 'researchUnlock' && ev.stageId === 'core:unlock-pulse_laser')).toBe(true);
+    expect(sim.unlockResearchStage('core:unlock-pulse_laser').ok).toBe(false);
+    // Now Pulse Laser can be placed; other towers stay locked.
+    expect(findPlaceableCell(sim, 'turret', PULSE)).toBeDefined();
+    expect(sim.canPlace('turret', 2, 0, { ...AUTOCANNON, weaponId: 'rocket_battery' }).reason).toMatch(/Locked/);
     // Ordered prerequisites are enforced by the simulation itself.
     const skip = sim.unlockResearchStage('core:unlock-lava_coater');
     expect(skip.ok).toBe(false);
@@ -294,17 +302,20 @@ describe('simulation research gating and in-battle purchasing', () => {
     expect(sandbox.canPlace('turret', 2, 0, AUTOCANNON).ok).toBe(true);
   });
 
-  it('gates wall mounts and ammunition research per player in multiplayer simulations', () => {
+  it('gates wall mounts, turrets and ammunition per player, including per-game credit ammo trials', () => {
     const sim = pvpSim();
-    sim.setPlayerResearchStages('alpha', ['core:unlock-wall', 'core:unlock-autocannon']);
+    sim.setPlayerResearchStages('alpha', ['core:unlock-wall', 'core:unlock-ammo-tracer']);
     sim.setPlayerResearchStages('beta', ['core:unlock-wall']);
     const cell = findPlaceableCell(sim, 'wall');
     sim.setActivePlayer('alpha');
     const wall = sim.placeStructure('wall', cell.x, cell.y);
     expect(wall.ok, wall.reason).toBe(true);
     expect(sim.upgradeWall(wall.id!).ok).toBe(true);
-    // Alpha has autocannon researched and can mount it; rocket battery is still locked.
+    // Alpha can mount base Autocannon and equip permanently researched Tracer; rocket battery is still locked.
     expect(sim.mountWallWeapon(wall.id!, AUTOCANNON).ok).toBe(true);
+    expect(sim.setTurretAmmo(wall.id!, 'tracer').ok).toBe(true);
+    expect(sim.isAmmoAvailable('tracer')).toBe(true);
+    expect(sim.isAmmoAvailable('incendiary')).toBe(false);
     const cell2 = findPlaceableCell(sim, 'wall');
     const wall2 = sim.placeStructure('wall', cell2.x, cell2.y);
     expect(wall2.ok, wall2.reason).toBe(true);
@@ -312,12 +323,155 @@ describe('simulation research gating and in-battle purchasing', () => {
     const rocketMount = sim.mountWallWeapon(wall2.id!, { ...AUTOCANNON, weaponId: 'rocket_battery' });
     expect(rocketMount.ok).toBe(false);
     expect(rocketMount.reason).toMatch(/Locked/);
-    // Beta has no weapon research, so alpha's per-player unlock never leaks to Beta.
+
+    // Beta gets base Autocannon (default unlock) but not Pulse Laser or Alpha's Tracer research.
     sim.setActivePlayer('beta');
-    const betaCell = findFreeCell(sim);
-    const betaCheck = sim.canPlace('turret', betaCell.x, betaCell.y, AUTOCANNON);
-    expect(betaCheck.ok).toBe(false);
-    expect(betaCheck.reason).toMatch(/Locked/);
+    expect(sim.isFeatureUnlocked(weaponFeature('autocannon'))).toBe(true);
+    const betaCell = findPlaceableCell(sim, 'turret', AUTOCANNON);
+    expect(sim.canPlace('turret', betaCell.x, betaCell.y, AUTOCANNON).ok).toBe(true);
+    expect(sim.isAmmoAvailable('tracer')).toBe(false);
+    const placedBeta = sim.placeStructure('turret', betaCell.x, betaCell.y, AUTOCANNON);
+    expect(placedBeta.ok, placedBeta.reason).toBe(true);
+    expect(sim.setTurretAmmo(placedBeta.id!, 'tracer').reason).toMatch(/Locked/);
+
+    // Beta trials Tracer for this game only with credits; Alpha's trial list never changes.
+    const betaCredits = sim.walletOf('beta');
+    const cost = ammoTrialCost('tracer');
+    expect(cost).toBeGreaterThan(0);
+    const trial = sim.unlockAmmoTrial('tracer');
+    expect(trial.ok, trial.reason).toBe(true);
+    expect(trial.cost).toBe(cost);
+    expect(sim.walletOf('beta')).toBe(betaCredits - cost);
+    expect(sim.getTrialAmmo('beta')).toEqual(['tracer']);
+    expect(sim.getTrialAmmo('alpha')).toEqual([]);
+    expect(sim.unlockAmmoTrial('tracer').ok).toBe(false); // already trialed this game
+    expect(sim.setTurretAmmo(placedBeta.id!, 'tracer').ok).toBe(true);
+    expect(sim.getTurretAmmoInfo(placedBeta.id!)?.unlocked).toContain('tracer');
+    // Trial state survives save/load, but a brand-new game starts without it.
+    const restored = Simulation.fromSerialized(JSON.parse(JSON.stringify(sim.serialize())));
+    restored.setActivePlayer('beta');
+    expect(restored.getTrialAmmo('beta')).toEqual(['tracer']);
+    const fresh = pvpSim();
+    fresh.setPlayerResearchStages('beta', ['core:unlock-wall']);
+    fresh.setActivePlayer('beta');
+    expect(fresh.getTrialAmmo('beta')).toEqual([]);
+    expect(fresh.isAmmoAvailable('tracer')).toBe(false);
+  });
+});
+
+describe('Field Research (per-game temporary tree) and boss-wave points', () => {
+  const finishCurrentWave = (sim: Simulation): void => {
+    (sim as unknown as { finishWave(): void }).finishWave();
+  };
+
+  it('defines a temporary field tree whose nodes all cost more than 1 Field RP', () => {
+    expect(FIELD_RESEARCH_NODES.length).toBeGreaterThanOrEqual(12);
+    for (const node of FIELD_RESEARCH_NODES) {
+      expect(node.cost).toBeGreaterThanOrEqual(2);
+      expect(node.description.length).toBeGreaterThan(0);
+      for (const pre of node.prerequisites) expect(fieldResearchNode(pre)).toBeDefined();
+      // Prerequisites are either empty or point at an earlier node in the same branch.
+      for (const pre of node.prerequisites) {
+        const parent = fieldResearchNode(pre)!;
+        expect(parent.branch).toBe(node.branch);
+      }
+    }
+    expect(fieldResearchNode('missing-node')).toBeUndefined();
+    const locked = validateFieldResearchUnlock('field-damage-2', new Set(), 10);
+    expect(locked.ok).toBe(false);
+    expect(locked.reason).toMatch(/Requires|prerequisite/i);
+    const poor = validateFieldResearchUnlock('field-damage-1', new Set(), 1);
+    expect(poor.ok).toBe(false);
+    expect(poor.reason).toMatch(/Field RP/i);
+    const ok = validateFieldResearchUnlock('field-damage-1', new Set(), 2);
+    expect(ok).toMatchObject({ ok: true, cost: 2 });
+  });
+
+  it('awards exactly 1 Field RP only on boss waves, enforces costs, applies turret bonuses and resets next game', () => {
+    const sim = createSim();
+    sim.credits = 100000;
+    const cell = findPlaceableCell(sim, 'turret', AUTOCANNON);
+    const placed = sim.placeStructure('turret', cell.x, cell.y, AUTOCANNON);
+    expect(placed.ok, placed.reason).toBe(true);
+    const turret = sim.structures.get(placed.id!) as Extract<Structure, { kind: 'turret' }>;
+    const baseDamage = sim.getTurretStats(turret).damage;
+    const baseRate = sim.getTurretStats(turret).fireRate;
+    const baseRange = sim.getTurretStats(turret).range;
+    sim.drainEvents();
+
+    // Wave 5 is a boss wave: clearing it awards exactly 1 Field RP.
+    sim.wave = 5;
+    expect(sim.startWave().ok).toBe(true);
+    finishCurrentWave(sim);
+    expect(sim.getFieldResearchState()).toEqual({ points: 1, nodes: [] });
+    const bossEvents = sim.drainEvents().filter((ev) => ev.type === 'fieldResearchPoint');
+    expect(bossEvents).toHaveLength(1);
+    expect(bossEvents[0]).toMatchObject({ amount: 1, total: 1, wave: 5 });
+
+    // Non-boss wave 6 awards nothing.
+    expect(sim.wave).toBe(6);
+    expect(sim.startWave().ok).toBe(true);
+    finishCurrentWave(sim);
+    expect(sim.getFieldResearchState().points).toBe(1);
+    expect(sim.drainEvents().some((ev) => ev.type === 'fieldResearchPoint')).toBe(false);
+
+    // A 2-cost node cannot be bought with 1 Field RP.
+    const poor = sim.unlockFieldResearch('field-damage-1');
+    expect(poor.ok).toBe(false);
+    expect(poor.reason).toMatch(/Field RP/i);
+    expect(sim.unlockFieldResearch('field-rate-1').ok).toBe(false);
+
+    // Second boss wave (wave 10) brings the total to 2 Field RP.
+    sim.wave = 10;
+    expect(sim.startWave().ok).toBe(true);
+    finishCurrentWave(sim);
+    expect(sim.getFieldResearchState().points).toBe(2);
+    sim.drainEvents();
+
+    const bough = sim.unlockFieldResearch('field-damage-1');
+    expect(bough.ok, bough.reason).toBe(true);
+    expect(bough).toMatchObject({ cost: 2, points: 0, name: 'Calibrated Rounds I' });
+    expect(sim.getFieldResearchState()).toEqual({ points: 0, nodes: ['field-damage-1'] });
+    expect(sim.drainEvents().some((ev) => ev.type === 'fieldResearchUnlock' && ev.nodeId === 'field-damage-1')).toBe(true);
+    // Duplicate and unaffordable purchases are rejected.
+    expect(sim.unlockFieldResearch('field-damage-1').ok).toBe(false);
+    expect(sim.unlockFieldResearch('field-rate-1').ok).toBe(false);
+
+    // The unlocked node immediately improves existing turrets (+6% damage).
+    const stats = sim.getTurretStats(turret);
+    expect(stats.damage).toBeCloseTo(baseDamage * 1.06, 5);
+    expect(stats.fireRate).toBeCloseTo(baseRate, 5);
+    expect(stats.range).toBeCloseTo(baseRange, 5);
+
+    // Field state survives saving/loading the same game...
+    const restored = Simulation.fromSerialized(JSON.parse(JSON.stringify(sim.serialize())));
+    expect(restored.getFieldResearchState()).toEqual({ points: 0, nodes: ['field-damage-1'] });
+    // ...but every new game resets field nodes and points while keeping permanent research.
+    const nextGame = createSim();
+    nextGame.setPlayerResearchStages(null, ['core:unlock-pulse_laser']);
+    expect(nextGame.getFieldResearchState()).toEqual({ points: 0, nodes: [] });
+    expect(nextGame.isFeatureUnlocked(weaponFeature('pulse_laser'))).toBe(true);
+  });
+
+  it('keeps Field Research per player in versus matches and sanitizes the new actions', () => {
+    const sim = pvpSim();
+    // Two boss waves award 2 Field RP to each living participant.
+    for (const wave of [5, 10]) {
+      sim.wave = wave;
+      expect(sim.startWave().ok).toBe(true);
+      finishCurrentWave(sim);
+    }
+    expect(sim.getFieldResearchState('alpha')).toEqual({ points: 2, nodes: [] });
+    expect(sim.getFieldResearchState('beta')).toEqual({ points: 2, nodes: [] });
+    sim.setActivePlayer('alpha');
+    expect(sim.unlockFieldResearch('field-repair-1').ok).toBe(true);
+    expect(sim.getFieldResearchState('alpha')).toEqual({ points: 0, nodes: ['field-repair-1'] });
+    expect(sim.getFieldResearchState('beta')).toEqual({ points: 2, nodes: [] });
+
+    expect(sanitizeAction({ type: 'unlockFieldResearch', nodeId: 'field-damage-1' })).toEqual({ type: 'unlockFieldResearch', nodeId: 'field-damage-1' });
+    expect(sanitizeAction({ type: 'unlockFieldResearch', nodeId: '../bad id' })).toBeNull();
+    expect(sanitizeAction({ type: 'unlockAmmoTrial', ammoId: 'tracer' })).toEqual({ type: 'unlockAmmoTrial', ammoId: 'tracer' });
+    expect(sanitizeAction({ type: 'unlockAmmoTrial', ammoId: '' })).toBeNull();
   });
 });
 
