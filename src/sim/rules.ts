@@ -148,5 +148,9 @@ export function normalizeRules(input: Partial<GameRules> | null | undefined): Ga
     }
     if (mods.length > 0) rules.enabledMods = mods;
   }
+  const mode = input?.gameMode;
+  if (mode === 'solo' || mode === 'team-survival' || mode === 'pvp' || mode === 'team-vs-team') {
+    rules.gameMode = mode;
+  }
   return rules;
 }

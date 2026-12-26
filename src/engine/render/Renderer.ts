@@ -267,16 +267,16 @@ const GROUND_FRAG = /* glsl */ `
     vec2 distLine = vec2(0.5) - gf;
     vec2 line = 1.0 - smoothstep(vec2(0.0), vec2(uLineWidth), distLine);
     float grid = max(line.x, line.y);
-    // Softened tactical grid: readable cell structure without bright lines competing with the art.
-    vec3 gridCol = mix(vec3(0.16, 0.28, 0.34), vec3(0.32, 0.56, 0.62), explored);
-    float gridAlpha = mix(0.13, 0.17, explored);
+    // Softened tactical grid: half-opacity, muted lines so terrain and defences stay dominant.
+    vec3 gridCol = mix(vec3(0.13, 0.21, 0.25), vec3(0.24, 0.40, 0.44), explored);
+    float gridAlpha = mix(0.06, 0.085, explored);
     outCol = mix(outCol, gridCol, grid * gridAlpha);
 
     vec2 mv = fract(vWorld / 8.0);
     vec2 mdist = min(mv, 1.0 - mv) * 8.0;
     vec2 mline = 1.0 - smoothstep(vec2(0.0), vec2(uLineWidth * 1.9), mdist);
     float major = max(mline.x, mline.y);
-    outCol = mix(outCol, vec3(0.36, 0.66, 0.74), major * mix(0.09, 0.15, explored));
+    outCol = mix(outCol, vec3(0.25, 0.44, 0.49), major * mix(0.045, 0.075, explored));
 
     outCol += vec3(0.09, 0.50, 0.62) * edgeGlow * 0.55;
     gl_FragColor = vec4(outCol, 1.0);

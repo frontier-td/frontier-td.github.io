@@ -15,8 +15,8 @@ import { CombatPanel, GuidePanel } from '../InfoPanels/InfoPanels';
 import { InfoContext } from '../InfoButton/InfoButton';
 import { useTutorial, type TutorialActionKind } from '../common/useTutorial';
 import { useSheetDismiss } from '../common/useSheetDismiss';
-import { buildMissionBriefing } from '../../missionBriefing';
-import { MissionBriefing, MISSION_BRIEFING_DURATION_MS } from '../MissionBriefing/MissionBriefing';
+import { buildMissionBriefing, missionBriefingDurationMs } from '../../missionBriefing';
+import { MissionBriefing } from '../MissionBriefing/MissionBriefing';
 // Secondary mod tooling is loaded on demand from both the lobby and a paused match.
 const ModManager = lazy(() => import('../ModManager/ModManager').then((module) => ({ default: module.ModManager })));
 const ModStudio = lazy(() => import('../ModStudio/ModStudio').then((module) => ({ default: module.ModStudio })));
@@ -292,6 +292,22 @@ export function GameScreen({ rules, save, network, audio, onExit, onRestart }: G
     if (snap?.deploy.active) setPanel((p) => (p ? null : p));
   }, [snap?.modal, snap?.deploy.active]);
 
+  const briefingVisible = Boolean(snap) && !briefingDismissed && (!snap!.connection || snap!.connection.phase === 'playing');
+
+  // Use the briefing/loading window to pre-generate terrain chunks in time-sliced steps.
+  useEffect(() => {
+    if (!briefingVisible) return;
+    let raf = 0;
+    const step = (): void => {
+      const sess = sessionRef.current;
+      if (!sess) return;
+      const more = sess.prewarmStep(2);
+      if (more) raf = window.requestAnimationFrame(step);
+    };
+    raf = window.requestAnimationFrame(step);
+    return () => window.cancelAnimationFrame(raf);
+  }, [briefingVisible]);
+
   // Grabber bars are real: drag a bottom sheet (popover or selected-structure drawer) down to dismiss it.
   useSheetDismiss(
     () => setPanel(null),
@@ -411,10 +427,13 @@ export function GameScreen({ rules, save, network, audio, onExit, onRestart }: G
 
   // Loading/briefing screen: shown between starting the game and deployment for
   // local sessions, and once a multiplayer room transitions out of the lobby.
-  const showBriefing = !briefingDismissed && (!snap.connection || snap.connection.phase === 'playing');
+  const showBriefing = briefingVisible;
+  const briefingContext = snap.connection ? 'multiplayer' : 'local';
+  const briefingDuration = missionBriefingDurationMs(briefingContext);
+
   if (showBriefing) {
     const briefing = buildMissionBriefing({
-      context: snap.connection ? 'multiplayer' : 'local',
+      context: briefingContext,
       rules: snap.rules,
       playerCount: snap.connection?.players.length ?? 1,
       savedRunWave: save ? snap.wave : null,
@@ -423,7 +442,7 @@ export function GameScreen({ rules, save, network, audio, onExit, onRestart }: G
       <MissionBriefing
         content={briefing}
         roomName={snap.connection?.lobby?.name ?? null}
-        durationMs={MISSION_BRIEFING_DURATION_MS}
+        durationMs={briefingDuration}
         onContinue={() => setBriefingDismissed(true)}
       />
     );

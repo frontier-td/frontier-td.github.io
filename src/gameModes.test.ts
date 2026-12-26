@@ -14,24 +14,34 @@ describe('game modes field manual', () => {
     }
   });
 
-  it('marks only Local Play and Team Survival as distinct playable modes', () => {
+  it('marks Local Play, Team Survival, PvP and Team vs Team as playable, with PvE as a Team Survival alias', () => {
     const playable = GAME_MODES_GUIDE.filter((mode) => mode.status === 'available').map((mode) => mode.id);
-    expect(playable).toEqual(['local', 'team-survival']);
+    expect(playable).toEqual(['local', 'team-survival', 'pvp', 'team-vs-team']);
     const pve = GAME_MODES_GUIDE.find((mode) => mode.id === 'pve')!;
     expect(pve.status).toBe('alias');
-    expect(pve.summary).toMatch(/not a separate mode/i);
+    expect(pve.summary).toMatch(/alias for team survival/i);
+    expect(pve.detail).toMatch(/own income and wallet/i);
   });
 
-  it('defines PvP and Team vs Team as separate planned versus modes, not co-op', () => {
+  it('defines real PvP and Team vs Team versus rules distinct from Team Survival co-op', () => {
     const pvp = GAME_MODES_GUIDE.find((mode) => mode.id === 'pvp')!;
     const tvt = GAME_MODES_GUIDE.find((mode) => mode.id === 'team-vs-team')!;
-    expect(pvp.status).toBe('planned');
-    expect(tvt.status).toBe('planned');
-    expect(pvp.players).toMatch(/free-for-all/i);
-    expect(tvt.players).toMatch(/two squads/i);
-    expect(pvp.summary).toMatch(/own base/i);
-    expect(tvt.summary).toMatch(/two squads each defend their own base/i);
-    expect(pvp.detail).toMatch(/not playable in this build/i);
-    expect(tvt.detail).toMatch(/separate from PvP.*Team Survival/i);
+    const coop = GAME_MODES_GUIDE.find((mode) => mode.id === 'team-survival')!;
+    expect(pvp.status).toBe('available');
+    expect(tvt.status).toBe('available');
+    expect(pvp.statusLabel).toMatch(/free-for-all/i);
+    expect(tvt.statusLabel).toMatch(/two squads/i);
+    expect(pvp.summary).toMatch(/equal divided territory.*own base.*own wallet/i);
+    expect(tvt.summary).toMatch(/two squads each share one divided team territory and base.*individual wallets/i);
+    expect(pvp.detail).toMatch(/divider walls/i);
+    expect(pvp.detail).toMatch(/never landlocked|no commander is ever landlocked/i);
+    expect(pvp.detail).toMatch(/same enemy wave|same wave/i);
+    expect(pvp.detail).toMatch(/last base standing/i);
+    expect(tvt.detail).toMatch(/Alpha and Beta squads/i);
+    expect(tvt.detail).toMatch(/last squad with a base standing wins/i);
+    expect(pvp.detail).not.toMatch(/not playable|planned/i);
+    expect(tvt.detail).not.toMatch(/not playable|planned/i);
+    expect(coop.summary).toMatch(/own wallet and income/i);
+    expect(coop.detail).toMatch(/share the same grid/i);
   });
 });

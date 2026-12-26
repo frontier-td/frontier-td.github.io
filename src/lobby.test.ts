@@ -79,15 +79,23 @@ describe('lobby state', () => {
     expect(endless.totalWaves).toBe(0);
   });
 
-  it('builds shared-command rulesets for multiplayer rooms', () => {
+  it('builds real mode rulesets for multiplayer rooms', () => {
     const rules = buildMultiplayerRules('team-survival', 4242);
     expect(rules.seed).toBe(4242);
     expect(rules.presetId).toBe('multiplayer-team-survival');
     expect(rules.presetName).toContain('Multiplayer');
+    expect(rules.gameMode).toBe('team-survival');
     expect(rules.totalWaves).toBeGreaterThanOrEqual(10);
     expect(rules.aircraftEnabled).toBe(false);
     const pvp = buildMultiplayerRules('pvp', 7);
     expect(pvp.presetId).toBe('multiplayer-pvp');
+    expect(pvp.gameMode).toBe('pvp');
+    const tvt = buildMultiplayerRules('team-vs-team', 8);
+    expect(tvt.presetId).toBe('multiplayer-team-vs-team');
+    expect(tvt.gameMode).toBe('team-vs-team');
+    const pve = buildMultiplayerRules('pve', 9);
+    expect(pve.presetId).toBe('multiplayer-pve');
+    expect(pve.gameMode).toBe('team-survival');
   });
 
   it('uses the selected Arcade draft by default and applies custom Local Play rules and seeds', () => {

@@ -8,6 +8,11 @@ export interface Vec2 {
 
 export type SimStatus = 'playing' | 'victory' | 'defeat';
 
+/** Real multiplayer rules families. `solo` is the single-player Arcade/Local simulation. */
+export type GameModeId = 'solo' | 'team-survival' | 'pvp' | 'team-vs-team';
+
+export type ModeTeamId = 'alpha' | 'beta' | 'co-op';
+
 // ---------------------------------------------------------------------------
 // Rules
 // ---------------------------------------------------------------------------
@@ -15,6 +20,8 @@ export type SimStatus = 'playing' | 'victory' | 'defeat';
 export interface GameRules {
   presetId: string;
   presetName: string;
+  /** Explicit rules family. Omitted in legacy saves, which behave as solo/shared-base. */
+  gameMode?: GameModeId;
   startingCredits: number;
   baseHealth: number;
   /** 0 means endless. */
@@ -240,6 +247,10 @@ export interface StructureCommon {
   h: number;
   hp: number;
   maxHp: number;
+  /** Player who paid for this structure (multiplayer income/ownership). */
+  ownerId?: string;
+  /** Team that owns this structure (Team vs Team bases). */
+  teamId?: string;
 }
 
 export interface BaseStructure extends StructureCommon {
@@ -255,6 +266,8 @@ export interface WallStructure extends StructureCommon {
   armor?: number;
   /** Optional wall-mounted weapon using the normal turret simulation. */
   mount?: TurretStructure;
+  /** Mode-generated uncrossable divider wall separating player/team territories. */
+  divider?: boolean;
 }
 
 export interface TurretStructure extends StructureCommon {
@@ -469,6 +482,8 @@ export interface Enemy {
   lastHitSourceId: number | null;
   reachedBase: boolean;
   alive: boolean;
+  /** Base this enemy marches on (defaults to the primary base for legacy/single-base play). */
+  targetBaseId?: number;
   boss?: BossState;
   /** Ammunition status effects (all optional so legacy saves load unchanged). */
   corrodeUntil?: number;
@@ -641,6 +656,53 @@ export interface SpawnEntry {
   time: number;
   type: EnemyType;
   gate: number;
+  /** Set when the wave is duplicated toward multiple bases in divided modes. */
+  targetBaseId?: number;
+}
+
+/** One player's state inside a multiplayer mode. */
+export interface ModeParticipant {
+  id: string;
+  name: string;
+  teamId: string | null;
+  alive: boolean;
+  /** Base this player defends (same id for team-mates in Team vs Team). */
+  baseId: number | null;
+  territoryId: string | null;
+}
+
+/** A fair, contiguous slice of the shared canvas owned by a player or team. */
+export interface TerritoryState {
+  id: string;
+  ownerIds: string[];
+  teamId: string | null;
+  color: string;
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+  baseId: number;
+  dividerX: number | null;
+}
+
+export interface ModeTeamState {
+  id: string;
+  name: string;
+  color: string;
+  playerIds: string[];
+}
+
+export interface ModeState {
+  mode: Exclude<GameModeId, 'solo'>;
+  participants: ModeParticipant[];
+  teams: ModeTeamState[];
+  territories: TerritoryState[];
+  /** PvP winners: player ids that won the match. */
+  winnerIds: string[];
+  /** Team vs Team winners: team ids that won the match. */
+  winnerTeamIds: string[];
+  /** True once the match outcome has been decided. */
+  resolved: boolean;
 }
 
 export interface SerializedSim {
@@ -675,6 +737,10 @@ export interface SerializedSim {
   lastWaveCombat: WaveCombatStats;
   stats: SimStats;
   waveHistory: WaveRecord[];
+  /** Per-player wallets (keyed by participant id) in multiplayer modes. Optional for legacy saves. */
+  wallets?: Record<string, number>;
+  /** Multiplayer mode roster, territories, team ownership and winners. */
+  modeState?: ModeState | null;
   /** Engineered terrain blocks (optional for legacy saves). */
   terrain?: Array<{ x: number; y: number; type: 'water' | 'lava' }>;
   /** Per-run challenge/tactical counters (optional for older saves). */

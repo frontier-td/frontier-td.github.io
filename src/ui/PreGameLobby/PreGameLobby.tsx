@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { PRESETS } from '../../sim/rules';
+import { resolveGameMode } from '../../sim/modes';
+import { buildMultiplayerRules, multiplayerMode } from '../../lobby';
 import { getLocalPlayerCard, fileToAvatarDataUrl, savePlayerCardPrefs } from '../../multiplayer/playerCard';
 import {
   AVATAR_PRESET_META,
@@ -21,8 +23,11 @@ import { IconCheck, IconChat, IconClose, IconGlobe, IconLock, IconPlay, IconSett
 
 const ACCENT_SWATCHES = ['#879d55', '#c9dba8', '#9aad6a', '#cf6c63', '#9d9a7a', '#e5e8e2'];
 
+type LobbyGameMode = 'team-survival' | 'pvp' | 'team-vs-team';
+
 interface DraftSettings {
   name: string;
+  gameMode: LobbyGameMode;
   presetId: string;
   presetName: string;
   startingCredits: number;
@@ -41,8 +46,11 @@ type LobbyView = 'main' | 'chat' | 'card' | 'settings';
 
 function draftFromSettings(settings: LobbySettings): DraftSettings {
   const r = settings.rules;
+  const resolved = resolveGameMode(r);
+  const gameMode: LobbyGameMode = resolved === 'pvp' || resolved === 'team-vs-team' ? resolved : 'team-survival';
   return {
     name: settings.name,
+    gameMode,
     presetId: r.presetId,
     presetName: r.presetName,
     startingCredits: r.startingCredits,
@@ -62,6 +70,7 @@ function inputFromDraft(d: DraftSettings): LobbySettingsInput {
   return {
     name: d.name,
     rules: {
+      gameMode: d.gameMode,
       presetId: d.presetId,
       presetName: d.presetName,
       startingCredits: d.startingCredits,
@@ -328,6 +337,20 @@ export function PreGameLobby({ conn, onUpdateSettings, onStartGame, onSendChat, 
     setDirty(true);
   };
 
+  const applyMode = (id: LobbyGameMode) => {
+    const preset = buildMultiplayerRules(id, shown.seed);
+    markDraft({
+      gameMode: id,
+      presetId: preset.presetId,
+      presetName: preset.presetName,
+      startingCredits: preset.startingCredits,
+      baseHealth: preset.baseHealth,
+      totalWaves: preset.totalWaves,
+      aircraftEnabled: preset.aircraftEnabled,
+      enemyScaling: preset.enemyScaling,
+    });
+  };
+
   const applyPreset = (presetId: string) => {
     const preset = PRESETS.find((p) => p.id === presetId);
     if (!preset) return;
@@ -424,6 +447,7 @@ export function PreGameLobby({ conn, onUpdateSettings, onStartGame, onSendChat, 
             </p>
             <div className="pgl-hero-chips">
               <span className="pgl-hero-chip"><IconUsers size={13} aria-hidden="true" /> {lobby.players.length}/{lobby.settings.maxPlayers} players</span>
+              <span className="pgl-hero-chip">{multiplayerMode(shown.gameMode).name}</span>
               <span className={`pgl-hero-chip pgl-ready-chip ${allReady ? 'is-all-ready' : ''}`}>
                 <IconCheck size={13} aria-hidden="true" /> {readyCount}/{lobby.players.length} ready
               </span>
@@ -703,6 +727,36 @@ export function PreGameLobby({ conn, onUpdateSettings, onStartGame, onSendChat, 
                       <span>Waiting for <b>{hostName}</b> to start the match. Only the host can change these settings.</span>
                     </div>
                   )}
+
+                  <div className="pgl-setting-block">
+                    <h3>Game mode</h3>
+                    <div className="pgl-preset-grid" role="group" aria-label="Game mode">
+                      {(['team-survival', 'pvp', 'team-vs-team'] as const).map((id) => {
+                        const mode = multiplayerMode(id);
+                        const tag = id === 'team-survival' ? 'Co-op' : id === 'pvp' ? 'Free-for-all' : '2 squads';
+                        return (
+                          <button
+                            key={id}
+                            type="button"
+                            className={`pgl-rule-preset ${shown.gameMode === id ? 'selected' : ''}`}
+                            disabled={!canEditSettings}
+                            onClick={() => applyMode(id)}
+                            title={mode.blurb}
+                          >
+                            <b>{mode.name}</b>
+                            <span>{tag}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <p className="pgl-hint">
+                      {shown.gameMode === 'pvp'
+                        ? 'Free-for-all: equal divided territories, divider walls, own base and wallet each. Same wave to every base; last base standing wins.'
+                        : shown.gameMode === 'team-vs-team'
+                          ? 'Two squads: Alpha and Beta each share a divided territory and squad base with individual wallets. Same wave to both bases; last squad standing wins.'
+                          : 'Co-op: all players share one base and building space, while each commander earns and spends their own wallet toward the shared survival effort.'}
+                    </p>
+                  </div>
 
                   <div className="pgl-setting-block">
                     <h3>Rules preset</h3>

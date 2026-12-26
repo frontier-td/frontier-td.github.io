@@ -127,10 +127,10 @@ export const UPCOMING_ARCADE: readonly { name: string; note: string }[] = [
 ];
 
 export const MULTIPLAYER_MODES: readonly { id: MultiplayerMode; name: string; blurb: string }[] = [
-  { id: 'team-survival', name: 'Team Survival', blurb: 'Pool credits and hold a shared base together.' },
-  { id: 'pvp', name: 'PvP', blurb: 'Head-to-head battlefield duels.' },
-  { id: 'team-vs-team', name: 'Team vs Team', blurb: 'Coordinated squad against squad.' },
-  { id: 'pve', name: 'PvE / Co-op', blurb: 'Take on the frontier assault as a fireteam.' },
+  { id: 'team-survival', name: 'Team Survival', blurb: 'Shared base and space · own wallet for each commander.' },
+  { id: 'pvp', name: 'PvP', blurb: 'Divided territories, own base each · last base standing.' },
+  { id: 'team-vs-team', name: 'Team vs Team', blurb: 'Two squads, divided team bases · own wallets.' },
+  { id: 'pve', name: 'PvE / Co-op', blurb: 'Alias for Team Survival — shared base, own wallet.' },
 ];
 
 export interface ServerTypeOption {
@@ -147,9 +147,9 @@ export const SERVER_TYPES: readonly ServerTypeOption[] = [
     id: 'community',
     name: 'Community Servers',
     kicker: 'Direct connect available',
-    blurb: 'Player-hosted shared-command battles. Host a pre-game lobby or join by IP:port. No premium account required.',
+    blurb: 'Player-hosted battles. Host a pre-game lobby or join by IP:port. No premium account required.',
     detail:
-      'Community servers are self-hosted over WebSocket. Host Match opens a pre-game lobby with chat, player cards, level gating, host rules/generation/mods and a solo-or-co-op start. Join a lobby by IP:port with an optional room code: the server is authoritative, and every player controls the shared base, credits and defences together. Third-party server browsing and official matchmaking are not implemented yet.',
+      'Community servers are self-hosted over WebSocket. Host Match opens a pre-game lobby with chat, player cards, level gating, host rules/generation/mods and ready-up. Team Survival/PvE shares one base and space with individual wallets; PvP divides the canvas into per-player territories with divider walls and last-base-standing victory; Team vs Team gives each of two squads a divided territory and shared base with individual wallets. Third-party server browsing and official matchmaking are not implemented yet.',
     availability: 'Direct connect is available — host a pre-game lobby or join by IP:port below.',
   },
   {
@@ -228,19 +228,22 @@ export function buildLocalPlayRules(state: LobbyState, now: Date = new Date()): 
 }
 
 /**
- * Ruleset for a shared-command multiplayer room. All multiplayer types share the
- * same base/credits pool in this foundation build; mode-specific objectives
- * (PvP, teams) will layer their own rules on top later.
+ * Ruleset for a multiplayer room. Every mode has real rules selected by
+ * `gameMode`: shared-base Team Survival (with individual wallets), split-territory
+ * free-for-all PvP, or split-territory two-squad Team vs Team.
  */
 export function buildMultiplayerRules(mode: MultiplayerMode, seed?: number): GameRules {
   const def = multiplayerMode(mode);
   const resolvedSeed = seed ?? ((Date.now() ^ Math.floor(Math.random() * 0xffffffff)) >>> 0);
-  return buildRules(
+  const normalizedMode: MultiplayerMode = mode === 'pve' ? 'team-survival' : mode;
+  const rules = buildRules(
     `multiplayer-${def.id}`,
     `Multiplayer · ${def.name}`,
     { startingCredits: 900, baseHealth: 2600, totalWaves: 15, aircraftEnabled: false, enemyScaling: 1.05 },
     resolvedSeed,
   );
+  rules.gameMode = normalizedMode;
+  return rules;
 }
 
 export const SECTION_SCENES: Record<Exclude<LobbySection, 'play'>, LobbyScene> = {

@@ -55,6 +55,7 @@ import {
   BASE_H,
   BASE_W,
   BIOME_NAMES,
+  CHUNK_SIZE,
   DEPLOY_ANCHOR_MAX_X,
   DEPLOY_ANCHOR_MAX_Y,
   DEPLOY_ANCHOR_MIN,
@@ -642,6 +643,8 @@ export class GameSession {
   private raf = 0;
   private lastFrame = 0;
   private accumulator = 0;
+  private prewarmQueue: Array<{ cx: number; cy: number }> | null = null;
+  private prewarmCursor = 0;
   private disposed = false;
   private finalized = false;
   private lastSelectionSig = '';
@@ -762,6 +765,61 @@ export class GameSession {
     return () => this.listeners.delete(fn);
   }
 
+  /**
+   * Time-sliced terrain pre-generation used while the briefing/loading screen is up
+   * (5s local, 8s multiplayer) so first gameplay frames don't stall generating chunks.
+   */
+  prewarmStep(maxChunks = 2): boolean {
+    if (!this.prewarmQueue) {
+      const world = this.sim.world;
+      const rects: Array<{ x0: number; y0: number; x1: number; y1: number }> = [];
+      const territories = this.sim.modeState?.territories ?? [];
+      if (territories.length > 0) {
+        let minX = Infinity;
+        let minY = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
+        for (const t of territories) {
+          minX = Math.min(minX, t.x0);
+          minY = Math.min(minY, t.y0);
+          maxX = Math.max(maxX, t.x1);
+          maxY = Math.max(maxY, t.y1);
+        }
+        rects.push({ x0: minX - 4, y0: minY - 4, x1: maxX + 4, y1: maxY + 4 });
+      } else {
+        const base = this.sim.localBase();
+        const cx = base ? base.x + base.w / 2 : world.exploreCenterX;
+        const cy = base ? base.y + base.h / 2 : world.exploreCenterY;
+        const r = world.deploying ? DEPLOY_REVEAL_RADIUS : Math.min(world.exploreRadius, 64);
+        rects.push({ x0: cx - r, y0: cy - r, x1: cx + r, y1: cy + r });
+      }
+      const seen = new Set<string>();
+      const queue: Array<{ cx: number; cy: number }> = [];
+      for (const rect of rects) {
+        const c0x = Math.floor(rect.x0 / CHUNK_SIZE);
+        const c1x = Math.floor(rect.x1 / CHUNK_SIZE);
+        const c0y = Math.floor(rect.y0 / CHUNK_SIZE);
+        const c1y = Math.floor(rect.y1 / CHUNK_SIZE);
+        for (let cy = c0y; cy <= c1y; cy++) {
+          for (let cx = c0x; cx <= c1x; cx++) {
+            const key = `${cx},${cy}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            queue.push({ cx, cy });
+          }
+        }
+      }
+      this.prewarmQueue = queue;
+      this.prewarmCursor = 0;
+    }
+    let budget = Math.max(1, Math.floor(maxChunks));
+    while (budget-- > 0 && this.prewarmCursor < this.prewarmQueue.length) {
+      const { cx, cy } = this.prewarmQueue[this.prewarmCursor++];
+      this.sim.world.getChunk(cx, cy);
+    }
+    return this.prewarmCursor < this.prewarmQueue.length;
+  }
+
   /** Single funnel for every player action (local apply or network intent). */
   private act(action: PlayerAction): ActionResult {
     return this.controller.dispatch(action);
@@ -840,7 +898,7 @@ export class GameSession {
       }
     }
     if (this.controller.mode === 'client' && !this.remoteCameraReady && !this.sim.deploying) {
-      const base = this.sim.structures.get(this.sim.baseId);
+      const base = this.sim.localBase() ?? this.sim.structures.get(this.sim.baseId);
       if (base && base.kind === 'base') {
         this.remoteCameraReady = true;
         this.renderer.setCameraState(base.x + base.w / 2, base.y + base.h / 2, mobileLayout() ? 1.12 : 1);
@@ -3220,7 +3278,7 @@ export class GameSession {
     const now = performance.now();
     const activeToasts: ToastItem[] = this.toasts.filter((t) => t.expires > now).map((t) => ({ id: t.id, text: t.text, tone: t.tone }));
     const panels = this.modal === 'none' || this.modal === 'tower' ? this.buildSelectionPanels() : { enemy: null, structure: null, deposit: null, obstacle: null };
-    const base = sim.structures.get(sim.baseId);
+    const base = sim.localBase() ?? sim.structures.get(sim.baseId);
     const baseHp = base ? Math.max(0, Math.round(base.hp)) : sim.rules.baseHealth;
     const baseMax = base ? base.maxHp : sim.rules.baseHealth;
     const repairBaseCost = base ? sim.repairCostFor(base) : 0;

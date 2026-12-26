@@ -40,7 +40,7 @@ export function GameModesDialog({ onClose }: { onClose: () => void }) {
         </div>
 
         <footer className="gm-foot">
-          <p><b>Playable today:</b> Local Play is solo; Direct Connection rooms are shared-base co-op (Team Survival).</p>
+          <p><b>Playable today:</b> Local Play, Team Survival / PvE co-op, PvP free-for-all and Team vs Team.</p>
           <button type="button" className="btn primary gm-done" onClick={onClose}>Got it</button>
         </footer>
       </section>

@@ -17,6 +17,9 @@ import type {
   FrameId,
   GameRules,
   ImpactKind,
+  ModeParticipant,
+  ModeState,
+  ModeTeamState,
   ModifierId,
   Obstacle,
   PlayerAircraft,
@@ -30,6 +33,7 @@ import type {
   SpawnEntry,
   Structure,
   TargetingMode,
+  TerritoryState,
   TowerWarning,
   TrapKind,
   TurretConfig,
@@ -43,6 +47,14 @@ import type {
   WeaponDef,
   WeaponId,
 } from './types';
+import {
+  assignModeTeams,
+  computeTerritoryLayout,
+  modeUsesTerritories,
+  resolveGameMode,
+  territorySafeRects,
+  type ModeLayout,
+} from './modes';
 import {
   AIRCRAFT_CAPACITY,
   AIRCRAFT_COST,
@@ -146,6 +158,9 @@ import {
 
 export const FIXED_DT = 1 / 60;
 const BLOCK_SENTINEL = -2;
+const SOLO_WALLET = 'solo';
+const MODE_PLAYER_COLORS = ['#7fd4ff', '#ffb471', '#c9a0ff', '#8ee38e', '#ff8fa3', '#f2d675', '#8fe6d0', '#ff9f6b'];
+const DIVIDER_WALL_HP = 1_000_000_000;
 const PLAYER_AIRCRAFT_SPEED = 3.4;
 const BURN_TICK = 0.25;
 const MAX_EVENTS = 8000;
@@ -344,7 +359,18 @@ export class Simulation {
 
   time = 0;
   tick = 0;
-  credits: number;
+  /** Per-player credit wallets. Solo/legacy play uses the single SOLO_WALLET key. */
+  wallets: Record<string, number> = {};
+  /** Multiplayer mode roster, team assignment, subdivided territories and winners. */
+  modeState: ModeState | null = null;
+  /** Wallet currently used by `credits` (the acting player in multiplayer). */
+  activePlayerId: string | null = null;
+  get credits(): number {
+    return this.wallets[this.walletKey()] ?? 0;
+  }
+  set credits(value: number) {
+    this.wallets[this.walletKey()] = value;
+  }
   nextId = 2;
   gridVersion = 1;
 
@@ -398,8 +424,292 @@ export class Simulation {
     this.rules = { ...rules };
     this.rng = new RNG(rules.seed);
     this.world = new ChunkedWorld(rules.seed, restoreWorld);
-    this.credits = rules.startingCredits;
+    this.wallets[SOLO_WALLET] = rules.startingCredits;
     this.deploying = !restoreWorld || restoreWorld.baseX === null;
+  }
+
+  // -------------------------------------------------------------------------
+  // Multiplayer mode setup, wallets and ownership
+  // -------------------------------------------------------------------------
+
+  /** Configures a live room roster, wallets and (for divided modes) territories, bases and divider walls. */
+  setupMultiplayerMode(mode: GameRules['gameMode'], roster: Array<{ id: string; name?: string }>): void {
+    const resolved = mode && mode !== 'solo' ? mode : resolveGameMode(this.rules);
+    if (resolved === 'solo') return;
+    const seen = new Set<string>();
+    const clean = roster.filter((p) => {
+      if (!p || !p.id || seen.has(p.id)) return false;
+      seen.add(p.id);
+      return true;
+    });
+    const players = clean.length > 0 ? clean : [{ id: 'player-1', name: 'Commander' }];
+    const ids = players.map((p) => p.id);
+    const assignments = assignModeTeams(resolved, ids);
+    const teams: ModeTeamState[] = assignments.teams.map((t) => ({
+      id: t.id,
+      name: t.name,
+      color: t.color,
+      playerIds: [...t.playerIds],
+    }));
+    const participants: ModeParticipant[] = players.map((p, index) => {
+      const team = teams.find((t) => t.playerIds.includes(p.id));
+      return {
+        id: p.id,
+        name: p.name || `Commander ${index + 1}`,
+        teamId: team?.id ?? null,
+        alive: true,
+        baseId: null,
+        territoryId: null,
+      };
+    });
+    this.modeState = {
+      mode: resolved,
+      participants,
+      teams,
+      territories: [],
+      winnerIds: [],
+      winnerTeamIds: [],
+      resolved: false,
+    };
+    this.wallets = {};
+    for (const p of participants) this.wallets[p.id] = this.rules.startingCredits;
+    this.activePlayerId = participants[0]?.id ?? null;
+    if (modeUsesTerritories(resolved)) this.setupDividedMode();
+  }
+
+  private setupDividedMode(): void {
+    const state = this.modeState;
+    if (!state) return;
+    const teamMode = state.mode === 'team-vs-team';
+    const count = teamMode ? Math.max(1, state.teams.length) : Math.max(1, state.participants.length);
+    const layout: ModeLayout = computeTerritoryLayout(count);
+    // Carve safe buildable pockets, spawn lanes and divider strips before placing structures.
+    layout.territories.forEach((t) => {
+      for (const rect of territorySafeRects(t)) this.world.carveRect(rect.x0, rect.y0, rect.x1, rect.y1);
+      if (t.dividerX !== null) this.world.carveRect(t.dividerX, t.y0, t.dividerX, t.y1);
+    });
+    this.nextId = 2;
+    const territories: TerritoryState[] = [];
+    layout.territories.forEach((t, index) => {
+      let ownerIds: string[] = [];
+      let teamId: string | null = null;
+      let color = MODE_PLAYER_COLORS[index % MODE_PLAYER_COLORS.length];
+      if (teamMode) {
+        const team = state.teams[index];
+        if (team) {
+          ownerIds = [...team.playerIds];
+          teamId = team.id;
+          color = team.color;
+        }
+      } else {
+        const player = state.participants[index];
+        if (player) {
+          ownerIds = [player.id];
+          color = MODE_PLAYER_COLORS[index % MODE_PLAYER_COLORS.length];
+        }
+      }
+      const baseId = index === 0 ? this.baseId : this.allocId();
+      const base: BaseStructure = {
+        id: baseId,
+        kind: 'base',
+        x: t.baseX,
+        y: t.baseY,
+        w: BASE_W,
+        h: BASE_H,
+        hp: this.rules.baseHealth,
+        maxHp: this.rules.baseHealth,
+        ...(teamId ? { teamId } : {}),
+        ...(!teamId && ownerIds.length === 1 ? { ownerId: ownerIds[0] } : {}),
+      };
+      this.structures.set(base.id, base);
+      this.fillOccupancy(base, base.id);
+      const territory: TerritoryState = {
+        id: `territory-${index + 1}`,
+        ownerIds,
+        teamId,
+        color,
+        x0: t.x0,
+        y0: t.y0,
+        x1: t.x1,
+        y1: t.y1,
+        baseId,
+        dividerX: t.dividerX,
+      };
+      territories.push(territory);
+      for (const player of state.participants) {
+        if (ownerIds.includes(player.id)) {
+          player.baseId = baseId;
+          player.territoryId = territory.id;
+        }
+      }
+    });
+    // Uncrossable divider walls between adjacent territories. Each strip keeps open north/south edges.
+    for (const territory of territories) {
+      if (territory.dividerX === null) continue;
+      for (let y = territory.y0; y <= territory.y1; y++) {
+        const id = this.allocId();
+        const wall: WallStructure = {
+          id,
+          kind: 'wall',
+          x: territory.dividerX,
+          y,
+          w: 1,
+          h: 1,
+          hp: DIVIDER_WALL_HP,
+          maxHp: DIVIDER_WALL_HP,
+          level: 0,
+          armor: 0.75,
+          totalCost: 0,
+          divider: true,
+        };
+        this.structures.set(id, wall);
+        this.fillOccupancy(wall, id);
+      }
+    }
+    state.territories = territories;
+    const primary = this.structures.get(this.baseId);
+    if (primary && primary.kind === 'base') {
+      this.world.baseX = primary.x;
+      this.world.baseY = primary.y;
+    }
+    this.world.exploreCenterX = layout.centerX;
+    this.world.exploreCenterY = layout.centerY;
+    this.world.exploreRadius = layout.revealRadius;
+    this.world.exploreTier = 0;
+    this.world.deploying = false;
+    this.deploying = false;
+    this.gridVersion++;
+  }
+
+  private walletKey(): string {
+    if (this.activePlayerId && this.wallets[this.activePlayerId] !== undefined) return this.activePlayerId;
+    const first = this.modeState?.participants[0]?.id;
+    if (first && this.wallets[first] !== undefined) return first;
+    return SOLO_WALLET;
+  }
+
+  /** Selects which participant's wallet subsequent spending/income uses. */
+  setActivePlayer(playerId: string | null): void {
+    this.activePlayerId = playerId;
+  }
+
+  walletOf(playerId: string): number {
+    return this.wallets[playerId] ?? 0;
+  }
+
+  private creditWallet(playerId: string | null | undefined, amount: number): string {
+    const key = playerId && this.wallets[playerId] !== undefined ? playerId : this.walletKey();
+    this.wallets[key] = (this.wallets[key] ?? 0) + amount;
+    return key;
+  }
+
+  private actorParticipant(): ModeParticipant | null {
+    if (!this.modeState) return null;
+    return (
+      this.modeState.participants.find((p) => p.id === this.activePlayerId) ??
+      this.modeState.participants[0] ??
+      null
+    );
+  }
+
+  private placementOwnership(): { ownerId?: string; teamId?: string } {
+    const actor = this.actorParticipant();
+    if (!actor) return {};
+    return { ownerId: actor.id, ...(actor.teamId ? { teamId: actor.teamId } : {}) };
+  }
+
+  /** Reason the acting player cannot build here, or null when allowed. */
+  private actorBuildBlock(fp: { x: number; y: number; w: number; h: number }): string | null {
+    const state = this.modeState;
+    if (!state) return null;
+    const actor = this.actorParticipant();
+    if (!actor) return 'No commander in this match';
+    if (!actor.alive) return 'Your base was destroyed — spectating';
+    if (!modeUsesTerritories(state.mode)) return null;
+    const territory = state.territories.find((t) => t.id === actor.territoryId);
+    if (!territory) return 'Your territory is no longer available';
+    for (let y = fp.y; y < fp.y + fp.h; y++) {
+      for (let x = fp.x; x < fp.x + fp.w; x++) {
+        if (x < territory.x0 || x > territory.x1 || y < territory.y0 || y > territory.y1) {
+          return 'Outside your territory — build inside your own divided zone';
+        }
+      }
+    }
+    return null;
+  }
+
+  /** Whether the acting player is allowed to control/upgrade/sell an existing structure. */
+  private canControlStructure(s: Structure): boolean {
+    const state = this.modeState;
+    if (!state) return true;
+    const actor = this.actorParticipant();
+    if (!actor) return true;
+    if (!actor.alive) return false;
+    if (!modeUsesTerritories(state.mode)) return true;
+    if (s.kind === 'wall' && s.divider) return false;
+    if (state.mode === 'team-vs-team') {
+      if (s.teamId && s.teamId === actor.teamId) return true;
+      if (s.ownerId) {
+        const owner = state.participants.find((p) => p.id === s.ownerId);
+        return Boolean(owner && owner.teamId === actor.teamId);
+      }
+      return false;
+    }
+    return s.ownerId === actor.id;
+  }
+
+  private territoryForBase(baseId: number): TerritoryState | null {
+    return this.modeState?.territories.find((t) => t.baseId === baseId) ?? null;
+  }
+
+  /** Divider walls conceptually run the full height of the divided canvas (no route may cross them). */
+  private isDividerColumn(x: number): boolean {
+    const list = this.modeState?.territories;
+    if (!list) return false;
+    for (const t of list) {
+      if (t.dividerX !== null && t.dividerX === x) return true;
+    }
+    return false;
+  }
+
+  private isTerritoryFrontier(t: TerritoryState, x: number, y: number): boolean {
+    if (x < t.x0 || x > t.x1 || y < t.y0 || y > t.y1) return false;
+    return y === t.y0 || y === t.y1;
+  }
+
+  private baseForTarget(targetBaseId?: number): BaseStructure | null {
+    const id = targetBaseId ?? this.baseId;
+    const base = this.structures.get(id);
+    return base && base.kind === 'base' && base.hp > 0 ? base : null;
+  }
+
+  private aliveBases(): BaseStructure[] {
+    const out: BaseStructure[] = [];
+    for (const s of this.structures.values()) {
+      if (s.kind === 'base' && s.hp > 0) out.push(s);
+    }
+    return out;
+  }
+
+  /** Base belonging to the active/acting player (or the primary base in solo/shared play). */
+  localBase(): BaseStructure | undefined {
+    const state = this.modeState;
+    const actor = this.actorParticipant();
+    if (state && actor) {
+      if (actor.teamId) {
+        const territory = state.territories.find((t) => t.teamId === actor.teamId);
+        if (territory) {
+          const base = this.structures.get(territory.baseId);
+          if (base && base.kind === 'base') return base;
+        }
+      }
+      if (actor.baseId !== null) {
+        const base = this.structures.get(actor.baseId);
+        if (base && base.kind === 'base') return base;
+      }
+    }
+    const base = this.structures.get(this.baseId);
+    return base && base.kind === 'base' ? base : undefined;
   }
 
   // -------------------------------------------------------------------------
@@ -411,7 +721,7 @@ export class Simulation {
   }
 
   hasBase(): boolean {
-    return this.structures.has(this.baseId);
+    return this.aliveBases().length > 0;
   }
 
   getBase(): BaseStructure {
@@ -421,8 +731,8 @@ export class Simulation {
   }
 
   baseHp(): number {
-    const base = this.structures.get(this.baseId);
-    return base ? base.hp : 0;
+    const base = this.localBase() ?? this.structures.get(this.baseId);
+    return base && base.kind === 'base' ? base.hp : 0;
   }
 
   structureAtCell(x: number, y: number): Structure | undefined {
@@ -438,14 +748,19 @@ export class Simulation {
   }
 
   isBaseAdjacent(x: number, y: number): boolean {
-    const b = this.structures.get(this.baseId);
-    if (!b) return false;
-    if (x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h) return false;
-    return this.isBaseCell(x + 1, y) || this.isBaseCell(x - 1, y) || this.isBaseCell(x, y + 1) || this.isBaseCell(x, y - 1);
+    return this.isBaseAdjacentTo(this.structures.get(this.baseId), x, y);
   }
 
-  distanceToBase(x: number, y: number): number {
-    const b = this.structures.get(this.baseId);
+  private isBaseAdjacentTo(b: Structure | undefined, x: number, y: number): boolean {
+    if (!b) return false;
+    if (x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h) return false;
+    const inside = (cx: number, cy: number): boolean => cx >= b.x && cx < b.x + b.w && cy >= b.y && cy < b.y + b.h;
+    return inside(x + 1, y) || inside(x - 1, y) || inside(x, y + 1) || inside(x, y - 1);
+  }
+
+  distanceToBase(x: number, y: number, targetBaseId?: number): number {
+    const raw = this.structures.get(targetBaseId ?? this.baseId);
+    const b = raw && raw.kind === 'base' ? raw : undefined;
     if (!b) return Infinity;
     const dx = Math.max(b.x - x, 0, x - (b.x + b.w));
     const dy = Math.max(b.y - y, 0, y - (b.y + b.h));
@@ -492,6 +807,10 @@ export class Simulation {
     const buildableNear = this.countBuildableAround(anchorX, anchorY);
     const fail = (reason: string): DeploymentCheck => ({ ok: false, reason, footprint, buildableNear });
     if (!this.deploying) return fail('The command base is already established');
+    if (this.modeState && this.modeState.participants.length > 0) {
+      const actor = this.actorParticipant();
+      if (actor && !actor.alive) return fail('Your base was destroyed — spectating');
+    }
     // Anywhere inside the starting area, inset 2 cells from its edge for spawning clearance.
     if (anchorX < DEPLOY_ANCHOR_MIN || anchorX > DEPLOY_ANCHOR_MAX_X || anchorY < DEPLOY_ANCHOR_MIN || anchorY > DEPLOY_ANCHOR_MAX_Y) {
       return fail('Outside the deployment zone — the base must fit inside the starting area, inset 2 cells from its edge');
@@ -561,6 +880,7 @@ export class Simulation {
   foundBase(anchorX: number, anchorY: number): PlacementResult {
     const check = this.canFoundBase(anchorX, anchorY);
     if (!check.ok) return { ok: false, reason: check.reason };
+    const ownership = this.placementOwnership();
     const base: BaseStructure = {
       id: this.baseId,
       kind: 'base',
@@ -570,11 +890,17 @@ export class Simulation {
       h: BASE_H,
       hp: this.rules.baseHealth,
       maxHp: this.rules.baseHealth,
+      ...ownership,
     };
     this.structures.set(base.id, base);
     this.fillOccupancy(base, base.id);
     this.world.foundBase(anchorX, anchorY);
     this.deploying = false;
+    if (this.modeState) {
+      for (const p of this.modeState.participants) {
+        if (p.baseId === null) p.baseId = base.id;
+      }
+    }
     this.gridVersion++;
     this.emit({ type: 'basePlaced', x: anchorX, y: anchorY });
     return { ok: true, id: base.id, x: anchorX, y: anchorY };
@@ -600,6 +926,7 @@ export class Simulation {
 
   private passableForRoute(x: number, y: number): boolean {
     if (!this.world.isExplored(x, y)) return false;
+    if (this.isDividerColumn(x)) return false;
     const id = this.occupancy.get(cellKey(x, y));
     if (id !== undefined) {
       // Vanishing roadways are drivable traps, not obstacles: they never block a route.
@@ -615,10 +942,10 @@ export class Simulation {
     return this.world.isPassableTerrain(x, y);
   }
 
-  /** True when the base can still be reached from at least one point on the explored frontier. */
+  /** True when every living base can still be reached from its territory/explored frontier. */
   routesIntact(extraBlock?: { x: number; y: number; w: number; h: number }): boolean {
-    const base = this.structures.get(this.baseId);
-    if (!base || base.kind !== 'base') return false;
+    const bases = this.aliveBases();
+    if (bases.length === 0) return false;
     const blocked: string[] = [];
     if (extraBlock) {
       for (let yy = extraBlock.y; yy < extraBlock.y + extraBlock.h; yy++) {
@@ -631,18 +958,26 @@ export class Simulation {
         }
       }
     }
-    const ring = this.ringCells(base).filter((c) => this.passableForRoute(c.x, c.y));
-    let ok = false;
-    if (ring.length > 0) {
-      ok = bfsReach({
-        starts: ring,
-        passable: (x, y) => this.passableForRoute(x, y),
-        found: (x, y) => this.world.isBoundaryCell(x, y),
-        maxVisited: 90000,
-      });
+    let allOk = true;
+    for (const base of bases) {
+      const territory = this.territoryForBase(base.id);
+      const ring = this.ringCells(base).filter((c) => this.passableForRoute(c.x, c.y));
+      let ok = false;
+      if (ring.length > 0) {
+        ok = bfsReach({
+          starts: ring,
+          passable: (x, y) => this.passableForRoute(x, y),
+          found: (x, y) => (territory ? this.isTerritoryFrontier(territory, x, y) : this.world.isBoundaryCell(x, y)),
+          maxVisited: 90000,
+        });
+      }
+      if (!ok) {
+        allOk = false;
+        break;
+      }
     }
     for (const k of blocked) this.occupancy.delete(k);
-    return ok;
+    return allOk;
   }
 
   /** True when a ground vehicle at (cx, cy) has a legal open route to the command base's perimeter. */
@@ -712,6 +1047,8 @@ export class Simulation {
     if (!def) return fail('Unknown terrain type');
     if (this.deploying) return fail('Deploy the command base first');
     if (this.status !== 'playing') return fail('Mission ended');
+    const terrBlock = this.actorBuildBlock({ x: cx, y: cy, w: 1, h: 1 });
+    if (terrBlock) return fail(terrBlock);
     if (!this.world.isExplored(cx, cy)) return fail('Outside explored area — explore further first');
     if (this.terrainBlocks.has(cellKey(cx, cy))) return fail('Terrain already engineered here');
     if (this.structureAtCell(cx, cy)) return fail('Structure in the way');
@@ -749,6 +1086,11 @@ export class Simulation {
   removeTerrain(cx: number, cy: number): boolean {
     const key = cellKey(cx, cy);
     if (!this.terrainBlocks.has(key)) return false;
+    if (this.modeState && modeUsesTerritories(this.modeState.mode)) {
+      const actor = this.actorParticipant();
+      const territory = actor ? this.modeState.territories.find((t) => t.id === actor.territoryId) : undefined;
+      if (!actor?.alive || !territory || cx < territory.x0 || cx > territory.x1 || cy < territory.y0 || cy > territory.y1) return false;
+    }
     this.terrainBlocks.delete(key);
     this.gridVersion++;
     this.emit({ type: 'terrain', x: cx, y: cy, terrain: 'clear' });
@@ -768,6 +1110,8 @@ export class Simulation {
     const fail = (reason: string): PlacementCheck => ({ ok: false, reason, cost, footprint: fp, hp });
     if (this.deploying) return fail('Deploy the command base first');
     if (this.status !== 'playing') return fail('Mission ended');
+    const terrBlock = this.actorBuildBlock(fp);
+    if (terrBlock) return fail(terrBlock);
     if (!this.world.isExplored(cx, cy)) return fail('Outside explored area — explore further first');
     if (this.world.terrainAt(cx, cy) === 2) return fail('Hazardous terrain — cannot build here');
     if (this.world.obstacleAt(cx, cy)) return fail('Blocked by a natural obstacle');
@@ -810,6 +1154,7 @@ export class Simulation {
       angle: -Math.PI / 2,
       spin: 0,
       hitTimers: {},
+      ...this.placementOwnership(),
     };
     this.credits -= check.cost;
     this.stats.creditsSpent += check.cost;
@@ -846,6 +1191,7 @@ export class Simulation {
   upgradeDefense(id: number, stat: DefenseUpgradeStat): { ok: boolean; reason?: string; cost?: number } {
     const s = this.structures.get(id);
     if (!s || s.kind !== 'defense') return { ok: false, reason: 'Not a defensive structure' };
+    if (!this.canControlStructure(s)) return { ok: false, reason: 'You can only upgrade your own defences' };
     const def = DEFENSE_DEFS[s.defenseType as DefenseType];
     if (!def || !def.upgrades[stat]) return { ok: false, reason: 'Unknown upgrade for this structure' };
     const level = safeUpgradeLevel(s.upgrades[stat] ?? 0);
@@ -966,6 +1312,8 @@ export class Simulation {
     const fail = (reason: string): PlacementCheck => ({ ok: false, reason, cost, footprint: fp, hp });
     if (this.deploying) return fail('Deploy the command base first');
     if (this.status !== 'playing') return fail('Mission ended');
+    const terrBlock = this.actorBuildBlock(fp);
+    if (terrBlock) return fail(terrBlock);
     if (kind === 'airbase' && !this.rules.aircraftEnabled) return fail('Aircraft system is disabled in these rules');
     if (kind === 'airbase' && this.firstAirbase()) return fail('Only one Airbase may be operational');
     if (kind === 'teleporter' && this.teleporterCount() >= TELEPORT_MAX) return fail(`Teleporter network limit reached (${TELEPORT_MAX} gates max)`);
@@ -1010,7 +1358,7 @@ export class Simulation {
     if (!check.ok) return { ok: false, reason: check.reason };
     const id = this.allocId();
     const fp = check.footprint;
-    const common = { id, x: fp.x, y: fp.y, w: fp.w, h: fp.h, hp: check.hp, maxHp: check.hp };
+    const common = { id, x: fp.x, y: fp.y, w: fp.w, h: fp.h, hp: check.hp, maxHp: check.hp, ...this.placementOwnership() };
     const isTrap = kind === 'trap' || kind === 'roadway';
     let s: Structure;
     if (kind === 'wall') {
@@ -1110,6 +1458,8 @@ export class Simulation {
     const s = this.structures.get(id);
     if (!s) return { ok: false, reason: 'Structure not found' };
     if (s.kind === 'base') return { ok: false, reason: 'The base cannot be sold' };
+    if (s.kind === 'wall' && s.divider) return { ok: false, reason: 'Mode divider walls are permanent' };
+    if (!this.canControlStructure(s)) return { ok: false, reason: 'You can only sell structures belonging to you' };
     const refund = this.sellValue(s);
     this.credits += refund;
     this.stats.creditsEarned += refund;
@@ -1131,6 +1481,7 @@ export class Simulation {
   upgradeTurret(id: number, stat: UpgradeStat): { ok: boolean; reason?: string; cost?: number } {
     const s = this.findTurretById(id);
     if (!s) return { ok: false, reason: 'Not a turret' };
+    if (!this.canControlStructure(s)) return { ok: false, reason: 'You can only upgrade your own defences' };
     const def = UPGRADE_DEFS[stat];
     if (!def) return { ok: false, reason: 'Unknown upgrade' };
     if (!def.applies(s.config.weaponId)) return { ok: false, reason: `${def.name} does not apply to this weapon` };
@@ -1183,6 +1534,7 @@ export class Simulation {
   setTurretAmmo(id: number, ammoId: string): { ok: boolean; reason?: string; cost?: number; unlockedNow?: boolean } {
     const s = this.findTurretById(id);
     if (!s) return { ok: false, reason: 'Not a turret' };
+    if (!this.canControlStructure(s)) return { ok: false, reason: 'You can only modify your own turrets' };
     const weapon = WEAPONS[s.config.weaponId];
     const ammo = AMMUNITION[ammoId];
     if (!ammo || !weapon) return { ok: false, reason: 'Unknown ammunition' };
@@ -1219,6 +1571,8 @@ export class Simulation {
   upgradeWall(id: number): { ok: boolean; reason?: string; cost?: number } {
     const wall = this.structures.get(id);
     if (!wall || wall.kind !== 'wall') return { ok: false, reason: 'Not a wall' };
+    if (wall.divider) return { ok: false, reason: 'Mode divider walls are permanent' };
+    if (!this.canControlStructure(wall)) return { ok: false, reason: 'You can only upgrade your own walls' };
     const level = safeUpgradeLevel(wall.level ?? 0);
     const quote = wallUpgradeQuote(level, this.hpFor('wall') || WALL_HP);
     if (this.credits < quote.cost) return { ok: false, reason: `Insufficient credits — need £${quote.cost}` };
@@ -1240,6 +1594,8 @@ export class Simulation {
   mountWallWeapon(wallId: number, config: TurretConfig): { ok: boolean; reason?: string; cost?: number } {
     const wall = this.structures.get(wallId);
     if (!wall || wall.kind !== 'wall') return { ok: false, reason: 'Select a wall first' };
+    if (wall.divider) return { ok: false, reason: 'Mode divider walls cannot mount weapons' };
+    if (!this.canControlStructure(wall)) return { ok: false, reason: 'You can only mount weapons on your own walls' };
     if (wall.mount) return { ok: false, reason: 'This wall already has a mounted weapon' };
     if (safeUpgradeLevel(wall.level ?? 0) < WALL_MOUNT_MIN_LEVEL) return { ok: false, reason: 'Fortify the wall once before mounting a weapon' };
     if (!canMountWeaponOnWall(config.weaponId) || !WEAPONS[config.weaponId]) return { ok: false, reason: 'This weapon cannot be mounted on a wall' };
@@ -1260,6 +1616,7 @@ export class Simulation {
       upgrades: emptyUpgrades(),
       totalCost: cost,
       ammoUnlocked: ['standard'],
+      ...this.placementOwnership(),
       cooldown: 0,
       angle: -Math.PI / 2,
       targetId: null,
@@ -1285,6 +1642,7 @@ export class Simulation {
   unmountWallWeapon(wallId: number): { ok: boolean; reason?: string; refund?: number } {
     const wall = this.structures.get(wallId);
     if (!wall || wall.kind !== 'wall' || !wall.mount) return { ok: false, reason: 'No mounted weapon on this wall' };
+    if (!this.canControlStructure(wall)) return { ok: false, reason: 'You can only modify your own walls' };
     const refund = Math.floor(wall.mount.totalCost * SELL_REFUND);
     wall.mount = undefined;
     wall.totalCost = Math.max(WALL_COST, (wall.totalCost ?? WALL_COST) - (wall.totalCost ?? 0) * 0);
@@ -1305,6 +1663,7 @@ export class Simulation {
   upgradeRoadway(id: number): { ok: boolean; reason?: string; cost?: number } {
     const s = this.structures.get(id);
     if (!s || s.kind !== 'roadway') return { ok: false, reason: 'Not a vanishing roadway' };
+    if (!this.canControlStructure(s)) return { ok: false, reason: 'You can only upgrade your own traps' };
     const level = s.level ?? 0;
     if (level >= MAX_UPGRADE_LEVEL) return { ok: false, reason: 'Already at maximum level' };
     const cost = this.roadwayUpgradeCost(level);
@@ -1325,6 +1684,7 @@ export class Simulation {
   upgradeTeleporter(id: number): { ok: boolean; reason?: string; cost?: number } {
     const s = this.structures.get(id);
     if (!s || s.kind !== 'teleporter') return { ok: false, reason: 'Not a teleporter' };
+    if (!this.canControlStructure(s)) return { ok: false, reason: 'You can only upgrade your own teleporters' };
     if (s.smartRouting) return { ok: false, reason: 'Smart Routing is already installed on this gate' };
     const cost = TELEPORT_SMART_COST;
     if (this.credits < cost) return { ok: false, reason: `Insufficient credits — need £${Math.ceil(cost - this.credits)} more` };
@@ -1341,6 +1701,7 @@ export class Simulation {
   setTeleportReceiver(id: number, receiverId: number | null): { ok: boolean; reason?: string } {
     const t = this.structures.get(id);
     if (!t || t.kind !== 'teleporter') return { ok: false, reason: 'Not a teleporter' };
+    if (!this.canControlStructure(t)) return { ok: false, reason: 'You can only modify your own teleporters' };
     if (receiverId !== null) {
       const r = this.structures.get(receiverId);
       if (!r || r.kind !== 'receiver') return { ok: false, reason: 'Receiver not found' };
@@ -1356,6 +1717,7 @@ export class Simulation {
   setTeleportRule(id: number, enemyType: EnemyType, receiverId: number | null): { ok: boolean; reason?: string } {
     const t = this.structures.get(id);
     if (!t || t.kind !== 'teleporter') return { ok: false, reason: 'Not a teleporter' };
+    if (!this.canControlStructure(t)) return { ok: false, reason: 'You can only modify your own teleporters' };
     if (!t.smartRouting) return { ok: false, reason: 'Purchase Smart Routing on this gate first' };
     if (!ENEMIES[enemyType]) return { ok: false, reason: 'Unknown vehicle type' };
     if (receiverId !== null) {
@@ -1442,7 +1804,7 @@ export class Simulation {
       if (whole > 0) {
         s.buffer = total - whole;
         s.extracted = (s.extracted ?? 0) + whole;
-        this.credits += whole;
+        this.creditWallet(s.ownerId, whole);
         this.stats.creditsEarned += whole;
       } else {
         s.buffer = total;
@@ -1454,6 +1816,7 @@ export class Simulation {
   upgradeMiner(id: number): { ok: boolean; reason?: string; cost?: number } {
     const s = this.structures.get(id);
     if (!s || s.kind !== 'miner') return { ok: false, reason: 'Not a resource miner' };
+    if (!this.canControlStructure(s)) return { ok: false, reason: 'You can only upgrade your own miner' };
     const level = Math.max(0, Math.floor(s.level ?? 0));
     const cost = minerUpgradeCost(level);
     if (cost === null) return { ok: false, reason: 'Miner is already at maximum level' };
@@ -1648,6 +2011,7 @@ export class Simulation {
   repairStructure(id: number): { ok: boolean; reason?: string; cost?: number } {
     const s = this.structures.get(id);
     if (!s) return { ok: false, reason: 'Structure not found' };
+    if (!this.canControlStructure(s)) return { ok: false, reason: 'You can only repair your own structures' };
     const cost = this.repairCostFor(s);
     if (cost <= 0) return { ok: false, reason: 'Structure is undamaged' };
     if (this.credits < cost) return { ok: false, reason: `Insufficient credits — need £${cost}` };
@@ -1659,17 +2023,19 @@ export class Simulation {
   }
 
   repairBaseCost(): number {
-    return this.hasBase() ? this.repairCostFor(this.getBase()) : 0;
+    const base = this.localBase();
+    return base ? this.repairCostFor(base) : 0;
   }
 
   repairBase(): { ok: boolean; reason?: string; cost?: number } {
-    if (!this.hasBase()) return { ok: false, reason: 'No base yet' };
-    return this.repairStructure(this.baseId);
+    const base = this.localBase();
+    if (!base || base.hp <= 0) return { ok: false, reason: 'No base yet' };
+    return this.repairStructure(base.id);
   }
 
   setTurretPolicy(id: number, policy: TurretConfig['policy']): boolean {
-    const s = this.structures.get(id);
-    if (!s || s.kind !== 'turret') return false;
+    const s = this.findTurretById(id);
+    if (!s || !this.canControlStructure(s)) return false;
     s.config.policy = policy;
     s.thinkTimer = 0;
     return true;
@@ -1798,7 +2164,24 @@ export class Simulation {
     if (this.deploying) return { ok: false, reason: 'Deploy the command base first' };
     if (this.status !== 'playing') return { ok: false, reason: 'Mission ended' };
     if (this.waveActive) return { ok: false, reason: 'A wave is already in progress' };
-    this.spawnQueue = buildSpawnQueue(this.wave, this.rules);
+    const roster = buildSpawnQueue(this.wave, this.rules);
+    const bases = this.aliveBases();
+    const targets = bases.length > 0 ? bases : [];
+    if (this.modeState && targets.length > 1) {
+      // Same enemy wave composition sent to every living base (one copy per base).
+      const expanded: SpawnEntry[] = [];
+      for (const base of targets) {
+        for (const entry of roster) expanded.push({ ...entry, targetBaseId: base.id });
+      }
+      expanded.sort((a, b) => a.time - b.time);
+      this.spawnQueue = expanded;
+    } else {
+      const targetId = targets[0]?.id;
+      this.spawnQueue = roster.map((entry) => ({
+        ...entry,
+        ...(this.modeState && targetId !== undefined ? { targetBaseId: targetId } : {}),
+      }));
+    }
     this.spawnCursor = 0;
     this.waveClock = 0;
     this.waveTotal = this.spawnQueue.length;
@@ -1830,8 +2213,17 @@ export class Simulation {
     const wave = this.wave;
     const bonus = waveBonus(wave);
     this.waveActive = false;
-    this.credits += bonus;
-    this.stats.creditsEarned += bonus;
+    const recipients = this.modeState
+      ? this.modeState.participants.filter((p) => p.alive).map((p) => p.id)
+      : [];
+    if (recipients.length > 0) {
+      // Co-op / divided modes: each surviving commander earns their own wave income.
+      for (const id of recipients) this.creditWallet(id, bonus);
+      this.stats.creditsEarned += bonus * recipients.length;
+    } else {
+      this.credits += bonus;
+      this.stats.creditsEarned += bonus;
+    }
     this.stats.wavesCleared++;
     for (const s of this.structures.values()) {
       const turret = s.kind === 'turret' ? s : s.kind === 'wall' ? s.mount : undefined;
@@ -1851,11 +2243,67 @@ export class Simulation {
     });
     this.emit({ type: 'waveClear', wave, bonus });
     if (this.rules.totalWaves > 0 && wave >= this.rules.totalWaves) {
-      this.status = 'victory';
-      this.emit({ type: 'gameOver', victory: true });
+      this.resolveFinalWaveVictory();
     } else {
       this.wave++;
     }
+  }
+
+  /** Decides the match winner when the final scheduled wave is cleared. */
+  private resolveFinalWaveVictory(): void {
+    const state = this.modeState;
+    if (!state) {
+      this.status = 'victory';
+      this.emit({ type: 'gameOver', victory: true });
+      return;
+    }
+    if (!modeUsesTerritories(state.mode)) {
+      state.resolved = true;
+      state.winnerIds = state.participants.filter((p) => p.alive).map((p) => p.id);
+      state.winnerTeamIds = state.teams.map((t) => t.id);
+      this.status = 'victory';
+      this.emit({ type: 'gameOver', victory: true });
+      return;
+    }
+    const baseRatio = (baseId: number | null): number => {
+      if (baseId === null) return -1;
+      const b = this.structures.get(baseId);
+      if (!b || b.kind !== 'base' || b.hp <= 0) return -1;
+      return b.hp / Math.max(1, b.maxHp);
+    };
+    state.resolved = true;
+    if (state.mode === 'pvp') {
+      const alive = state.participants.filter((p) => p.alive);
+      if (alive.length === 0) {
+        this.status = 'defeat';
+        this.emit({ type: 'gameOver', victory: false });
+        return;
+      }
+      const best = Math.max(...alive.map((p) => baseRatio(p.baseId)));
+      state.winnerIds = alive.filter((p) => baseRatio(p.baseId) === best).map((p) => p.id);
+      this.status = 'victory';
+      this.emit({ type: 'gameOver', victory: true });
+      return;
+    }
+    const teamScores = state.teams
+      .filter((team) => team.playerIds.length > 0)
+      .map((team) => {
+        const territory = state.territories.find((t) => t.teamId === team.id);
+        return { team, ratio: baseRatio(territory?.baseId ?? null) };
+      })
+      .filter((entry) => entry.ratio >= 0);
+    if (teamScores.length === 0) {
+      this.status = 'defeat';
+      this.emit({ type: 'gameOver', victory: false });
+      return;
+    }
+    const best = Math.max(...teamScores.map((e) => e.ratio));
+    const winners = teamScores.filter((entry) => entry.ratio === best).map((entry) => entry.team);
+    state.winnerTeamIds = winners.map((t) => t.id);
+    const winnerSet = new Set(state.winnerTeamIds);
+    state.winnerIds = state.participants.filter((p) => p.teamId !== null && winnerSet.has(p.teamId)).map((p) => p.id);
+    this.status = 'victory';
+    this.emit({ type: 'gameOver', victory: true });
   }
 
   // -------------------------------------------------------------------------
@@ -2849,7 +3297,8 @@ export class Simulation {
     if (!e.alive) return;
     e.alive = false;
     this.enemies.delete(e.id);
-    this.credits += e.reward;
+    const rewardOwner = this.killRewardOwner(e);
+    this.creditWallet(rewardOwner, e.reward);
     this.stats.kills++;
     this.stats.killCredits += e.reward;
     this.stats.creditsEarned += e.reward;
@@ -2887,16 +3336,106 @@ export class Simulation {
     }
   }
 
-  damageBase(amount: number, sx: number, sy: number): void {
-    if (this.status !== 'playing' || !this.hasBase()) return;
-    const base = this.getBase();
+  /** Chooses whose wallet receives a kill reward (killer owner, else target-base owner, else actor). */
+  private killRewardOwner(e: Enemy): string | null {
+    if (!this.modeState) return null;
+    const src = e.lastHitSourceId !== null ? this.structures.get(e.lastHitSourceId) : undefined;
+    if (src?.ownerId && this.wallets[src.ownerId] !== undefined) return src.ownerId;
+    const base = this.baseForTarget(e.targetBaseId);
+    if (base?.ownerId && this.wallets[base.ownerId] !== undefined) return base.ownerId;
+    if (base?.teamId) {
+      const team = this.modeState.teams.find((t) => t.id === base.teamId);
+      const ownerId = team?.playerIds.find((id) => this.wallets[id] !== undefined);
+      if (ownerId) return ownerId;
+    }
+    if (src?.teamId) {
+      const team = this.modeState.teams.find((t) => t.id === src.teamId);
+      const ownerId = team?.playerIds.find((id) => this.wallets[id] !== undefined);
+      if (ownerId) return ownerId;
+    }
+    return this.walletKey();
+  }
+
+  damageBase(amount: number, sx: number, sy: number, targetBaseId?: number): void {
+    if (this.status !== 'playing') return;
+    const base = this.baseForTarget(targetBaseId);
+    if (!base) return;
     const applied = Math.min(base.hp, amount);
     base.hp = Math.max(0, base.hp - amount);
     this.stats.baseDamageTaken += applied;
     this.emit({ type: 'baseHit', damage: amount, x: sx, y: sy });
-    if (base.hp <= 0) {
+    if (base.hp <= 0) this.handleBaseDestroyed(base);
+  }
+
+  /** Eliminates a base's owner/team, updates mode outcomes and clears enemies targeting the fallen base. */
+  private handleBaseDestroyed(base: BaseStructure): void {
+    const state = this.modeState;
+    if (!state) {
       this.status = 'defeat';
       this.emit({ type: 'gameOver', victory: false });
+      return;
+    }
+    if (!modeUsesTerritories(state.mode)) {
+      for (const p of state.participants) p.alive = false;
+      state.resolved = true;
+      state.winnerIds = [];
+      state.winnerTeamIds = [];
+      this.status = 'defeat';
+      this.emit({ type: 'gameOver', victory: false });
+      return;
+    }
+    for (const p of state.participants) {
+      if (p.baseId === base.id) p.alive = false;
+    }
+    // Clear enemies that were marching on this base so the wave can still resolve.
+    for (const [enemyId, enemy] of [...this.enemies.entries()]) {
+      if ((enemy.targetBaseId ?? this.baseId) !== base.id) continue;
+      enemy.alive = false;
+      this.enemies.delete(enemyId);
+      if (this.waveActive) this.waveLeaked++;
+    }
+    this.removeStructure(base.id);
+    if (this.baseId === base.id) {
+      const next = this.aliveBases()[0];
+      if (next) {
+        this.baseId = next.id;
+        this.world.baseX = next.x;
+        this.world.baseY = next.y;
+      }
+    }
+    const aliveBases = this.aliveBases();
+    if (aliveBases.length === 0) {
+      state.resolved = true;
+      this.status = 'defeat';
+      this.emit({ type: 'gameOver', victory: false });
+      return;
+    }
+    if (state.mode === 'pvp') {
+      const alivePlayers = state.participants.filter((p) => p.alive);
+      if (alivePlayers.length === 1) {
+        state.resolved = true;
+        state.winnerIds = [alivePlayers[0].id];
+        this.status = 'victory';
+        this.emit({ type: 'gameOver', victory: true });
+      }
+      return;
+    }
+    if (state.mode === 'team-vs-team') {
+      const aliveTeamIds = state.teams
+        .filter((team) => state.territories.some((t) => t.teamId === team.id && this.structures.has(t.baseId) && (this.structures.get(t.baseId)?.hp ?? 0) > 0))
+        .map((team) => team.id);
+      if (aliveTeamIds.length <= 1) {
+        state.resolved = true;
+        if (aliveTeamIds.length === 1) {
+          state.winnerTeamIds = [aliveTeamIds[0]];
+          state.winnerIds = state.participants.filter((p) => p.teamId === aliveTeamIds[0]).map((p) => p.id);
+          this.status = 'victory';
+          this.emit({ type: 'gameOver', victory: true });
+        } else {
+          this.status = 'defeat';
+          this.emit({ type: 'gameOver', victory: false });
+        }
+      }
     }
   }
 
@@ -2987,12 +3526,14 @@ export class Simulation {
   }
 
   private cellRouteCost(type: EnemyType, x: number, y: number, allowWalls: boolean, allowObstacles: boolean, congestion: Map<string, number> | null, jitter: number, jitterSeed: number): number {
+    if (this.isDividerColumn(x)) return Infinity;
     const cid = cellId(x, y);
     const sid = this.occupancyNum.get(cid);
     if (sid !== undefined) {
       const s = this.structures.get(sid);
       const passThrough = s && (s.kind === 'roadway' || s.kind === 'teleporter' || s.kind === 'receiver' || (s.kind === 'defense' && DEFENSE_DEFS[s.defenseType as DefenseType]?.blocksRouting === false));
       if (s && !passThrough) {
+        if (s.kind === 'wall' && s.divider) return Infinity;
         if (allowWalls) {
           if (s.kind === 'wall') return WALL_BREACH_COST;
           // Saboteurs also route through (and wreck) long-range emplacements and Airbases.
@@ -3040,10 +3581,10 @@ export class Simulation {
     };
   }
 
-  /** Independent route search for one enemy from its current cell. */
-  computeEnemyRoute(type: EnemyType, start: Cell, enemyId: number, congestion: Map<string, number> | null): AStarResult | null {
-    const base = this.structures.get(this.baseId);
-    if (!base || base.kind !== 'base') return null;
+  /** Independent route search for one enemy from its current cell to its target base. */
+  computeEnemyRoute(type: EnemyType, start: Cell, enemyId: number, congestion: Map<string, number> | null, targetBaseId?: number): AStarResult | null {
+    const base = this.baseForTarget(targetBaseId);
+    if (!base) return null;
     const def = ENEMIES[type];
     const profile = ENEMY_MOVEMENT[type];
     const allowWalls = def.saboteur;
@@ -3054,8 +3595,8 @@ export class Simulation {
     for (const margin of margins) {
       const res = findPath({
         start,
-        isGoal: (x, y) => this.isBaseAdjacent(x, y),
-        heuristic: (x, y) => this.heuristicToBase(x, y),
+        isGoal: (x, y) => this.isBaseAdjacentTo(base, x, y),
+        heuristic: (x, y) => this.heuristicToBase(x, y, base),
         cost: (x, y) => this.cellRouteCost(type, x, y, allowWalls, allowObstacles, congestion, jitter, jitterSeed),
         bounds: {
           minX: Math.min(start.x, base.x) - margin,
@@ -3070,8 +3611,8 @@ export class Simulation {
     return null;
   }
 
-  private heuristicToBase(x: number, y: number): number {
-    const b = this.structures.get(this.baseId);
+  private heuristicToBase(x: number, y: number, base?: BaseStructure): number {
+    const b = base ?? this.structures.get(this.baseId);
     if (!b) return 0;
     const dx = Math.max(b.x - x, 0, x - (b.x + b.w - 1));
     const dy = Math.max(b.y - y, 0, y - (b.y + b.h - 1));
@@ -3099,7 +3640,7 @@ export class Simulation {
   private evaluateEnemyRoute(e: Enemy, congestion: Map<string, number> | null, force = false): void {
     if (e.air) return;
     const start: Cell = { x: Math.floor(e.x), y: Math.floor(e.y) };
-    const res = this.computeEnemyRoute(e.type, start, e.id, congestion);
+    const res = this.computeEnemyRoute(e.type, start, e.id, congestion, e.targetBaseId);
     const hasCurrent = e.path !== null && e.pathIndex < e.path.length;
     const nextBlocked = hasCurrent && e.path !== null ? this.isCellHardBlockedFor(e, e.path[e.pathIndex]) : false;
     const curCost = hasCurrent ? this.remainingPathCost(e, congestion) : Infinity;
@@ -3123,6 +3664,7 @@ export class Simulation {
 
   /** Structures a Null Saboteur is willing to stop and destroy en route: walls, Airbases and long-range weapons. */
   isSabotageTarget(s: Structure): boolean {
+    if (s.kind === 'wall' && s.divider) return false;
     if (s.kind === 'wall' || s.kind === 'airbase' || s.kind === 'runway' || s.kind === 'defense') return true;
     return s.kind === 'turret' && SABOTAGE_WEAPONS.includes(s.config.weaponId);
   }
@@ -3248,6 +3790,7 @@ export class Simulation {
   private isCellHardBlockedFor(e: Enemy, next: Cell): boolean {
     const def = ENEMIES[e.type];
     const profile = ENEMY_MOVEMENT[e.type];
+    if (this.isDividerColumn(next.x)) return true;
     const s = this.structureAtCell(next.x, next.y);
     if (s && !(s.kind === 'roadway' || s.kind === 'teleporter' || s.kind === 'receiver' || (s.kind === 'defense' && DEFENSE_DEFS[s.defenseType as DefenseType]?.blocksRouting === false))) {
       if (def.saboteur && this.isSabotageTarget(s)) return false;
@@ -3300,21 +3843,53 @@ export class Simulation {
     return { x, y };
   }
 
-  private spawnEnemy(type: EnemyType, gateIdx: number): Enemy | null {
+  /** Picks a passable spawn cell on the open north/south edge of a territory (falls back to the explored boundary). */
+  private pickSpawnCell(type: EnemyType, base: BaseStructure, gateIdx: number, attempt: number): Cell | null {
+    void type;
+    const territory = this.territoryForBase(base.id);
+    if (!territory) return this.pickBoundaryCell(gateIdx, attempt);
+    const width = territory.x1 - territory.x0 + 1;
+    const sides = attempt % 2 === 0 ? [territory.y0, territory.y1] : [territory.y1, territory.y0];
+    // Prefer the carved 3-cell lane so a fresh route always exists; scan the rest if it is walled off.
+    for (const sideIndex of [0, 1]) {
+      const y = sides[sideIndex];
+      for (const x of [base.x + 2, base.x + 1, base.x + 3]) {
+        if (x < territory.x0 || x > territory.x1) continue;
+        if (this.structureAtCell(x, y)) continue;
+        if (this.terrainBlocks.has(cellKey(x, y))) continue;
+        if (!this.world.isPassableTerrain(x, y)) continue;
+        return { x, y };
+      }
+    }
+    const start = (attempt * 7 + gateIdx * 5) % width;
+    const step = width > 1 ? 5 : 1;
+    for (let k = 0; k < width; k++) {
+      const x = territory.x0 + ((start + k * step) % width);
+      for (const y of sides) {
+        if (this.structureAtCell(x, y)) continue;
+        if (this.terrainBlocks.has(cellKey(x, y))) continue;
+        if (!this.world.isPassableTerrain(x, y)) continue;
+        return { x, y };
+      }
+    }
+    return null;
+  }
+
+  private spawnEnemy(type: EnemyType, gateIdx: number, targetBaseId?: number): Enemy | null {
     const def = ENEMIES[type];
-    const base = this.structures.get(this.baseId);
+    const base = this.baseForTarget(targetBaseId);
     if (!base) return null;
     const id = this.allocId();
     let spawnCell: Cell | null = null;
     let route: AStarResult | null = null;
     for (let attempt = 0; attempt < 32; attempt++) {
-      const c = this.pickBoundaryCell(gateIdx, attempt);
+      const c = this.pickSpawnCell(type, base, gateIdx, attempt);
       if (!c) continue;
       if (def.air) {
         spawnCell = c;
         break;
       }
-      const res = this.computeEnemyRoute(type, c, id, null);
+      const res = this.computeEnemyRoute(type, c, id, null, base.id);
       if (res) {
         spawnCell = c;
         route = res;
@@ -3369,6 +3944,7 @@ export class Simulation {
       lastHitSourceId: null,
       reachedBase: false,
       alive: true,
+      targetBaseId: base.id,
     };
     if (def.boss) {
       e.boss = {
@@ -3387,16 +3963,16 @@ export class Simulation {
     return e;
   }
 
-  /** Test/diagnostic helper: spawn a ground enemy at a specific cell inside explored territory. */
-  spawnEnemyAt(type: EnemyType, cellX: number, cellY: number): Enemy | null {
+  /** Test/diagnostic helper: spawn a ground enemy at a specific cell targeting a base. */
+  spawnEnemyAt(type: EnemyType, cellX: number, cellY: number, targetBaseId?: number): Enemy | null {
     const def = ENEMIES[type];
-    const base = this.structures.get(this.baseId);
+    const base = this.baseForTarget(targetBaseId);
     if (!base) return null;
     const id = this.allocId();
     const profile = ENEMY_MOVEMENT[type];
     let route: AStarResult | null = null;
     if (!def.air) {
-      route = this.computeEnemyRoute(type, { x: cellX, y: cellY }, id, null);
+      route = this.computeEnemyRoute(type, { x: cellX, y: cellY }, id, null, base.id);
       if (!route) return null;
     }
     const scale = waveScaling(this.wave, this.rules);
@@ -3442,6 +4018,7 @@ export class Simulation {
       lastHitSourceId: null,
       reachedBase: false,
       alive: true,
+      targetBaseId: base.id,
     };
     if (def.boss) {
       const scale2 = waveScaling(this.wave, this.rules);
@@ -3469,7 +4046,12 @@ export class Simulation {
       // cannot complete until the full roster has been resolved.
       if (this.maxActiveEnemies > 0 && this.enemies.size >= this.maxActiveEnemies) break;
       const entry = this.spawnQueue[this.spawnCursor++];
-      if (this.spawnEnemy(entry.type, entry.gate)) this.waveSpawned++;
+      // A base eliminated mid-wave no longer receives its pending copies of the wave.
+      if (entry.targetBaseId !== undefined && !this.baseForTarget(entry.targetBaseId)) {
+        this.waveSpawned++;
+        continue;
+      }
+      if (this.spawnEnemy(entry.type, entry.gate, entry.targetBaseId)) this.waveSpawned++;
       else {
         // Extremely unusual: no route from the first 32 candidates. Try again shortly with new candidates.
         entry.time = this.waveClock + 0.35;
@@ -3624,7 +4206,7 @@ export class Simulation {
     }
     if (next && this.isCellHardBlockedFor(e, next)) return;
 
-    const base = this.structures.get(this.baseId);
+    const base = this.baseForTarget(e.targetBaseId);
     if (!base) return;
 
     let sabotageAhead: Structure | null = null;
@@ -3692,7 +4274,7 @@ export class Simulation {
     // (tanks, siege engines, Colossi) no longer stop at weapon range to bombard the base through
     // walls or across hazards: only an enemy that has actually reached the base perimeter attacks.
     if (!next) {
-      if (this.distanceToBase(e.x, e.y) <= BASE_ASSAULT_CONTACT) this.enemyAttacksBase(e, dt);
+      if (this.distanceToBase(e.x, e.y, base.id) <= BASE_ASSAULT_CONTACT) this.enemyAttacksBase(e, dt);
       else e.thinkTimer = 0;
       return;
     }
@@ -3781,19 +4363,19 @@ export class Simulation {
       e.reachedBase = true;
       this.stats.enemiesReachedBase++;
     }
-    const base = this.structures.get(this.baseId);
+    const base = this.baseForTarget(e.targetBaseId);
     if (!base) return;
     e.angle = Math.atan2(base.y + base.h / 2 - e.y, base.x + base.w / 2 - e.x);
     e.attackTimer -= dt;
     if (e.attackTimer <= 0) {
       e.attackTimer = e.attackInterval;
-      this.damageBase(e.baseDamage, e.x, e.y);
+      this.damageBase(e.baseDamage, e.x, e.y, base.id);
     }
   }
 
   private updateAirEnemy(e: Enemy, dt: number): void {
     const def = ENEMIES[e.type];
-    const base = this.structures.get(this.baseId);
+    const base = this.baseForTarget(e.targetBaseId);
     if (!base) return;
     // Aircraft within 5 grid squares of a miner make a strafing run on it instead of the base.
     const strafeTarget = this.targetMinerFor(e);
@@ -3820,7 +4402,7 @@ export class Simulation {
       }
       return;
     }
-    const baseDist = this.distanceToBase(e.x, e.y);
+    const baseDist = this.distanceToBase(e.x, e.y, base.id);
     const bx = base.x + base.w / 2;
     const by = base.y + base.h / 2;
     const dx = bx - e.x;
@@ -3840,7 +4422,7 @@ export class Simulation {
       let best: WallStructure | null = null;
       let bestDist = def.bombRadius;
       for (const s of this.structures.values()) {
-        if (s.kind !== 'wall') continue;
+        if (s.kind !== 'wall' || s.divider) continue;
         const d = Math.hypot(s.x + 0.5 - e.x, s.y + 0.5 - e.y);
         if (d <= bestDist) {
           bestDist = d;
@@ -4669,6 +5251,17 @@ export class Simulation {
       stats: { ...this.stats, damageBySource: { ...this.stats.damageBySource }, killsByType: { ...this.stats.killsByType } },
       waveHistory: this.waveHistory.map((w) => ({ ...w })),
       runMetrics: { ...this.runMetrics, ammoUsed: [...this.runMetrics.ammoUsed], killsByCategory: { ...this.runMetrics.killsByCategory } },
+      wallets: { ...this.wallets },
+      modeState: this.modeState
+        ? {
+            ...this.modeState,
+            participants: this.modeState.participants.map((p) => ({ ...p })),
+            teams: this.modeState.teams.map((t) => ({ ...t, playerIds: [...t.playerIds] })),
+            territories: this.modeState.territories.map((t) => ({ ...t, ownerIds: [...t.ownerIds] })),
+            winnerIds: [...this.modeState.winnerIds],
+            winnerTeamIds: [...this.modeState.winnerTeamIds],
+          }
+        : null,
       terrain: Array.from(this.terrainBlocks.entries()).map(([key, type]) => {
         const [x, y] = key.split(',').map(Number);
         return { x, y, type };
@@ -4681,16 +5274,32 @@ export class Simulation {
     sim.rng.setState(data.rngState);
     sim.time = data.time;
     sim.tick = data.tick;
-    sim.credits = data.credits;
+    sim.wallets = data.wallets && typeof data.wallets === 'object' ? { ...data.wallets } : { [SOLO_WALLET]: data.credits };
+    sim.activePlayerId = null;
+    sim.modeState = data.modeState
+      ? {
+          ...data.modeState,
+          participants: data.modeState.participants.map((p) => ({ ...p })),
+          teams: data.modeState.teams.map((t) => ({ ...t, playerIds: [...t.playerIds] })),
+          territories: data.modeState.territories.map((t) => ({ ...t, ownerIds: [...t.ownerIds] })),
+          winnerIds: [...data.modeState.winnerIds],
+          winnerTeamIds: [...data.modeState.winnerTeamIds],
+        }
+      : null;
     sim.nextId = data.nextId;
     sim.gridVersion = data.gridVersion;
     sim.occupancy.clear();
     sim.occupancyNum.clear();
     sim.structures.clear();
+    sim.baseId = 1;
+    let foundBase = false;
     for (const s of data.structures) {
       const st = structuredClone(s);
       sim.structures.set(st.id, st);
-      if (st.kind === 'base') sim.baseId = st.id;
+      if (st.kind === 'base' && (!foundBase || st.hp > 0)) {
+        if (!foundBase || (sim.structures.get(sim.baseId)?.hp ?? 0) <= 0) sim.baseId = st.id;
+        foundBase = true;
+      }
       sim.fillOccupancy(st, st.id);
       if (st.kind === 'roadway') {
         if (!st.trapType) st.trapType = 'roadway';
@@ -4746,7 +5355,10 @@ export class Simulation {
         if (!st.depositId) st.depositId = sim.world.depositAt(st.x, st.y)?.id ?? '';
       }
     }
-    sim.deploying = !sim.structures.has(sim.baseId);
+    sim.deploying = !sim.aliveBases().some((b) => b.hp > 0);
+    // Legacy saves without modeState / divided bases keep the old single-base deployment rule.
+    if (!sim.modeState && !sim.structures.has(sim.baseId)) sim.deploying = true;
+    sim.activePlayerId = sim.modeState?.participants[0]?.id ?? null;
     sim.enemies = new Map();
     for (const e of data.enemies) {
       const enemy = structuredClone(e);

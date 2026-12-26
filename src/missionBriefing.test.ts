@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildMissionBriefing } from './missionBriefing';
+import { buildMissionBriefing, missionBriefingDurationMs } from './missionBriefing';
 import type { GameRules } from './sim/types';
 
 function rules(over: Partial<GameRules> = {}): GameRules {
@@ -17,6 +17,11 @@ function rules(over: Partial<GameRules> = {}): GameRules {
 }
 
 describe('mission briefing content', () => {
+  it('uses 5s local loading and 8s multiplayer loading durations', () => {
+    expect(missionBriefingDurationMs('local')).toBe(5000);
+    expect(missionBriefingDurationMs('multiplayer')).toBe(8000);
+  });
+
   it('describes Local Play as solo defence with concise objective and conditions', () => {
     const content = buildMissionBriefing({ context: 'local', rules: rules() });
     expect(content.eyebrow).toBe('Local Play · Mission briefing');
@@ -61,49 +66,76 @@ describe('mission briefing content', () => {
     expect(resumed.headline).toMatch(/resume at wave 6/i);
   });
 
-  it('describes multiplayer co-op rules accurately for team modes', () => {
+  it('describes Team Survival as a shared base/space with individual wallets and income', () => {
     const content = buildMissionBriefing({
       context: 'multiplayer',
-      rules: rules({ presetId: 'multiplayer-team-survival', presetName: 'Multiplayer · Team Survival', totalWaves: 15, baseHealth: 2600 }),
+      rules: rules({ presetId: 'multiplayer-team-survival', presetName: 'Multiplayer · Team Survival', gameMode: 'team-survival', totalWaves: 15, baseHealth: 2600 }),
       playerCount: 3,
     });
     expect(content.title).toBe('Team Survival');
     expect(content.tag).toBe('Co-op · Team Survival');
-    expect(content.headline).toMatch(/one squad/i);
+    expect(content.headline).toMatch(/one shared base/i);
     expect(content.cards[0].value).toBe('3 commanders · one team');
-    expect(content.cards[0].detail).toMatch(/same side/i);
+    expect(content.cards[0].detail).toMatch(/same grid/i);
     expect(content.cards[1].value).toBe('Survive 15 waves');
+    expect(content.cards[2].value).toBe('Own wallet · own income');
     expect(content.mode.label).toBe('Team Survival');
-    expect(content.mode.summary).toMatch(/shares one base.*one credit pool/i);
-    expect(content.mode.detail).toMatch(/same grid/i);
-    expect(content.outcome).toMatch(/win: survive all 15 waves/i);
+    expect(content.mode.summary).toMatch(/shared base and space.*own wallet/i);
+    expect(content.mode.detail).toMatch(/credits remain personal/i);
+    expect(content.outcome).toMatch(/Win: survive all 15 waves/i);
 
-    const soloHost = buildMissionBriefing({ context: 'multiplayer', rules: rules({ presetId: 'multiplayer-pve', totalWaves: 0 }), playerCount: 1 });
+    const soloHost = buildMissionBriefing({
+      context: 'multiplayer',
+      rules: rules({ presetId: 'multiplayer-pve', presetName: 'Multiplayer · PvE / Co-op', gameMode: 'team-survival', totalWaves: 0 }),
+      playerCount: 1,
+    });
     expect(soloHost.title).toBe('PvE / Co-op');
     expect(soloHost.tag).toBe('Co-op · PvE');
     expect(soloHost.mode.label).toBe('PvE / Co-op');
-    expect(soloHost.mode.summary).toMatch(/same shared-base rules as team survival/i);
+    expect(soloHost.mode.summary).toMatch(/same rules as Team Survival/i);
     expect(soloHost.cards[0].value).toBe('1 commander · one team');
-    expect(soloHost.cards[0].detail).toMatch(/only commander/i);
     expect(soloHost.cards[1].value).toBe('Endless defence');
   });
 
-  it('labels PvP and Team vs Team as planned versus modes that still run co-op rules', () => {
-    for (const id of ['pvp', 'team-vs-team'] as const) {
-      const content = buildMissionBriefing({
-        context: 'multiplayer',
-        rules: rules({ presetId: `multiplayer-${id}`, presetName: `Multiplayer · ${id}` }),
-        playerCount: 2,
-      });
-      expect(content.tag).toBe('Versus · planned');
-      expect(content.headline).toMatch(/planned as a versus mode/i);
-      expect(content.headline).toMatch(/shared-base co-op rules/i);
-      expect(content.cards[0].value).toBe('Co-op rules active');
-      expect(content.cards[0].detail).toMatch(/not implemented yet/i);
-      expect(content.mode.label).toBe(id === 'pvp' ? 'PvP' : 'Team vs Team');
-      expect(content.mode.summary).toMatch(/planned versus mode.*shared-base co-op/i);
-      expect(content.mode.detail).toMatch(/no enemy players or separate teams yet/i);
-      expect(content.outcome).toMatch(/not a versus match yet/i);
-    }
+  it('describes real PvP divided territories, identical waves and last-base victory', () => {
+    const content = buildMissionBriefing({
+      context: 'multiplayer',
+      rules: rules({ presetId: 'multiplayer-pvp', presetName: 'Multiplayer · PvP', gameMode: 'pvp', totalWaves: 15 }),
+      playerCount: 3,
+    });
+    expect(content.title).toBe('PvP');
+    expect(content.tag).toBe('Versus · Free-for-all');
+    expect(content.headline).toMatch(/3 equal divided territories/i);
+    expect(content.headline).toMatch(/last base standing/i);
+    expect(content.cards[0].value).toBe('3 commanders · free-for-all');
+    expect(content.cards[0].detail).toMatch(/equal strip/i);
+    expect(content.cards[1].detail).toMatch(/same enemy wave.*every base/i);
+    expect(content.cards[1].detail).toMatch(/not.*landlocked|no player is landlocked/i);
+    expect(content.cards[2].value).toBe('Own wallet · own territory');
+    expect(content.mode.label).toBe('PvP');
+    expect(content.mode.summary).toMatch(/divided territories/i);
+    expect(content.outcome).toMatch(/last base standing/i);
+    expect(content.outcome).toMatch(/highest base health fraction after wave 15/i);
+    expect(content.outcome).not.toMatch(/planned|not a versus/i);
+  });
+
+  it('describes real Team vs Team as two divided squad bases with own wallets', () => {
+    const content = buildMissionBriefing({
+      context: 'multiplayer',
+      rules: rules({ presetId: 'multiplayer-team-vs-team', presetName: 'Multiplayer · Team vs Team', gameMode: 'team-vs-team', totalWaves: 12 }),
+      playerCount: 4,
+    });
+    expect(content.title).toBe('Team vs Team');
+    expect(content.tag).toBe('Versus · Two squads');
+    expect(content.headline).toMatch(/Alpha squad vs Beta squad/i);
+    expect(content.cards[0].value).toBe('4 commanders · 2 squads');
+    expect(content.cards[0].detail).toMatch(/share their squad’s divided territory and base/i);
+    expect(content.cards[0].detail).toMatch(/not their wallets/i);
+    expect(content.cards[1].detail).toMatch(/same enemy wave.*both team bases/i);
+    expect(content.cards[2].value).toBe('Own wallet · shared squad base');
+    expect(content.mode.label).toBe('Team vs Team');
+    expect(content.outcome).toMatch(/eliminate the rival squad/i);
+    expect(content.outcome).toMatch(/wave 12/i);
+    expect(content.outcome).not.toMatch(/planned/i);
   });
 });

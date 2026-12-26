@@ -461,6 +461,8 @@ export class RemoteController implements GameController {
           this.computeVisualVelocities(fresh, nowMs);
           // Keep the same Simulation object so every renderer/UI reference stays valid.
           Object.assign(this.sim, fresh);
+          // The snapshot is shared room state; bind its wallet/territory queries to this client's seat.
+          this.sim.setActivePlayer(this.info.playerId);
           // Prediction events are never surfaced; only server-authoritative events drive feedback.
           (this.sim as unknown as { events: SimEvent[] }).events = [];
           if (typeof message.autoWaves === 'boolean') this.info.autoWaves = message.autoWaves;

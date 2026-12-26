@@ -380,10 +380,7 @@
   border-radius: inherit;
   background: linear-gradient(90deg, #8fa65c 0%, #d3e3ab 100%);
   box-shadow: 0 0 10px rgba(193, 212, 151, 0.45);
-  animation: briefingFill 5200ms linear forwards;
-}
-.mission-briefing.is-held .briefing-progress i {
-  animation-play-state: paused;
+  transition: width 90ms linear;
 }
 .briefing-continue {
   display: inline-flex;
@@ -403,27 +400,34 @@
   text-transform: uppercase;
   box-shadow: 0 10px 24px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.3);
   transition: filter var(--transition), transform 100ms ease, box-shadow var(--transition);
+  cursor: pointer;
 }
-.briefing-continue:hover {
+.briefing-continue:hover:not(:disabled) {
   filter: brightness(1.08);
   transform: translateY(-1px);
   box-shadow: 0 14px 28px rgba(0, 0, 0, 0.38), 0 0 22px rgba(164, 189, 112, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.34);
 }
-.briefing-continue:active {
+.briefing-continue:active:not(:disabled) {
   transform: translateY(1px);
 }
 .briefing-continue:focus-visible {
   outline: 2px solid #ffe2ae;
   outline-offset: 3px;
 }
+.briefing-continue:disabled,
+.briefing-continue[aria-disabled='true'] {
+  border-color: rgba(212, 224, 200, 0.14);
+  background: rgba(148, 160, 140, 0.12);
+  color: rgba(196, 212, 188, 0.42);
+  box-shadow: none;
+  cursor: not-allowed;
+  filter: grayscale(0.7);
+  transform: none;
+}
 
 @keyframes briefingIn {
   from { opacity: 0; }
   to { opacity: 1; }
-}
-@keyframes briefingFill {
-  from { width: 0%; }
-  to { width: 100%; }
 }
 @keyframes briefingPulse {
   from { opacity: 0.45; }
@@ -560,17 +564,10 @@ html[data-motion='reduce'] .mission-briefing *::after {
   animation-iteration-count: 1 !important;
   transition-duration: 0.001ms !important;
 }
-html[data-motion='reduce'] .briefing-progress i {
-  width: 100%;
-  animation: none !important;
-}
 @media (prefers-reduced-motion: reduce) {
   .mission-briefing,
   .mission-briefing * {
     animation: none !important;
     transition: none !important;
-  }
-  .briefing-progress i {
-    width: 100%;
   }
 }

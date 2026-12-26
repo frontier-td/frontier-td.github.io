@@ -651,6 +651,88 @@ export class ChunkedWorld {
     this.exploreTier++;
   }
 
+  /**
+   * Clears obstacles/deposits/hazards inside an inclusive rectangle. Used to carve
+   * guaranteed base pockets and enemy spawn lanes for divided multiplayer modes.
+   */
+  carveRect(x0: number, y0: number, x1: number, y1: number): void {
+    const minX = Math.min(x0, x1);
+    const maxX = Math.max(x0, x1);
+    const minY = Math.min(y0, y1);
+    const maxY = Math.max(y0, y1);
+    const obstacleIds = new Set<string>();
+    const depositIds = new Set<string>();
+    const c0x = chunkCoord(minX);
+    const c1x = chunkCoord(maxX);
+    const c0y = chunkCoord(minY);
+    const c1y = chunkCoord(maxY);
+    for (let cy = c0y; cy <= c1y; cy++) {
+      for (let cx = c0x; cx <= c1x; cx++) {
+        const chunk = this.getChunk(cx, cy);
+        const startX = Math.max(minX, cx * CHUNK_SIZE);
+        const endX = Math.min(maxX, cx * CHUNK_SIZE + CHUNK_SIZE - 1);
+        const startY = Math.max(minY, cy * CHUNK_SIZE);
+        const endY = Math.min(maxY, cy * CHUNK_SIZE + CHUNK_SIZE - 1);
+        let changed = false;
+        for (let y = startY; y <= endY; y++) {
+          for (let x = startX; x <= endX; x++) {
+            const i = localCoord(y) * CHUNK_SIZE + localCoord(x);
+            const obsId = chunk.obstacleCells.get(i);
+            if (obsId) {
+              obstacleIds.add(obsId);
+              chunk.obstacleCells.delete(i);
+              changed = true;
+            }
+            const depId = chunk.depositCells.get(i);
+            if (depId) {
+              depositIds.add(depId);
+              chunk.depositCells.delete(i);
+              changed = true;
+            }
+            if (chunk.terrain[i] !== 0) {
+              chunk.terrain[i] = 0;
+              changed = true;
+            }
+          }
+        }
+        if (changed) {
+          chunk.version++;
+          this.worldVersion++;
+        }
+      }
+    }
+    // Remove formations that touched the carved area so props/pathing never see partial cells.
+    for (const id of obstacleIds) {
+      const obs = this.obstacles.get(id);
+      if (obs) {
+        for (const c of obs.cells) {
+          const chunk = this.chunkAtCell(c.x, c.y);
+          const i = localCoord(c.y) * CHUNK_SIZE + localCoord(c.x);
+          if (chunk.obstacleCells.get(i) === id) {
+            chunk.obstacleCells.delete(i);
+            chunk.version++;
+          }
+        }
+        this.obstacles.delete(id);
+      }
+    }
+    for (const id of depositIds) {
+      const dep = this.deposits.get(id);
+      if (dep) {
+        for (const c of dep.cells) {
+          const chunk = this.chunkAtCell(c.x, c.y);
+          const i = localCoord(c.y) * CHUNK_SIZE + localCoord(c.x);
+          if (chunk.depositCells.get(i) === id) {
+            chunk.depositCells.delete(i);
+            chunk.version++;
+          }
+        }
+        this.deposits.delete(id);
+      }
+    }
+    this.worldVersion++;
+  }
+
 
   exploreSpan(): number {
     return (this.deploying ? DEPLOY_REVEAL_RADIUS : this.exploreRadius) * 2 + 1;

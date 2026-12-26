@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import type { MissionBriefingContent } from '../../missionBriefing';
+import { BRIEFING_LOAD_MS, type MissionBriefingContent } from '../../missionBriefing';
 import { IconChevronRight } from '../common/icons';
 
-export const MISSION_BRIEFING_DURATION_MS = 5200;
+export const MISSION_BRIEFING_DURATION_MS = BRIEFING_LOAD_MS.local;
+/** Brief readable beat after 100% before auto-continue (local ≈5.35s, multiplayer ≈8.35s). */
+const COMPLETION_HOLD_MS = 350;
 
 interface MissionBriefingProps {
   content: MissionBriefingContent;
@@ -13,37 +15,73 @@ interface MissionBriefingProps {
 }
 
 /**
- * Pre-deployment loading screen: a concise rule briefing that closes itself
- * after a short load, or stays open while the player moves the pointer or
- * presses a key so they can read the mode guide at their own pace.
+ * Pre-deployment loading screen: progress always advances over the load duration
+ * (5s local / 8s multiplayer), Continue stays disabled/grey until 100%, and
+ * moving the pointer or pressing a key keeps the briefing open after load so
+ * the player can read it at their own pace.
  */
 export function MissionBriefing({ content, roomName, durationMs = MISSION_BRIEFING_DURATION_MS, onContinue }: MissionBriefingProps) {
   const rootRef = useRef<HTMLDivElement | null>(null);
-  const timerRef = useRef<number | null>(null);
+  const autoCloseRef = useRef<number | null>(null);
+  const heldRef = useRef(false);
+  const finishedRef = useRef(false);
   const onContinueRef = useRef(onContinue);
   onContinueRef.current = onContinue;
+  const [progress, setProgress] = useState(0);
+  const [complete, setComplete] = useState(false);
   const [held, setHeld] = useState(false);
 
-  const holdAuto = useCallback(() => {
-    if (timerRef.current !== null) {
-      window.clearTimeout(timerRef.current);
-      timerRef.current = null;
-      setHeld(true);
+  const clearAutoClose = useCallback(() => {
+    if (autoCloseRef.current !== null) {
+      window.clearTimeout(autoCloseRef.current);
+      autoCloseRef.current = null;
     }
   }, []);
 
+  const holdAuto = useCallback(() => {
+    if (heldRef.current) return;
+    heldRef.current = true;
+    setHeld(true);
+    clearAutoClose();
+  }, [clearAutoClose]);
+
+  const continueNow = useCallback(() => {
+    if (!finishedRef.current) return;
+    clearAutoClose();
+    onContinueRef.current();
+  }, [clearAutoClose]);
+
   useEffect(() => {
-    timerRef.current = window.setTimeout(() => {
-      timerRef.current = null;
-      onContinueRef.current();
-    }, durationMs);
-    return () => {
-      if (timerRef.current !== null) {
-        window.clearTimeout(timerRef.current);
-        timerRef.current = null;
+    finishedRef.current = false;
+    heldRef.current = false;
+    setHeld(false);
+    setComplete(false);
+    setProgress(0);
+    let raf = 0;
+    const startedAt = performance.now();
+    const duration = Math.max(1, durationMs);
+    const tick = (now: number): void => {
+      const ratio = Math.max(0, Math.min(1, (now - startedAt) / duration));
+      setProgress(ratio);
+      if (ratio >= 1) {
+        finishedRef.current = true;
+        setComplete(true);
+        if (!heldRef.current) {
+          autoCloseRef.current = window.setTimeout(() => {
+            autoCloseRef.current = null;
+            if (!heldRef.current) onContinueRef.current();
+          }, COMPLETION_HOLD_MS);
+        }
+        return;
       }
+      raf = window.requestAnimationFrame(tick);
     };
-  }, [durationMs]);
+    raf = window.requestAnimationFrame(tick);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      clearAutoClose();
+    };
+  }, [durationMs, clearAutoClose]);
 
   useEffect(() => {
     const frame = window.requestAnimationFrame(() => rootRef.current?.focus({ preventScroll: true }));
@@ -51,7 +89,7 @@ export function MissionBriefing({ content, roomName, durationMs = MISSION_BRIEFI
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
-        onContinueRef.current();
+        continueNow();
         return;
       }
       holdAuto();
@@ -66,11 +104,20 @@ export function MissionBriefing({ content, roomName, durationMs = MISSION_BRIEFI
       window.cancelAnimationFrame(frame);
       window.removeEventListener('keydown', onKeyDown, true);
     };
-  }, [holdAuto]);
+  }, [holdAuto, continueNow]);
+
+  const percent = Math.round(progress * 100);
+  const statusText = complete
+    ? held
+      ? 'Load complete — continue when ready'
+      : 'Load complete — continuing shortly'
+    : held
+      ? `Loading battlefield… ${percent}%`
+      : `Preparing deployment… ${percent}%`;
 
   return createPortal(
     <div
-      className={`mission-briefing ${held ? 'is-held' : ''}`}
+      className={`mission-briefing ${held ? 'is-held' : ''} ${complete ? 'is-complete' : ''}`}
       role="dialog"
       aria-modal="true"
       aria-labelledby="mission-briefing-title"
@@ -140,13 +187,26 @@ export function MissionBriefing({ content, roomName, durationMs = MISSION_BRIEFI
       <footer className="briefing-foot">
         <span className="briefing-status" role="status" aria-live="polite">
           <i aria-hidden="true" />
-          {held ? 'Briefing held — take your time' : 'Preparing deployment…'}
+          {statusText}
         </span>
-        <span className="briefing-progress" aria-hidden="true">
-          <i style={{ animationDuration: `${durationMs}ms` }} />
+        <span
+          className="briefing-progress"
+          role="progressbar"
+          aria-label="Loading battlefield"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={percent}
+        >
+          <i style={{ width: `${percent}%` }} />
         </span>
-        <button type="button" className="briefing-continue" onClick={onContinue}>
-          <span>Continue to deployment</span>
+        <button
+          type="button"
+          className="briefing-continue"
+          onClick={continueNow}
+          disabled={!complete}
+          aria-disabled={!complete}
+        >
+          <span>{complete ? 'Continue to deployment' : `Loading ${percent}%`}</span>
           <IconChevronRight size={16} aria-hidden="true" />
         </button>
       </footer>

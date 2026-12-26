@@ -5,6 +5,7 @@
 // everyone can chat and edit their player card, then the host starts the match (even solo).
 
 import { FIXED_DT, Simulation } from '../sim/simulation';
+import { resolveGameMode } from '../sim/modes';
 import type { GameRules, SimEvent } from '../sim/types';
 import { applyAction, type ActionResult } from './actions';
 import {
@@ -588,7 +589,13 @@ export class GameRoom {
     this.settings = { ...this.settings, rules, revision: this.settings.revision + 1 };
     this.rules = rules;
     this.speed = this.settings.speed;
-    this.sim = new Simulation(rules);
+    const sim = new Simulation(rules);
+    const mode = resolveGameMode(rules);
+    if (mode !== 'solo') {
+      const roster = Array.from(this.players.values()).map((p) => ({ id: p.id, name: p.card.username }));
+      sim.setupMultiplayerMode(mode, roster);
+    }
+    this.sim = sim;
     this.phase = 'playing';
     this.accumulatorMs = 0;
     this.broadcastAccumulatorMs = 0;
@@ -642,6 +649,13 @@ export class GameRoom {
       this.sendTo(playerId, { type: 'actionResult', seq, action: action.type, result });
       return result;
     }
+    const participant = this.sim.modeState?.participants.find((p) => p.id === playerId);
+    if (participant && !participant.alive) {
+      const result: ActionResult = { ok: false, reason: 'Your base was destroyed — spectating the rest of the match' };
+      this.sendTo(playerId, { type: 'actionResult', seq, action: action.type, result });
+      return result;
+    }
+    this.sim.setActivePlayer(playerId);
     const result = applyAction(this.sim, action);
     this.flushEvents();
     this.sendTo(playerId, { type: 'actionResult', seq, action: action.type, result });

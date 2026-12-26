@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import type { GameRules, SaveGame } from '../../sim/types';
 import {
   ARCADE_TYPES,
+  MULTIPLAYER_MODES,
   UPCOMING_ARCADE,
   arcadeType,
   buildLocalPlayRules,
@@ -11,8 +12,10 @@ import {
   isCustomLocalDraft,
   localPlayDraft,
   localPlaySeed,
+  multiplayerMode,
   type ArcadeGameType,
   type LobbyState,
+  type MultiplayerMode,
 } from '../../lobby';
 import { makeSeed, sanitizeDraft, type RulesDraft } from '../../sim/rules';
 import { formatCredits, formatNumber } from '../../engine/format';
@@ -448,6 +451,27 @@ export function LobbyPlay({
     setDirectStage(scannedUrl ? 'results' : 'idle');
   };
 
+  const selectableModes = MULTIPLAYER_MODES.filter((mode) => mode.id !== 'pve');
+  const selectedMode = multiplayerMode(state.multiplayerMode === 'pve' ? 'team-survival' : state.multiplayerMode);
+  const selectedModeMeta: Record<string, { tag: string; detail: string }> = {
+    'team-survival': {
+      tag: 'Co-op · Shared base',
+      detail: 'One shared base and building space. Every commander earns and spends their own wallet toward the shared survival effort.',
+    },
+    pvp: {
+      tag: 'PvP · Divided territories',
+      detail: 'Equal divided territories with divider walls, one base and wallet per player. The same wave hits every base; last base standing wins.',
+    },
+    'team-vs-team': {
+      tag: 'Team vs Team · Two squads',
+      detail: 'Alpha and Beta each get a divided team territory and shared squad base, with individual wallets. Last squad with a base standing wins.',
+    },
+  };
+
+  const selectMultiplayerMode = (id: MultiplayerMode): void => {
+    onChange({ mode: 'multiplayer', multiplayerServerType: 'community', multiplayerMode: id });
+  };
+
   const joinRoom = (room: OpenRoom): void => {
     const url = normalizeServerUrl(serverInput);
     if (!url) return;
@@ -464,7 +488,7 @@ export function LobbyPlay({
     const url = normalizeServerUrl(serverInput);
     if (!url) return;
     rememberServerUrl(url);
-    const rules = buildMultiplayerRules('team-survival');
+    const rules = buildMultiplayerRules(state.multiplayerMode === 'pve' ? 'team-survival' : state.multiplayerMode);
     onConnectMultiplayer(rules, {
       url,
       createRules: rules,
@@ -657,8 +681,27 @@ export function LobbyPlay({
             <span className="new-lobby-note">You’ll be the host</span>
           </div>
           <div className="new-lobby-mode">
-            <span className="new-lobby-mode-tag">Co-op · Team Survival</span>
-            <p>One shared base and credit pool — everyone in the room defends together.</p>
+            <div className="new-lobby-modes" role="radiogroup" aria-label="New lobby game mode">
+              {selectableModes.map((mode) => {
+                const selected = selectedMode.id === mode.id;
+                return (
+                  <button
+                    key={mode.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    className={`mode-chip ${selected ? 'selected' : ''}`}
+                    title={mode.blurb}
+                    onClick={() => selectMultiplayerMode(mode.id)}
+                  >
+                    {selected && <IconCheck size={12} aria-hidden="true" />}
+                    {mode.name}
+                  </button>
+                );
+              })}
+            </div>
+            <span className="new-lobby-mode-tag">{selectedModeMeta[selectedMode.id]?.tag ?? 'Co-op · Team Survival'}</span>
+            <p>{selectedModeMeta[selectedMode.id]?.detail ?? selectedMode.blurb}</p>
           </div>
           <button type="button" className="play-secondary new-lobby-btn" onClick={startNewLobby}>
             <IconUsers size={18} aria-hidden="true" />
