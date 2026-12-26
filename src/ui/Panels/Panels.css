@@ -149,6 +149,34 @@
   color: var(--violet);
   border-color: rgba(154, 131, 255, 0.35);
 }
+.mutation-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mutation-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.mutation-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: rgba(8, 11, 9, 0.72);
+  color: #edf3e6;
+  font-size: 11px;
+  font-weight: 600;
+}
+.mutation-chip i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+}
 .section-line {
   display: flex;
   align-items: baseline;

@@ -17,6 +17,14 @@ function sim(over: Partial<GameRules> = {}): Simulation {
   expect(res.ok, res.reason).toBe(true);
   return s;
 }
+function addNaturalSource(s: Simulation, x: number, y: number, type: 'lava' | 'water'): void {
+  const chunk = s.world.chunkAtCell(x, y);
+  const i = (y & 31) * 32 + (x & 31);
+  chunk.terrain[i] = 2;
+  chunk.biome[i] = type === 'lava' ? 5 : 6;
+  chunk.version++;
+}
+
 function placeTurret(s: Simulation, x: number, y: number, weaponId: string, ammoId?: string): TurretStructure {
   const config: TurretConfig = { frameId: 'sentry', weaponId, modifierId: 'none', policy: 'closest', ammoId };
   const res = s.placeStructure('turret', x, y, config);
@@ -463,6 +471,7 @@ describe('static defensive structures and engineering combos', () => {
     // Lava trap combination: push tower flings a light enemy into an adjacent lava channel.
     const s = sim();
     expect(s.placeDefense('push', 2, 0).ok).toBe(true);
+    addNaturalSource(s, 3, 1, 'lava');
     const lava = s.placeTerrain('lava', 4, 0);
     expect(lava.ok, lava.reason).toBe(true);
     expect(s.placeTerrain('lava', 5, 0).ok).toBe(true);
@@ -499,12 +508,14 @@ describe('static defensive structures and engineering combos', () => {
     startWave(s);
     const victim = s.spawnEnemyAt('swarm', 5, 0)!;
     victim.frozenUntil = 100;
-    step(s, 0.15);
+    victim.rocketCooldown = 999; // isolate gravity capture from rocket-escape countermeasures
+    step(s, 0.3);
     expect(s.enemies.has(victim.id)).toBe(false);
     // Heavy boss units resist instant capture but take damage.
     const boss = s.spawnEnemyAt('colossus', 4, 0)!;
     boss.frozenUntil = 100;
-    step(s, 0.15);
+    boss.rocketCooldown = 999;
+    step(s, 0.3);
     expect(boss.alive).toBe(true);
     expect(boss.hp).toBeLessThan(boss.maxHp);
     // Upgrades expand radius and capture core.
@@ -631,6 +642,8 @@ describe('walls, wall-mounted weapons and terrain engineering', () => {
 
   it('places connected water and lava channels, blocks routing without sealing the base, and destroys ground enemies in hazards', () => {
     const s = sim();
+    addNaturalSource(s, 4, 4, 'water');
+    addNaturalSource(s, 8, 4, 'lava');
     expect(s.placeTerrain('water', 5, 5).ok).toBe(true);
     expect(s.placeTerrain('water', 6, 5).ok).toBe(true);
     expect(s.terrainAtCell(5, 5)).toBe('water');
@@ -681,6 +694,8 @@ describe('walls, wall-mounted weapons and terrain engineering', () => {
     s.upgradeWall(wall.id);
     expect(s.mountWallWeapon(wall.id, { frameId: 'sentry', weaponId: 'autocannon', modifierId: 'none', policy: 'closest' }).ok).toBe(true);
     s.upgradeTurret(wall.id, 'rate');
+    addNaturalSource(s, 5, 3, 'water');
+    addNaturalSource(s, 7, 4, 'lava');
     expect(s.placeTerrain('water', 6, 4).ok).toBe(true);
     expect(s.placeTerrain('lava', 6, 5).ok).toBe(true);
     const snapshot = JSON.parse(JSON.stringify(s.serialize()));

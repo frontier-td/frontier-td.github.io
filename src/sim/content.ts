@@ -499,7 +499,7 @@ export function computeTurretStats(config: TurretConfig, upgrades: TurretUpgrade
 // Wave planning (core roster plus registered community/custom enemies)
 // ---------------------------------------------------------------------------
 
-const CORE_ENEMY_ORDER = ['scout', 'swarm', 'saboteur', 'tank', 'siege', 'bomber', 'colossus'];
+const CORE_ENEMY_ORDER = ['scout', 'swarm', 'saboteur', 'tank', 'siege', 'bomber', 'colossus', 'frost_warden', 'dune_tyrant', 'skybreaker'];
 
 /** Core order stays as legacy bare ids; registered mod enemies append their canonical ids. */
 export const ENEMY_ORDER: EnemyType[] = [...CORE_ENEMY_ORDER];
@@ -558,6 +558,19 @@ export function planWave(wave: number, rules: GameRules): WavePreview {
     }
     counts.colossus = 1;
   }
+  // Additional boss archetypes rotate in from wave 10 onward (every 10th wave).
+  if (wave >= 10 && wave % 10 === 0) {
+    const cycle = Math.floor(wave / 10) % 3;
+    const extra = cycle === 1 ? 'frost_warden' : cycle === 2 ? 'dune_tyrant' : 'skybreaker';
+    counts[extra] = (counts[extra] ?? 0) + 1;
+  }
+  // Every 25th wave is a high-end milestone: multiple bosses of every archetype crash in together.
+  if (wave >= 25 && wave % 25 === 0) {
+    const tier = Math.max(1, Math.floor(wave / 25));
+    counts.frost_warden = (counts.frost_warden ?? 0) + tier;
+    counts.dune_tyrant = (counts.dune_tyrant ?? 0) + tier;
+    counts.skybreaker = (counts.skybreaker ?? 0) + tier;
+  }
 
   const entries: WavePreview['entries'] = [];
   for (const type of CORE_ENEMY_ORDER) {
@@ -585,14 +598,19 @@ export function buildSpawnQueue(wave: number, rules: GameRules): SpawnEntry[] {
   const preview = planWave(wave, rules);
   const rng = new RNG(((rules.seed >>> 0) ^ Math.imul(wave + 17, 2654435761) ^ (rules.aircraftEnabled ? 0xa5a5 : 0)) >>> 0);
   const tokens: EnemyType[] = [];
-  let bosses = 0;
+  const bossTokens: EnemyType[] = [];
   for (const entry of preview.entries) {
-    if (entry.type === 'colossus' || localId(entry.type) === 'colossus') {
-      bosses = entry.count;
-      continue;
+    const def = ENEMIES[entry.type];
+    for (let i = 0; i < entry.count; i++) {
+      if (def?.boss) bossTokens.push(entry.type);
+      else tokens.push(entry.type);
     }
-    for (let i = 0; i < entry.count; i++) tokens.push(entry.type);
   }
+  // Colossus always leads the high-end arrival, followed by the other boss archetypes.
+  bossTokens.sort((a, b) => {
+    const order = (t: EnemyType): number => (localId(t) === 'colossus' ? 0 : CORE_ENEMY_ORDER.indexOf(localId(t)) + 1);
+    return order(a) - order(b);
+  });
   // Fisher-Yates shuffle for variety while keeping the wave deterministic.
   for (let i = tokens.length - 1; i > 0; i--) {
     const j = rng.int(0, i + 1);
@@ -608,10 +626,10 @@ export function buildSpawnQueue(wave: number, rules: GameRules): SpawnEntry[] {
     queue.push({ time: t, type, gate: rng.int(0, 4) });
     t += gapBase * rng.range(0.7, 1.3);
   }
-  // Give the player a short breather after the escort is cleared before the Colossus arrives.
-  for (let i = 0; i < bosses; i++) {
+  // Give the player a short breather after the escort is cleared before the bosses arrive.
+  for (let i = 0; i < bossTokens.length; i++) {
     t += 4 + i * 2;
-    queue.push({ time: t, type: 'colossus', gate: rng.int(0, 4) });
+    queue.push({ time: t, type: bossTokens[i], gate: rng.int(0, 4) });
   }
   return queue;
 }

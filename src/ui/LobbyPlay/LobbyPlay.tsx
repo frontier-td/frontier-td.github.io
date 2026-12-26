@@ -27,10 +27,12 @@ import { PlayerAvatar } from '../common/PlayerAvatar';
 import { RulesDraftFields, SeedField } from '../common/RulesEditor';
 import { useDialog } from '../common/useDialog';
 import { GameModesDialog } from '../GameModesDialog/GameModesDialog';
+import { TowerGuideDialog } from '../TowerGuide/TowerGuideDialog';
 import {
   IconCheck,
   IconChevronRight,
   IconClose,
+  IconCrosshair,
   IconEdit,
   IconGlobe,
   IconInfo,
@@ -348,6 +350,7 @@ export function LobbyPlay({
 
   const [localSetupOpen, setLocalSetupOpen] = useState(false);
   const [modesOpen, setModesOpen] = useState(false);
+  const [towerGuideOpen, setTowerGuideOpen] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [officialHint, setOfficialHint] = useState(false);
 
@@ -945,6 +948,10 @@ export function LobbyPlay({
               </span>
               <IconSwitch size={15} aria-hidden="true" />
             </button>
+            <button type="button" className="mode-guide-btn tower-guide-btn" onClick={() => setTowerGuideOpen(true)}>
+              <IconCrosshair size={14} aria-hidden="true" />
+              Tower guide
+            </button>
             <button type="button" className="mode-guide-btn" onClick={() => setModesOpen(true)}>
               <IconInfo size={14} aria-hidden="true" />
               Game modes
@@ -966,6 +973,7 @@ export function LobbyPlay({
 
       {localSetupOpen && <LocalSetupPopout state={state} onApply={onChange} onClose={() => setLocalSetupOpen(false)} />}
       {modesOpen && <GameModesDialog onClose={() => setModesOpen(false)} />}
+      {towerGuideOpen && <TowerGuideDialog onClose={() => setTowerGuideOpen(false)} />}
     </section>
   );
 }

@@ -128,6 +128,26 @@ export function cellKey(x: number, y: number): string {
   return `${x},${y}`;
 }
 
+/** Attachment neighbourhood for engineered terrain: orthogonally or diagonally adjacent. */
+export const TERRAIN_ATTACH_DIRS: readonly [number, number][] = [
+  [1, 0],
+  [-1, 0],
+  [0, 1],
+  [0, -1],
+  [1, 1],
+  [1, -1],
+  [-1, 1],
+  [-1, -1],
+];
+
+/** Generated terrain hazard type: volcanic pools are lava sources, swamp deep pools are water sources. */
+export function naturalHazardTypeFor(biome: BiomeId, terrain: TerrainKind): 'lava' | 'water' | null {
+  if (terrain !== 2) return null;
+  if (biome === 5) return 'lava';
+  if (biome === 6) return 'water';
+  return null;
+}
+
 export function inClearing(x: number, y: number): boolean {
   return Math.max(Math.abs(x), Math.abs(y)) <= CLEARING_RADIUS;
 }
@@ -575,6 +595,13 @@ export class ChunkedWorld {
   terrainAt(x: number, y: number): TerrainKind {
     const chunk = this.chunkAtCell(x, y);
     return chunk.terrain[localCoord(y) * CHUNK_SIZE + localCoord(x)] as TerrainKind;
+  }
+
+  /** Natural hazard type at a cell (volcanic pool = lava source, swamp deep pool = water source). */
+  naturalHazardAt(x: number, y: number): 'lava' | 'water' | null {
+    const chunk = this.chunkAtCell(x, y);
+    const i = localCoord(y) * CHUNK_SIZE + localCoord(x);
+    return naturalHazardTypeFor(chunk.biome[i] as BiomeId, chunk.terrain[i] as TerrainKind);
   }
 
   variantAt(x: number, y: number): number {

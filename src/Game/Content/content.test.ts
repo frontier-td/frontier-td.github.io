@@ -14,8 +14,8 @@ describe('data-driven core content', () => {
     expect(coreRegistry.towers.weapons().length).toBe(12);
     expect(coreRegistry.towers.frames().length).toBe(3);
     expect(coreRegistry.towers.modifiers().length).toBe(3);
-    expect(coreRegistry.enemies.enemies().length).toBe(7);
-    expect(coreRegistry.traps.traps().length).toBe(4);
+    expect(coreRegistry.enemies.enemies().length).toBe(10);
+    expect(coreRegistry.traps.traps().length).toBe(5);
     expect(coreRegistry.walls.all().length).toBe(2);
     expect(coreRegistry.resources.resources().length).toBe(9);
     expect(coreRegistry.terrain.biomes().length).toBe(7);

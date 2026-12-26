@@ -1,0 +1,83 @@
+{
+  "id": "core:frost_warden",
+  "kind": "enemy",
+  "type": "frost_warden",
+  "name": "Glacier Warden",
+  "role": "BOSS · Cryo Siege Engine",
+  "hp": 1450,
+  "speed": 0.62,
+  "armor": 0.28,
+  "reward": 520,
+  "baseDamage": 34,
+  "attackInterval": 2.1,
+  "attackRange": 2.3,
+  "size": 2.05,
+  "air": false,
+  "saboteur": false,
+  "threat": 9,
+  "description": "An ice-plated siege walker that leads the assault with rime-hardened systems and a freezing core.",
+  "ability": "Innate Cryo Ward makes it immune to Cryo Emitters. Its Shield Generator reduces incoming damage by 25% until destroyed.",
+  "vulnerabilities": "Focus Target its shield or core. Kinetic, Flame and Laser towers bypass its Cryo immunity.",
+  "wallDamage": 0,
+  "wallInterval": 1,
+  "bombDamage": 0,
+  "bombInterval": 1,
+  "bombRadius": 0,
+  "movement": {
+    "cls": "boss",
+    "congestion": 0.18,
+    "evaluatePeriod": 3,
+    "jitter": 0.06,
+    "obstacleBreaker": true
+  },
+  "boss": {
+    "name": "Glacier Warden",
+    "title": "Cryo Siege Engine",
+    "components": [
+      {
+        "id": "engine",
+        "name": "Frost Drive",
+        "ox": -0.56,
+        "oy": 0.5,
+        "radius": 0.42,
+        "hp": 240,
+        "effect": "engine",
+        "effectLabel": "Destroyed: halves movement speed.",
+        "description": "Frozen gearbox. Crippling it leaves the Warden crawling."
+      },
+      {
+        "id": "shield",
+        "name": "Rime Barrier",
+        "ox": 0.42,
+        "oy": -0.58,
+        "radius": 0.4,
+        "hp": 230,
+        "effect": "shield",
+        "effectLabel": "Active: −25% damage taken by the hull and other components. Destroy it to remove the shield.",
+        "description": "Crystalline shield lattice protecting the Warden."
+      },
+      {
+        "id": "cannon",
+        "name": "Glacier Mortar",
+        "ox": 0.56,
+        "oy": 0.48,
+        "radius": 0.42,
+        "hp": 250,
+        "effect": "cannon",
+        "effectLabel": "Destroyed: −50% base damage.",
+        "description": "Flash-freezing siege mortar aimed at the command base."
+      },
+      {
+        "id": "core",
+        "name": "Frozen Core",
+        "ox": 0,
+        "oy": 0,
+        "radius": 0.34,
+        "hp": 320,
+        "effect": "core",
+        "effectLabel": "Destroyed: detonates for 25% of maximum health and collapses the shield.",
+        "description": "Supercooled reactor pulsing beneath the ice plating."
+      }
+    ]
+  }
+}

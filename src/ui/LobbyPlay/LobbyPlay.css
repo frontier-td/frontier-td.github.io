@@ -2443,6 +2443,9 @@
   outline: 2px solid #c9dba8;
   outline-offset: 2px;
 }
+.mode-guide-btn + .mode-guide-btn {
+  margin-left: 0;
+}
 .new-lobby-mode {
   display: flex;
   flex-direction: column;

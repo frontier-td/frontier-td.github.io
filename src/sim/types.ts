@@ -8,6 +8,9 @@ export interface Vec2 {
 
 export type SimStatus = 'playing' | 'victory' | 'defeat';
 
+/** Enemy glow immunities. Each maps to a tower damage family/counterpart. */
+export type MutationId = 'kinetic' | 'laser' | 'plasma' | 'flame' | 'cryo' | 'saw' | 'wind' | 'radiation' | 'shock' | 'void';
+
 /** Real multiplayer rules families. `solo` is the single-player Arcade/Local simulation. */
 export type GameModeId = 'solo' | 'team-survival' | 'pvp' | 'team-vs-team';
 
@@ -268,6 +271,10 @@ export interface WallStructure extends StructureCommon {
   mount?: TurretStructure;
   /** Mode-generated uncrossable divider wall separating player/team territories. */
   divider?: boolean;
+  /** Enemy-placed cover barricade: passable to enemies, blocks line of sight and can only be destroyed by aircraft or missile towers. */
+  enemyBarricade?: boolean;
+  /** Fortification tier of an enemy barricade (grows over waves). */
+  barricadeTier?: number;
 }
 
 export interface TurretStructure extends StructureCommon {
@@ -346,6 +353,10 @@ export interface RoadwayStructure extends StructureCommon {
   kind: 'roadway';
   /** Which drivable trap this tile is (defaults to the vanishing roadway). */
   trapType: TrapKind;
+  /** Spring trap: bitmask of sides with springs (1=N, 2=E, 4=S, 8=W). */
+  springSides?: number;
+  /** Spring trap: ground vehicles that crossed since the last spring trigger (0-4). */
+  springSinceLast?: number;
   totalCost: number;
   /** Vehicles counted toward the next snap. */
   passes: number;
@@ -363,6 +374,8 @@ export interface DefenseStructure extends StructureCommon {
   kind: 'defense';
   defenseType: string;
   totalCost: number;
+  /** Kills credited to this static tower. */
+  kills?: number;
   upgrades: Record<string, number>;
   cooldown: number;
   angle: number;
@@ -484,6 +497,17 @@ export interface Enemy {
   alive: boolean;
   /** Base this enemy marches on (defaults to the primary base for legacy/single-base play). */
   targetBaseId?: number;
+  /** Rare mutation immunities shown as coloured glows; absent/empty for normal enemies. */
+  mutations?: MutationId[];
+  /** Adaptive enemies deploy battlefield countermeasures (rocket vs black hole, voltage grounding). */
+  adaptive?: boolean;
+  /** Timestamp until which an adaptive enemy is grounded against Electrical Gate shocks. */
+  groundedUntil?: number;
+  /** Cooldown before the next anti-black-hole rocket launch. */
+  rocketCooldown?: number;
+  /** Active lateral overtaking lane sign (-1/left, +1/right) and expiry for smarter traffic. */
+  overtakeDir?: number;
+  overtakeUntil?: number;
   boss?: BossState;
   /** Ammunition status effects (all optional so legacy saves load unchanged). */
   corrodeUntil?: number;
@@ -517,6 +541,8 @@ export interface PlayerAircraft {
   orbitAngle: number;
   /** Source hangar structure id (Airbase for interceptors, Runway for jets). */
   airbaseId: number;
+  /** Jet patrol target / enemy barricade target. */
+  barricadeTargetId?: number | null;
   /** Interceptors orbit the base; jets patrol their runway and hunt across a wider radius. */
   kind?: 'interceptor' | 'jet';
 }
@@ -580,10 +606,16 @@ export type SimEvent =
   | { type: 'baseHit'; damage: number; x: number; y: number }
   | { type: 'wallHit'; x: number; y: number; by: 'saboteur' | 'aircraft' }
   | { type: 'wallDestroyed'; x: number; y: number; by: 'saboteur' | 'aircraft' }
-  | { type: 'structureHit'; x: number; y: number; by: 'saboteur' }
-  | { type: 'structureDestroyed'; id: number; kind: StructureKind; x: number; y: number; by: 'saboteur'; name: string }
+  | { type: 'structureHit'; x: number; y: number; by: 'saboteur' | 'rocket' | 'missile' | 'aircraft' }
+  | { type: 'structureDestroyed'; id: number; kind: StructureKind; x: number; y: number; by: 'saboteur' | 'rocket' | 'missile' | 'aircraft'; name: string }
   | { type: 'roadwaySnap'; x: number; y: number; enemyType: EnemyType; boss: boolean; chained: number; threshold: number }
   | { type: 'trapTrigger'; x: number; y: number; trapType: TrapKind; enemyType: EnemyType | null }
+  | { type: 'springLaunch'; x: number; y: number; side: 'north' | 'east' | 'south' | 'west'; enemyType: EnemyType; distance: number }
+  | { type: 'immune'; targetId: number; x: number; y: number; mutation: MutationId; kind: DamageKind | string }
+  | { type: 'enemyRocket'; x: number; y: number; targetX: number; targetY: number; targetId: number; enemyType: EnemyType }
+  | { type: 'rocketEscape'; x: number; y: number; toX: number; toY: number; enemyType: EnemyType }
+  | { type: 'barricadePlace'; x: number; y: number }
+  | { type: 'grounded'; x: number; y: number; enemyType: EnemyType }
   | { type: 'teleport'; enemyId: number; enemyType: EnemyType; teleporterId: number; receiverId: number; fromX: number; fromY: number; toX: number; toY: number }
   | { type: 'obstacleHit'; x: number; y: number; by: 'siege' | 'colossus' }
   | { type: 'obstacleDestroyed'; id: string; x: number; y: number; name: string }
@@ -610,6 +642,10 @@ export interface SimStats {
   damageBySource: Record<string, number>;
   kills: number;
   killsByType: Record<string, number>;
+  /** Mutation glows encountered on spawned enemies (mutation id -> count). */
+  mutationsSeen?: Record<string, number>;
+  /** Adaptive enemies encountered. */
+  adaptiveSeen?: number;
   creditsEarned: number;
   creditsSpent: number;
   killCredits: number;

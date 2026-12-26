@@ -3,6 +3,7 @@ import type { GameRules, SaveGame } from '../../sim/types';
 import type { ConnectionInfo, NetworkOptions } from '../../multiplayer/protocol';
 import { AIRBASE_COST, ENEMIES, MINER_COST, RUNWAY_COST, TRAP_DEFS, WEAPONS, turretCost } from '../../sim/content';
 import { DEFENSE_DEFS, TERRAIN_DEFS } from '../../sim/arsenal';
+import { localId } from '../../Game/Content/ContentIdentifier';
 import type { AudioFx } from '../../engine/audio/audio';
 import { GameSession, type Snapshot } from '../../session';
 import { formatCredits, formatNumber } from '../../engine/format';
@@ -12,6 +13,7 @@ import { PreGameLobby } from '../PreGameLobby/PreGameLobby';
 import { MatchChat } from '../MatchChat/MatchChat';
 import { BuildPanel, ResearchPanel, BasePanel, CreditsPanel, WavePanel, SettingsPanel } from '../HudPanels/HudPanels';
 import { CombatPanel, GuidePanel } from '../InfoPanels/InfoPanels';
+import { TowerMakeupDialog } from '../TowerMakeup/TowerMakeupDialog';
 import { InfoContext } from '../InfoButton/InfoButton';
 import { useTutorial, type TutorialActionKind } from '../common/useTutorial';
 import { useSheetDismiss } from '../common/useSheetDismiss';
@@ -94,7 +96,12 @@ function buildHint(snap: Snapshot): { label: string; text: string; remove?: bool
   }
   if (tool.kind === 'trap') {
     const trap = TRAP_DEFS[tool.trap];
-    return { label: `${trap?.name ?? tool.trap} · ${formatCredits(trap?.cost ?? 0)}`, text: 'Pick any open cell — narrow paths catch the most enemies.' };
+    return {
+      label: `${trap?.name ?? tool.trap} · ${formatCredits(trap?.cost ?? 0)}`,
+      text: tool.trap === 'spring_trap'
+        ? 'Pick any open cell. Toggle which sides carry springs below: a launched vehicle flies in that side’s direction (N = up, E = right, S = down, W = left).'
+        : 'Pick any open cell — narrow paths catch the most enemies.',
+    };
   }
   if (tool.kind === 'defense') {
     const def = DEFENSE_DEFS[tool.defenseType];
@@ -114,10 +121,21 @@ function buildHint(snap: Snapshot): { label: string; text: string; remove?: bool
         remove: true,
       };
     }
-    return { label: `${def?.name ?? tool.terrain} · ${formatCredits(def?.cost ?? 0)} / cell`, text: 'Click or drag across clear cells to extend a connected channel. Click an existing channel to remove it. Click X or press Esc when finished. Cannot seal the last route to the base.' };
+    return {
+      label: `${def?.name ?? tool.terrain} · ${formatCredits(def?.cost ?? 0)} / cell`,
+      text: tool.terrain === 'lava'
+        ? 'Click or drag clear cells attached (up, down, left, right or diagonal) to a natural volcanic lava pool or existing connected lava channel. Click an existing channel to remove it. Must never seal the last route to the base.'
+        : 'Click or drag clear cells attached (up, down, left, right or diagonal) to a natural swamp deep pool or existing connected water channel. Click an existing channel to remove it. Must never seal the last route to the base.',
+    };
   }
   const weapon = WEAPONS[tool.config.weaponId];
-  return { label: `${weapon?.name ?? tool.config.weaponId} turret · ${formatCredits(turretCost(tool.config))}`, text: 'Move the preview over a clear grid cell to place the turret.' };
+  const lavaCoater = localId(tool.config.weaponId) === 'lava_coater';
+  return {
+    label: `${weapon?.name ?? tool.config.weaponId} turret · ${formatCredits(turretCost(tool.config))}`,
+    text: lavaCoater
+      ? 'Must be placed alongside a lava channel or natural volcanic lava pool (including diagonally).'
+      : 'Move the preview over a clear grid cell to place the turret.',
+  };
 }
 
 function NetPill({ conn }: { conn: ConnectionInfo }) {
@@ -219,6 +237,7 @@ export function GameScreen({ rules, save, network, audio, onExit, onRestart }: G
   const [matchChatOpen, setMatchChatOpen] = useState(false);
   const [unreadChat, setUnreadChat] = useState(0);
   const [briefingDismissed, setBriefingDismissed] = useState(false);
+  const [makeupOpen, setMakeupOpen] = useState(false);
   const lastChatCountRef = useRef<number | null>(null);
 
   // Track unread room chat while in a live multiplayer match; reset between rounds/lobby.
@@ -776,6 +795,15 @@ export function GameScreen({ rules, save, network, audio, onExit, onRestart }: G
               </button>
               <button
                 type="button"
+                className={`icon-btn makeup-btn ${makeupOpen ? 'active' : ''}`}
+                onClick={() => setMakeupOpen(true)}
+                aria-label="Tower makeup and enemy anti-glows"
+                title="Tower makeup % and anti-glows"
+              >
+                <span className="makeup-glyph" aria-hidden="true">%</span>
+              </button>
+              <button
+                type="button"
                 className={`icon-btn ctl-info ${panel === 'guide' ? 'active' : ''}`}
                 onClick={() => openInfo(guideTopic ?? 'getting-started')}
                 aria-label="Open field guide"
@@ -913,6 +941,31 @@ export function GameScreen({ rules, save, network, audio, onExit, onRestart }: G
                   <span className="hint-desktop"> — {placing.text} {placing.remove ? 'Right-click or Esc to finish.' : 'Right-click or Esc to cancel.'}</span>
                   <span className="hint-mobile"> — {placing.remove ? 'Tap ✓ to remove this channel (no refund).' : 'Drag the preview or tap a cell to move it, then tap ✓ to place.'}</span>
                 </span>
+                {snap.buildTool?.kind === 'trap' && snap.buildTool.trap === 'spring_trap' && (
+                  <div className="spring-sides" role="group" aria-label="Spring trap sides">
+                    <span>Spring sides</span>
+                    {([
+                      { bit: 1, label: 'N', dir: 'Up' },
+                      { bit: 2, label: 'E', dir: 'Right' },
+                      { bit: 4, label: 'S', dir: 'Down' },
+                      { bit: 8, label: 'W', dir: 'Left' },
+                    ] as const).map((side) => {
+                      const active = Boolean(((snap.buildTool?.kind === 'trap' ? snap.buildTool.springSides ?? 15 : 15) & side.bit));
+                      return (
+                        <button
+                          key={side.bit}
+                          type="button"
+                          className={`spring-side-btn ${active ? 'active' : ''}`}
+                          aria-pressed={active}
+                          title={`${side.dir} spring ${active ? 'active' : 'off'}`}
+                          onClick={() => s.toggleSpringSide(side.bit)}
+                        >
+                          {side.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
                 {snap.hover && !snap.hover.valid && snap.hover.reason && <span className="build-hint-reason">{snap.hover.reason}</span>}
                 <div className="build-hint-controls">
                   <button type="button" className="hint-circle hint-x" aria-label="Cancel placement" title="Cancel placement" onClick={() => s.cancelBuild()}>
@@ -1142,6 +1195,7 @@ export function GameScreen({ rules, save, network, audio, onExit, onRestart }: G
               rules={snap.rules}
               wave={snap.wave}
               onClose={() => setPanel(null)}
+              onOpenMakeup={() => setMakeupOpen(true)}
               onSelectTower={(id) => {
                 setPanel(null);
                 s.selectStructureById(id);
@@ -1154,6 +1208,7 @@ export function GameScreen({ rules, save, network, audio, onExit, onRestart }: G
         {snap.modal === 'tower' && (
           <TowerCreatorModal snap={snap} onClose={() => s.closeModal()} onDraft={(patch) => s.setTowerDraft(patch)} onConfirm={() => s.confirmTowerDraft()} />
         )}
+        {makeupOpen && <TowerMakeupDialog analysis={snap.analysis} onClose={() => setMakeupOpen(false)} />}
         {snap.modal === 'menu' && (
           <PauseMenu
             snap={snap}

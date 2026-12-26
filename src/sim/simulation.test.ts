@@ -1038,6 +1038,12 @@ describe('expanded arsenal: flamethrower, ice, laser, saw, tesla, rocket, ray gu
 
   it('lava coater globs splash and coat vehicles in burning lava', () => {
     const sim = createSim({ baseHealth: 50000 });
+    // Lava Coater must be placed alongside a lava pool/channel.
+    const srcChunk = sim.world.chunkAtCell(1, 1);
+    const srcI = (1 & 31) * 32 + (1 & 31);
+    srcChunk.terrain[srcI] = 2;
+    srcChunk.biome[srcI] = 5;
+    srcChunk.version++;
     mustPlace(sim, 'turret', 2, 0, { frameId: 'sentry', weaponId: 'lava_coater', modifierId: 'none', policy: 'closest' });
     startEmptyWave(sim);
     const front = sim.spawnEnemyAt('scout', 4, 0)!;

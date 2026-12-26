@@ -13,6 +13,7 @@ import type {
   Eligibility,
   Enemy,
   EnemyType,
+  MutationId,
   FocusOrder,
   FrameId,
   GameRules,
@@ -55,6 +56,8 @@ import {
   territorySafeRects,
   type ModeLayout,
 } from './modes';
+import { MAX_MUTATIONS, mutationForDamageKind, rollEnemyAdaptive, rollEnemyMutations } from './mutations';
+import { enemyIntelligence, type EnemyIntelligence } from './intelligence';
 import {
   AIRCRAFT_CAPACITY,
   AIRCRAFT_COST,
@@ -121,9 +124,11 @@ import {
   DEPLOY_ANCHOR_MIN,
   DEPLOY_REVEAL_RADIUS,
   RESOURCE_INFO,
+  TERRAIN_ATTACH_DIRS,
   biomeLabel,
   cellKey,
   hash01,
+  hashU32,
   type Chunk,
 } from './world';
 import { bfsReach, cellId, findPath, type AStarResult, type Cell } from '../engine/navigation/pathfinding';
@@ -161,6 +166,23 @@ const BLOCK_SENTINEL = -2;
 const SOLO_WALLET = 'solo';
 const MODE_PLAYER_COLORS = ['#7fd4ff', '#ffb471', '#c9a0ff', '#8ee38e', '#ff8fa3', '#f2d675', '#8fe6d0', '#ff9f6b'];
 const DIVIDER_WALL_HP = 1_000_000_000;
+const SPRING_TRAP_CHANCE = 0.4;
+const SPRING_TRAP_PITY = 5;
+const SPRING_TRAP_COOLDOWN = 1.4;
+const ENEMY_BARRICADE_MIN_WAVE = 2;
+const BARRICADE_MISSILE_WEAPONS = ['rocket_battery', 'plasma_mortar'];
+const BOSS_INNATE_MUTATIONS: Record<string, MutationId[]> = {
+  frost_warden: ['cryo'],
+  dune_tyrant: ['flame'],
+  skybreaker: ['plasma'],
+};
+export const SPRING_SIDES = { north: 1, east: 2, south: 4, west: 8 } as const;
+const SPRING_SIDE_ORDER: ReadonlyArray<{ bit: number; name: 'north' | 'east' | 'south' | 'west'; dx: number; dy: number }> = [
+  { bit: SPRING_SIDES.north, name: 'north', dx: 0, dy: 1 },
+  { bit: SPRING_SIDES.east, name: 'east', dx: 1, dy: 0 },
+  { bit: SPRING_SIDES.south, name: 'south', dx: 0, dy: -1 },
+  { bit: SPRING_SIDES.west, name: 'west', dx: -1, dy: 0 },
+];
 const PLAYER_AIRCRAFT_SPEED = 3.4;
 const BURN_TICK = 0.25;
 const MAX_EVENTS = 8000;
@@ -277,6 +299,8 @@ function emptyStats(): SimStats {
     damageBySource: {},
     kills: 0,
     killsByType: {},
+    mutationsSeen: {},
+    adaptiveSeen: 0,
     creditsEarned: 0,
     creditsSpent: 0,
     killCredits: 0,
@@ -363,6 +387,8 @@ export class Simulation {
   wallets: Record<string, number> = {};
   /** Multiplayer mode roster, team assignment, subdivided territories and winners. */
   modeState: ModeState | null = null;
+  /** Timestamp before the next enemy cover barricade may be deployed. */
+  private enemyBarricadeNextAt = 0;
   /** Wallet currently used by `credits` (the acting player in multiplayer). */
   activePlayerId: string | null = null;
   get credits(): number {
@@ -641,10 +667,12 @@ export class Simulation {
   /** Whether the acting player is allowed to control/upgrade/sell an existing structure. */
   private canControlStructure(s: Structure): boolean {
     const state = this.modeState;
+    if (s.kind === 'wall' && s.enemyBarricade) return false;
     if (!state) return true;
     const actor = this.actorParticipant();
     if (!actor) return true;
     if (!actor.alive) return false;
+    if (s.kind === 'wall' && s.enemyBarricade) return false;
     if (!modeUsesTerritories(state.mode)) return true;
     if (s.kind === 'wall' && s.divider) return false;
     if (state.mode === 'team-vs-team') {
@@ -935,6 +963,7 @@ export class Simulation {
         s?.kind === 'roadway' ||
         s?.kind === 'teleporter' ||
         s?.kind === 'receiver' ||
+        (s?.kind === 'wall' && Boolean(s.enemyBarricade)) ||
         (s?.kind === 'defense' && DEFENSE_DEFS[s.defenseType as DefenseType]?.blocksRouting === false);
       if (!s || !passableStructure) return false;
     }
@@ -1040,6 +1069,61 @@ export class Simulation {
     return this.terrainBlocks.get(cellKey(x, y));
   }
 
+  /** Generated terrain source for the given engineered channel type, if this cell is a natural pool. */
+  naturalTerrainSourceAt(x: number, y: number): EngineeredTerrain | null {
+    return this.world.naturalHazardAt(x, y);
+  }
+
+  /**
+   * True when placing `type` at (cx,cy) touches a matching natural source directly
+   * (orthogonally or diagonally) or connects through an existing matching channel
+   * that already reaches a source.
+   */
+  private terrainConnectsToSource(type: EngineeredTerrain, cx: number, cy: number): boolean {
+    const sourceAt = (x: number, y: number): boolean => this.naturalTerrainSourceAt(x, y) === type;
+    const sameEngineered = (x: number, y: number): boolean => this.terrainBlocks.get(cellKey(x, y)) === type;
+    const visited = new Set<string>();
+    const queue: Array<{ x: number; y: number }> = [];
+    for (const [dx, dy] of TERRAIN_ATTACH_DIRS) {
+      const nx = cx + dx;
+      const ny = cy + dy;
+      if (sourceAt(nx, ny)) return true;
+      if (sameEngineered(nx, ny)) {
+        const k = cellKey(nx, ny);
+        if (!visited.has(k)) {
+          visited.add(k);
+          queue.push({ x: nx, y: ny });
+        }
+      }
+    }
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      for (const [dx, dy] of TERRAIN_ATTACH_DIRS) {
+        const nx = cur.x + dx;
+        const ny = cur.y + dy;
+        if (sourceAt(nx, ny)) return true;
+        if (!sameEngineered(nx, ny)) continue;
+        const k = cellKey(nx, ny);
+        if (visited.has(k)) continue;
+        visited.add(k);
+        queue.push({ x: nx, y: ny });
+      }
+    }
+    return false;
+  }
+
+  /** True when a footprint is alongside (8-way) an existing lava channel or natural volcanic lava pool. */
+  private touchesLava(fp: { x: number; y: number; w: number; h: number }): boolean {
+    for (let y = fp.y - 1; y <= fp.y + fp.h; y++) {
+      for (let x = fp.x - 1; x <= fp.x + fp.w; x++) {
+        if (x >= fp.x && x < fp.x + fp.w && y >= fp.y && y < fp.y + fp.h) continue;
+        if (this.terrainBlocks.get(cellKey(x, y)) === 'lava') return true;
+        if (this.naturalTerrainSourceAt(x, y) === 'lava') return true;
+      }
+    }
+    return false;
+  }
+
   canPlaceTerrain(type: EngineeredTerrain, cx: number, cy: number): { ok: boolean; reason?: string; cost: number } {
     const def = TERRAIN_DEFS[type];
     const cost = def?.cost ?? 0;
@@ -1056,6 +1140,13 @@ export class Simulation {
     if (this.world.obstacleAt(cx, cy)) return fail('Blocked by a natural obstacle');
     if (this.world.depositAt(cx, cy)) return fail('Resource deposit in the way');
     if (this.world.terrainAt(cx, cy) === 2) return fail('Natural hazard already occupies this cell');
+    if (!this.terrainConnectsToSource(type, cx, cy)) {
+      return fail(
+        type === 'lava'
+          ? 'Lava must attach to a natural volcanic lava pool (orthogonally or diagonally)'
+          : 'Water must attach to a natural swamp deep pool (orthogonally or diagonally)',
+      );
+    }
     for (const e of this.enemies.values()) {
       if (!e.alive || e.air) continue;
       if (Math.floor(e.x) === cx && Math.floor(e.y) === cy) return fail('Enemy in the way');
@@ -1138,10 +1229,11 @@ export class Simulation {
     const check = this.canPlaceDefense(type, cx, cy);
     if (!check.ok) return { ok: false, reason: check.reason };
     const id = this.allocId();
-    const s: DefenseStructure = {
+        const s: DefenseStructure = {
       id,
       kind: 'defense',
       defenseType: type,
+      kills: 0,
       x: cx,
       y: cy,
       w: 1,
@@ -1316,6 +1408,9 @@ export class Simulation {
     if (terrBlock) return fail(terrBlock);
     if (kind === 'airbase' && !this.rules.aircraftEnabled) return fail('Aircraft system is disabled in these rules');
     if (kind === 'airbase' && this.firstAirbase()) return fail('Only one Airbase may be operational');
+    if (kind === 'turret' && config && localId(config.weaponId) === 'lava_coater' && !this.touchesLava(fp)) {
+      return fail('Lava Coater must be built alongside a lava block or natural lava pool');
+    }
     if (kind === 'teleporter' && this.teleporterCount() >= TELEPORT_MAX) return fail(`Teleporter network limit reached (${TELEPORT_MAX} gates max)`);
     if (kind === 'miner' && !this.world.depositAt(cx, cy)) return fail('Resource Miner must be built on a resource deposit');
     if (kind === 'turret' && !config) return fail('Missing turret configuration');
@@ -1353,7 +1448,7 @@ export class Simulation {
     return { ok: true, cost, footprint: fp, hp };
   }
 
-  placeStructure(kind: BuildableKind, cx: number, cy: number, config?: TurretConfig, trapType?: TrapKind): PlacementResult {
+  placeStructure(kind: BuildableKind, cx: number, cy: number, config?: TurretConfig, trapType?: TrapKind, springSides?: number): PlacementResult {
     const check = this.canPlace(kind, cx, cy, config, trapType);
     if (!check.ok) return { ok: false, reason: check.reason };
     const id = this.allocId();
@@ -1392,10 +1487,12 @@ export class Simulation {
       } satisfies MinerStructure;
     } else if (isTrap) {
       const chosen: TrapKind = kind === 'roadway' ? 'roadway' : (trapType ?? 'roadway');
+      const sides = chosen === 'spring_trap' ? ((springSides ?? 15) & 15) || 15 : undefined;
       s = {
         ...common,
         kind: 'roadway',
         trapType: chosen,
+        ...(sides !== undefined ? { springSides: sides, springSinceLast: 0 } : {}),
         totalCost: check.cost,
         passes: 0,
         cooldown: 0,
@@ -2493,6 +2590,56 @@ export class Simulation {
     return stats;
   }
 
+  private isMissileTurret(t: TurretStructure): boolean {
+    return BARRICADE_MISSILE_WEAPONS.includes(localId(t.config.weaponId));
+  }
+
+  private nearestEnemyBarricade(t: TurretStructure, stats: TurretStats): WallStructure | null {
+    const cx = t.x + 0.5;
+    const cy = t.y + 0.5;
+    let best: WallStructure | null = null;
+    let bestDist = stats.range + 0.3;
+    for (const s of this.structures.values()) {
+      if (s.kind !== 'wall' || !s.enemyBarricade || s.hp <= 0) continue;
+      const d = Math.hypot(s.x + 0.5 - cx, s.y + 0.5 - cy);
+      if (d <= bestDist) {
+        bestDist = d;
+        best = s;
+      }
+    }
+    return best;
+  }
+
+  private fireMissileAtBarricade(t: TurretStructure, wall: WallStructure, stats: TurretStats, dt: number): void {
+    const cx = t.x + 0.5;
+    const cy = t.y + 0.5;
+    const desired = Math.atan2(wall.y + 0.5 - cy, wall.x + 0.5 - cx);
+    const diff = angleDiff(desired, t.angle);
+    const rate = stats.turnRate * dt;
+    t.angle = Math.abs(diff) <= rate ? desired : normalizeAngle(t.angle + Math.sign(diff) * rate);
+    if (t.cooldown > 0) return;
+    if (Math.abs(angleDiff(desired, t.angle)) > 0.14) return;
+    t.cooldown = 1 / Math.max(0.05, stats.fireRate);
+    t.shotsFired++;
+    this.stats.shotsFired++;
+    const weapon = WEAPONS[t.config.weaponId];
+    const mx = cx + Math.cos(t.angle) * 0.42;
+    const my = cy + Math.sin(t.angle) * 0.42;
+    this.emit({
+      type: 'shot',
+      family: weapon.family,
+      beam: false,
+      fromX: mx,
+      fromY: my,
+      toX: wall.x + 0.5,
+      toY: wall.y + 0.5,
+      color: weapon.color,
+      sourceId: t.id,
+    });
+    this.emit({ type: 'impact', x: wall.x + 0.5, y: wall.y + 0.5, radius: 0.7, kind: 'explosion' });
+    this.damageEnemyBarricade(wall, stats.damage * 1.35, 'missile');
+  }
+
   private updateTurret(t: TurretStructure, dt: number): void {
     const stats = this.getTurretStats(t);
     if (t.reloadTimer && t.reloadTimer > 0) {
@@ -2506,6 +2653,15 @@ export class Simulation {
     if (stats.magazineSize && t.magazineLeft === undefined) t.magazineLeft = stats.magazineSize;
     t.cooldown = Math.max(0, t.cooldown - dt);
     t.thinkTimer -= dt;
+    // Ground-to-ground missile towers (Rocket Battery / Plasma Mortar) can crack enemy cover barricades.
+    if (this.isMissileTurret(t) && !this.focus) {
+      const wall = this.nearestEnemyBarricade(t, stats);
+      if (wall) {
+        t.targetId = null;
+        this.fireMissileAtBarricade(t, wall, stats, dt);
+        return;
+      }
+    }
     const focus = this.focus;
     if (t.thinkTimer <= 0) {
       const window = 0.1 + (t.id % 5) * 0.015;
@@ -2560,7 +2716,7 @@ export class Simulation {
     const cx = Math.floor(x);
     const cy = Math.floor(y);
     const s = this.structureAtCell(cx, cy);
-    if (s && !(s.kind === 'roadway' || (s.kind === 'defense' && DEFENSE_DEFS[s.defenseType as DefenseType]?.blocksRouting === false))) return false;
+    if (s && !(s.kind === 'roadway' || (s.kind === 'wall' && s.enemyBarricade) || (s.kind === 'defense' && DEFENSE_DEFS[s.defenseType as DefenseType]?.blocksRouting === false))) return false;
     return this.world.isPassableTerrain(cx, cy) || this.terrainBlocks.has(cellKey(cx, cy));
   }
 
@@ -2576,7 +2732,7 @@ export class Simulation {
    * deny access to the base.
    */
   private pushEnemyAway(e: Enemy, distance: number): number {
-    if (e.air || e.boss) return 0;
+    if (e.air || e.boss || e.mutations?.includes('wind')) return 0;
     const base = this.structures.get(this.baseId);
     if (!base) return 0;
     const bcx = base.x + base.w / 2;
@@ -2692,6 +2848,7 @@ export class Simulation {
     let affected = 0;
     for (const e of this.enemies.values()) {
       if (!e.alive || (excludeId !== undefined && e.id === excludeId)) continue;
+      if (this.barricadeBlocksLine(cx, cy, e.x, e.y)) continue;
       const dx = cx - e.x;
       const dy = cy - e.y;
       const dist = Math.hypot(dx, dy);
@@ -2712,16 +2869,16 @@ export class Simulation {
   private applyAmmoStatus(e: Enemy, ammo: AmmoDef, potency: number): void {
     if (!e.alive || ammo.effect === 'standard' || ammo.effect === 'tracer') return;
     const p = Math.max(0.25, potency);
-    if (ammo.burnDps && ammo.burnDuration) {
+    if (ammo.burnDps && ammo.burnDuration && !e.mutations?.includes('flame')) {
       e.burnDps = Math.max(e.burnDps, ammo.burnDps * p);
       e.burnUntil = Math.max(e.burnUntil, this.time + ammo.burnDuration);
       if (e.burnTick <= 0) e.burnTick = BURN_TICK;
     }
-    if (ammo.slowFactor !== undefined && ammo.slowDuration) {
+    if (ammo.slowFactor !== undefined && ammo.slowDuration && !e.mutations?.includes('cryo')) {
       e.slowFactor = Math.min(e.slowFactor, Math.max(0.15, ammo.slowFactor));
       e.slowUntil = Math.max(e.slowUntil, this.time + ammo.slowDuration * Math.min(2, p));
     }
-    if (ammo.freezeChance) {
+    if (ammo.freezeChance && !e.mutations?.includes('cryo')) {
       const chance = Math.min(0.9, ammo.freezeChance * (0.8 + 0.2 * p));
       if (this.rng.chance(chance) && !e.boss) {
         if (e.air) {
@@ -3184,6 +3341,18 @@ export class Simulation {
 
   applyDamage(e: Enemy, amount: number, opts: DamageOptions): number {
     if (!e.alive || this.status !== 'playing') return 0;
+    const source = opts.sourceId !== undefined ? this.structures.get(opts.sourceId) : undefined;
+    const turret = source && source.kind === 'turret' ? source : source && source.kind === 'wall' ? source.mount : undefined;
+    const weapon = turret ? WEAPONS[turret.config.weaponId] : undefined;
+    const kind: DamageKind =
+      opts.kind ??
+      (weapon ? this.weaponDamageKind(weapon) : opts.modifierId === 'incendiary' ? 'flame' : opts.modifierId === 'cryo' ? 'cryo' : 'kinetic');
+    const mutationId = mutationForDamageKind(kind);
+    if (mutationId && e.mutations?.includes(mutationId)) {
+      e.lastDamageSource = opts.sourceName;
+      this.emit({ type: 'immune', targetId: e.id, x: e.x, y: e.y, mutation: mutationId, kind });
+      return 0;
+    }
     const raw = amount;
     let dmg = amount;
     const boss = e.boss;
@@ -3194,11 +3363,17 @@ export class Simulation {
       if (ammo.effect === 'hollow_point' && e.armor < 0.25) dmg *= ammo.lightArmorBonus ?? 1.4;
     }
     if (boss && boss.shieldActive && comp?.id !== 'shield') dmg *= 0.75;
+    if (kind === 'shock' && e.adaptive) {
+      if (this.time < (e.groundedUntil ?? 0)) {
+        dmg *= 0.15; // voltage grounding dumps almost all Electrical Gate current
+      } else {
+        e.groundedUntil = this.time + this.intelligence.groundingDuration;
+        this.emit({ type: 'grounded', x: e.x, y: e.y, enemyType: e.type });
+      }
+    }
     const armor = Math.max(0, Math.min(0.85, e.armor - (opts.armorPen + (ammo?.armorPenBonus ?? 0))));
     dmg = Math.max(1, dmg * (1 - armor));
 
-    const source = opts.sourceId !== undefined ? this.structures.get(opts.sourceId) : undefined;
-    const turret = source && source.kind === 'turret' ? source : source && source.kind === 'wall' ? source.mount : undefined;
     e.lastHitSourceId = opts.sourceId ?? e.lastHitSourceId;
 
     let bodyDamage = dmg;
@@ -3222,13 +3397,13 @@ export class Simulation {
       this.trackDamage(turret, opts.sourceName, applied, raw * (bodyDamage / dmg), e.type);
     }
 
-    if (opts.modifierId === 'incendiary') {
+    if (opts.modifierId === 'incendiary' && !e.mutations?.includes('flame')) {
       const mod = MODIFIERS.incendiary;
       e.burnUntil = Math.max(e.burnUntil, this.time + mod.burnDuration);
       e.burnDps = Math.max(e.burnDps, mod.burnDps);
       if (opts.sourceId !== undefined) e.burnSourceId = opts.sourceId;
       if (e.burnTick <= 0) e.burnTick = BURN_TICK;
-    } else if (opts.modifierId === 'cryo') {
+    } else if (opts.modifierId === 'cryo' && !e.mutations?.includes('cryo')) {
       const mod = MODIFIERS.cryo;
       e.slowUntil = Math.max(e.slowUntil, this.time + mod.slowDuration);
       e.slowFactor = Math.min(e.slowFactor, mod.slowFactor);
@@ -3240,10 +3415,6 @@ export class Simulation {
     // never the raw predicted weapon damage. DoT, traps, aircraft, explosions and mod
     // scripts all report through this same path.
     if (totalApplied > 0) {
-      const weapon = turret ? WEAPONS[turret.config.weaponId] : undefined;
-      const kind: DamageKind =
-        opts.kind ??
-        (weapon ? this.weaponDamageKind(weapon) : opts.modifierId === 'incendiary' ? 'flame' : opts.modifierId === 'cryo' ? 'cryo' : 'kinetic');
       e.lastDamageKind = kind;
       e.lastDamageSource = opts.sourceName;
       this.emit({
@@ -3319,6 +3490,8 @@ export class Simulation {
       if (killerTurret) {
         killerTurret.kills++;
         killerWeaponId = killerTurret.config.weaponId;
+      } else if (src && src.kind === 'defense') {
+        src.kills = (src.kills ?? 0) + 1;
       }
     }
     this.emit({
@@ -3531,7 +3704,7 @@ export class Simulation {
     const sid = this.occupancyNum.get(cid);
     if (sid !== undefined) {
       const s = this.structures.get(sid);
-      const passThrough = s && (s.kind === 'roadway' || s.kind === 'teleporter' || s.kind === 'receiver' || (s.kind === 'defense' && DEFENSE_DEFS[s.defenseType as DefenseType]?.blocksRouting === false));
+      const passThrough = s && (s.kind === 'roadway' || (s.kind === 'wall' && s.enemyBarricade) || s.kind === 'teleporter' || s.kind === 'receiver' || (s.kind === 'defense' && DEFENSE_DEFS[s.defenseType as DefenseType]?.blocksRouting === false));
       if (s && !passThrough) {
         if (s.kind === 'wall' && s.divider) return Infinity;
         if (allowWalls) {
@@ -3664,7 +3837,7 @@ export class Simulation {
 
   /** Structures a Null Saboteur is willing to stop and destroy en route: walls, Airbases and long-range weapons. */
   isSabotageTarget(s: Structure): boolean {
-    if (s.kind === 'wall' && s.divider) return false;
+    if (s.kind === 'wall' && (s.divider || s.enemyBarricade)) return false;
     if (s.kind === 'wall' || s.kind === 'airbase' || s.kind === 'runway' || s.kind === 'defense') return true;
     return s.kind === 'turret' && SABOTAGE_WEAPONS.includes(s.config.weaponId);
   }
@@ -3726,6 +3899,36 @@ export class Simulation {
           e.slowUntil = Math.max(e.slowUntil, this.time + 2.6);
           e.slowFactor = Math.min(e.slowFactor, e.boss ? 0.75 : 0.5);
           this.emit({ type: 'trapTrigger', x: s.x + 0.5, y: s.y + 0.5, trapType: 'tar_pit', enemyType: e.type });
+        }
+        continue;
+      }
+      if (trap === 'spring_trap') {
+        const sidesMask = ((s.springSides ?? 15) & 15) || 15;
+        const activeSides = SPRING_SIDE_ORDER.filter((side) => (sidesMask & side.bit) !== 0);
+        const sides = activeSides.length > 0 ? activeSides : [SPRING_SIDE_ORDER[0]];
+        for (const e of newcomers) {
+          s.passes = (s.passes ?? 0) + 1;
+          s.springSinceLast = (s.springSinceLast ?? 0) + 1;
+          const forced = s.springSinceLast >= SPRING_TRAP_PITY;
+          if (s.cooldown > 0 && !forced) continue;
+          if (!forced && !this.rng.chance(SPRING_TRAP_CHANCE)) continue;
+          const side = sides[Math.min(sides.length - 1, this.rng.int(0, sides.length - 1))];
+          const mass = enemyDisplacementMass(e.type, e.air, !!e.boss);
+          const launchDistance = Math.max(0.65, 5.0 / Math.sqrt(Math.max(0.55, mass)));
+          const moved = this.displaceEnemy(e, side.dx, side.dy, launchDistance);
+          s.springSinceLast = 0;
+          s.snaps = (s.snaps ?? 0) + 1;
+          s.cooldown = SPRING_TRAP_COOLDOWN;
+          this.emit({
+            type: 'springLaunch',
+            x: s.x + 0.5,
+            y: s.y + 0.5,
+            side: side.name,
+            enemyType: e.type,
+            distance: moved,
+          });
+          if (e.alive && moved > 0.01) this.consumeHazard(e);
+          if (this.status !== 'playing') return;
         }
         continue;
       }
@@ -3792,7 +3995,7 @@ export class Simulation {
     const profile = ENEMY_MOVEMENT[e.type];
     if (this.isDividerColumn(next.x)) return true;
     const s = this.structureAtCell(next.x, next.y);
-    if (s && !(s.kind === 'roadway' || s.kind === 'teleporter' || s.kind === 'receiver' || (s.kind === 'defense' && DEFENSE_DEFS[s.defenseType as DefenseType]?.blocksRouting === false))) {
+    if (s && !(s.kind === 'roadway' || s.kind === 'teleporter' || s.kind === 'receiver' || (s.kind === 'wall' && s.enemyBarricade) || (s.kind === 'defense' && DEFENSE_DEFS[s.defenseType as DefenseType]?.blocksRouting === false))) {
       if (def.saboteur && this.isSabotageTarget(s)) return false;
       return true;
     }
@@ -3875,6 +4078,20 @@ export class Simulation {
     return null;
   }
 
+  /** Deterministic per-spawn mutation/trait roll independent from the main gameplay RNG. */
+  private rollSpawnTraits(enemyId: number, type: EnemyType, boss: boolean): { mutations?: MutationId[]; adaptive?: boolean } {
+    const seed = hashU32(this.rules.seed ^ 0x6d757461, enemyId, this.wave) || 1;
+    const rng = new RNG(seed);
+    const rolled = rollEnemyMutations(rng, this.wave, boss);
+    const innate = boss ? (BOSS_INNATE_MUTATIONS[localId(type)] ?? []) : [];
+    const mutations = Array.from(new Set([...innate, ...rolled])).slice(0, MAX_MUTATIONS);
+    const adaptive = rollEnemyAdaptive(rng, this.wave, boss);
+    return {
+      ...(mutations.length > 0 ? { mutations } : {}),
+      ...(adaptive ? { adaptive: true } : {}),
+    };
+  }
+
   private spawnEnemy(type: EnemyType, gateIdx: number, targetBaseId?: number): Enemy | null {
     const def = ENEMIES[type];
     const base = this.baseForTarget(targetBaseId);
@@ -3898,6 +4115,12 @@ export class Simulation {
     }
     if (!spawnCell) return null;
 
+    const traits = this.rollSpawnTraits(id, type, !!def.boss);
+    if (traits.mutations) {
+      if (!this.stats.mutationsSeen) this.stats.mutationsSeen = {};
+      for (const m of traits.mutations) this.stats.mutationsSeen[m] = (this.stats.mutationsSeen[m] ?? 0) + 1;
+    }
+    if (traits.adaptive) this.stats.adaptiveSeen = (this.stats.adaptiveSeen ?? 0) + 1;
     const scale = waveScaling(this.wave, this.rules);
     const hpScale = def.boss ? scale.bossHp : scale.hp;
     const maxHp = Math.round(def.hp * hpScale);
@@ -3945,6 +4168,7 @@ export class Simulation {
       reachedBase: false,
       alive: true,
       targetBaseId: base.id,
+      ...traits,
     };
     if (def.boss) {
       e.boss = {
@@ -4106,6 +4330,343 @@ export class Simulation {
     return factor;
   }
 
+  /** Nearest vehicle queued directly ahead in the movement cone. */
+  private findTrafficBlocker(e: Enemy, hx: number, hy: number, buckets: Map<string, Enemy[]>): Enemy | null {
+    let best: Enemy | null = null;
+    let bestAlong = Infinity;
+    const cx = Math.floor(e.x);
+    const cy = Math.floor(e.y);
+    for (let oy = -2; oy <= 2; oy++) {
+      for (let ox = -2; ox <= 2; ox++) {
+        const arr = buckets.get(cellKey(cx + ox, cy + oy));
+        if (!arr) continue;
+        for (const o of arr) {
+          if (o === e || !o.alive || o.air) continue;
+          const dx = o.x - e.x;
+          const dy = o.y - e.y;
+          const along = dx * hx + dy * hy;
+          if (along <= 0.02) continue;
+          const sumSize = e.size + o.size;
+          const look = 0.62 * sumSize + 0.25;
+          if (along >= look) continue;
+          const lateral = Math.abs(dx * hy - dy * hx);
+          if (lateral > 0.48 * sumSize) continue;
+          if (along < bestAlong) {
+            bestAlong = along;
+            best = o;
+          }
+        }
+      }
+    }
+    return best;
+  }
+
+  /** Current wave's enemy intelligence profile (all AI countermeasures scale with it). */
+  private get intelligence(): EnemyIntelligence {
+    return enemyIntelligence(this.wave);
+  }
+
+  /**
+   * Deterministic per-decision smartness roll: lower waves rarely execute smart maneuvers,
+   * later waves do so more often until it is guaranteed. Never consumes the shared gameplay RNG.
+   */
+  private smartMoveAllowed(e: Enemy, salt: number, interval = 0.75): boolean {
+    const chance = this.intelligence.smartChance;
+    if (chance <= 0) return false;
+    if (chance >= 1) return true;
+    const bucket = Math.floor(this.time / interval);
+    let h = (Math.imul(e.id | 0, 0x9e3779b1) ^ Math.imul(bucket | 0, 0x85ebca6b) ^ Math.imul(salt | 0, 0xc2b2ae35)) >>> 0;
+    h ^= h >>> 16;
+    h = Math.imul(h, 0x7feb352d) >>> 0;
+    h ^= h >>> 15;
+    h = Math.imul(h, 0x846ca68b) >>> 0;
+    h ^= h >>> 16;
+    return (h >>> 0) / 4294967296 < chance;
+  }
+
+  private isFastVehicle(e: Enemy): boolean {
+    return !e.air && !e.boss && e.baseSpeed >= 1.6;
+  }
+
+  private effectiveBaseSpeed(e: Enemy): number {
+    return e.baseSpeed * (this.time < e.slowUntil ? e.slowFactor : 1);
+  }
+
+  private isArmoredCover(e: Enemy): boolean {
+    if (e.air) return false;
+    if (e.type === 'tank' || e.type === 'siege' || e.type === 'colossus') return true;
+    return (ENEMIES[e.type]?.armor ?? 0) >= 0.3;
+  }
+
+  /** Fast units tuck in behind advancing armoured tanks instead of racing ahead to die first. */
+  private coverSpeedCap(e: Enemy): number {
+    if (!this.isFastVehicle(e)) return Infinity;
+    // Lower-intelligence waves do not recognise armour as cover; higher waves tuck in reliably from further away.
+    if (!this.smartMoveAllowed(e, 2, 0.5)) return Infinity;
+    const base = this.baseForTarget(e.targetBaseId);
+    if (!base) return Infinity;
+    const eDist = this.distanceToBase(e.x, e.y, base.id);
+    if (!Number.isFinite(eDist)) return Infinity;
+    const intel = this.intelligence;
+    const coverRange = intel.coverRange;
+    const lateralLimit = Math.max(1.4, coverRange * 0.36);
+    let cap = Infinity;
+    const bx = base.x + base.w / 2;
+    const by = base.y + base.h / 2;
+    for (const o of this.enemies.values()) {
+      if (o === e || !o.alive || !this.isArmoredCover(o)) continue;
+      if ((o.targetBaseId ?? this.baseId) !== (e.targetBaseId ?? this.baseId)) continue;
+      const oDist = this.distanceToBase(o.x, o.y, base.id);
+      if (!(oDist < eDist - 0.15)) continue;
+      const dx = e.x - o.x;
+      const dy = e.y - o.y;
+      const d = Math.hypot(dx, dy);
+      if (d > coverRange || d < 0.05) continue;
+      const bd = Math.hypot(bx - o.x, by - o.y) || 1;
+      const ux = (bx - o.x) / bd;
+      const uy = (by - o.y) / bd;
+      const behind = -(dx * ux + dy * uy);
+      const lateral = Math.abs(dx * uy - dy * ux);
+      if (behind < -0.4 || behind > coverRange || lateral > lateralLimit) continue;
+      const advance = Math.max(0.22, o.speed * this.speedFactor(o));
+      cap = Math.min(cap, advance * 1.06);
+    }
+    return cap;
+  }
+
+  private enemyBarricades(): WallStructure[] {
+    const out: WallStructure[] = [];
+    for (const s of this.structures.values()) {
+      if (s.kind === 'wall' && s.enemyBarricade && s.hp > 0) out.push(s);
+    }
+    return out;
+  }
+
+  /** True when an enemy barricade sits on the line between two points (blocks Black Hole pull/capture). */
+  private barricadeBlocksLine(x0: number, y0: number, x1: number, y1: number): boolean {
+    const dx = x1 - x0;
+    const dy = y1 - y0;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 0.2) return false;
+    const steps = Math.max(2, Math.ceil(dist * 3.2));
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps;
+      const cx = Math.floor(x0 + dx * t);
+      const cy = Math.floor(y0 + dy * t);
+      const s = this.structureAtCell(cx, cy);
+      if (s && s.kind === 'wall' && s.enemyBarricade && s.hp > 0) return true;
+    }
+    return false;
+  }
+
+  /** Aircraft/missile destruction of an enemy cover barricade. */
+  private damageEnemyBarricade(s: WallStructure, amount: number, by: 'aircraft' | 'missile'): void {
+    if (!s.enemyBarricade || s.hp <= 0) return;
+    const armor = Math.max(0, Math.min(0.7, s.armor ?? 0.25));
+    const applied = Math.max(1, amount * (1 - armor * 0.55));
+    s.hp -= applied;
+    this.emit({ type: 'structureHit', x: s.x + 0.5, y: s.y + 0.5, by });
+    if (s.hp > 0) return;
+    const name = `Enemy Barricade · Tier ${s.barricadeTier ?? 1}`;
+    const id = s.id;
+    this.removeStructure(id);
+    this.emit({ type: 'structureDestroyed', id, kind: 'wall', x: s.x + 0.5, y: s.y + 0.5, by, name });
+  }
+
+  private updateAdaptiveCountermeasures(e: Enemy, dt: number): void {
+    if (e.air) return;
+    const intel = this.intelligence;
+    e.rocketCooldown = Math.max(0, (e.rocketCooldown ?? 0) - dt);
+    const ex = Math.floor(e.x);
+    const ey = Math.floor(e.y);
+    if (e.adaptive) {
+      // Voltage grounding: adaptive units brace themselves when approaching an Electrical Gate.
+      // Higher-intelligence waves arm grounding from further away and hold it longer.
+      for (const s of this.structures.values()) {
+        if (s.kind !== 'defense' || s.defenseType !== 'gate' || s.hp <= 0) continue;
+        if (Math.max(Math.abs(ex - s.x), Math.abs(ey - s.y)) > intel.groundingRadius) continue;
+        if (this.time >= (e.groundedUntil ?? 0)) {
+          e.groundedUntil = this.time + intel.groundingDuration;
+          this.emit({ type: 'grounded', x: e.x, y: e.y, enemyType: e.type });
+        }
+        break;
+      }
+    }
+    // Vehicles inside a Black Hole field burn rockets to break free. Light chassis escape far and quickly;
+    // heavy armour and bosses only manage a short, slow burst. Adaptive fast units also rocket the tower.
+    // Smarter waves engage from further out, hit harder and reload faster; escape bursts improve with wave.
+    let target: DefenseStructure | null = null;
+    let bestDist = Infinity;
+    for (const s of this.structures.values()) {
+      if (s.kind !== 'defense' || s.defenseType !== 'blackhole' || s.hp <= 0) continue;
+      const d = Math.hypot(s.x + 0.5 - e.x, s.y + 0.5 - e.y);
+      const st = defenseStats('blackhole', (s.upgrades ?? {}) as Record<string, number>);
+      if (d > st.radius + intel.rocketRangeBonus) continue;
+      if (d < bestDist) {
+        bestDist = d;
+        target = s;
+      }
+    }
+    if (!target || (e.rocketCooldown ?? 0) > 0) return;
+    const tx = target.x + 0.5;
+    const ty = target.y + 0.5;
+    const mass = enemyDisplacementMass(e.type, false, !!e.boss);
+    if (e.adaptive && this.isFastVehicle(e)) {
+      this.emit({
+        type: 'enemyRocket',
+        x: e.x,
+        y: e.y,
+        targetX: tx,
+        targetY: ty,
+        targetId: target.id,
+        enemyType: e.type,
+      });
+      this.damageTowerByRocket(target, (e.boss ? 120 : 85) * intel.rocketDamageScale);
+    }
+    // Rocket-jump away from the gravity core. Lighter chassis get a much bigger escape burst.
+    let ax = e.x - tx;
+    let ay = e.y - ty;
+    const al = Math.hypot(ax, ay);
+    if (al < 0.05) {
+      const base = this.baseForTarget(e.targetBaseId);
+      if (base) {
+        ax = base.x + base.w / 2 - e.x;
+        ay = base.y + base.h / 2 - e.y;
+      } else {
+        ax = 1;
+        ay = 0;
+      }
+    }
+    const fromX = e.x;
+    const fromY = e.y;
+    const radius = target ? defenseStats('blackhole', (target.upgrades ?? {}) as Record<string, number>).radius : 2.4;
+    const escapeBase = Math.max(1.2, Math.min(2.8, radius * 0.9));
+    const boost = Math.min(4.8, Math.max(0.55, escapeBase * Math.sqrt(1.65 / Math.max(0.55, mass))) * intel.escapeScale);
+    this.displaceEnemy(e, ax, ay, boost);
+    e.rocketCooldown = Math.max(1.1, (1.5 + mass * 0.55) * intel.rocketReloadScale);
+    this.emit({ type: 'rocketEscape', x: fromX, y: fromY, toX: e.x, toY: e.y, enemyType: e.type });
+  }
+
+  /** Enemies deploy occasional cover barricades at critical moments — limited count and cooldown, never spam. */
+  private updateEnemyBarricades(dt: number): void {
+    void dt;
+    if (!this.waveActive || this.wave < ENEMY_BARRICADE_MIN_WAVE) return;
+    if (this.time < this.enemyBarricadeNextAt) return;
+    const intel = this.intelligence;
+    const active = this.enemyBarricades();
+    const maxActive = intel.barricadeCap;
+    if (active.length >= maxActive) return;
+    const ground: Enemy[] = [];
+    for (const e of this.enemies.values()) if (e.alive && !e.air) ground.push(e);
+    if (ground.length < 2) return;
+    // Pick a ground enemy near the fight: close to a player tower/base or already under fire.
+    let chosen: Enemy | null = null;
+    let threatX = 0;
+    let threatY = 0;
+    let bestScore = Infinity;
+    for (const e of ground) {
+      const baseDist = this.distanceToBase(e.x, e.y, e.targetBaseId);
+      let nearTower: Structure | null = null;
+      let nearDist = Infinity;
+      for (const s of this.structures.values()) {
+        if (s.kind === 'base' || (s.kind === 'wall' && (s.enemyBarricade || s.divider)) || s.kind === 'roadway') continue;
+        const d = Math.hypot(s.x + 0.5 - e.x, s.y + 0.5 - e.y);
+        if (d < 8.5 && d < nearDist) {
+          nearDist = d;
+          nearTower = s;
+        }
+      }
+      const critical = nearTower !== null || baseDist <= 11;
+      if (!critical) continue;
+      // Cluster bonus: prefer a vehicle with allies nearby that can share the cover.
+      let allies = 0;
+      for (const o of ground) {
+        if (o !== e && Math.hypot(o.x - e.x, o.y - e.y) <= 5) allies++;
+      }
+      if (allies === 0 && baseDist > 7) continue;
+      const score = (nearTower ? nearDist : baseDist) - allies * 0.8;
+      if (score < bestScore) {
+        bestScore = score;
+        chosen = e;
+        if (nearTower) {
+          threatX = nearTower.x + 0.5;
+          threatY = nearTower.y + 0.5;
+        } else {
+          const base = this.baseForTarget(e.targetBaseId);
+          threatX = base ? base.x + base.w / 2 : e.x;
+          threatY = base ? base.y + base.h / 2 : e.y;
+        }
+      }
+    }
+    if (!chosen) return;
+    const dx = threatX - chosen.x;
+    const dy = threatY - chosen.y;
+    const dist = Math.hypot(dx, dy) || 1;
+    const ux = dx / dist;
+    const uy = dy / dist;
+    const candidates: Array<{ x: number; y: number }> = [];
+    // Smarter waves probe more positions (including further ahead along the threat line) for a clean blocking cell.
+    const aheadList = intel.tier >= 3 ? [1.5, 1.1, 2.2, 0.8, 3.0, 1.9] : [1.5, 1.1, 2.2, 0.8];
+    const spread = intel.tier >= 4 ? 0.45 : 0.9;
+    for (const ahead of aheadList) {
+      const px = chosen.x + ux * ahead;
+      const py = chosen.y + uy * ahead;
+      candidates.push({ x: Math.floor(px), y: Math.floor(py) });
+      candidates.push({ x: Math.floor(px - uy * spread), y: Math.floor(py + ux * spread) });
+      candidates.push({ x: Math.floor(px + uy * spread), y: Math.floor(py - ux * spread) });
+    }
+    let cell: { x: number; y: number } | null = null;
+    for (const c of candidates) {
+      if (this.isBaseCell(c.x, c.y)) continue;
+      if (this.structureAtCell(c.x, c.y)) continue;
+      if (!this.world.isExplored(c.x, c.y)) continue;
+      if (this.world.obstacleAt(c.x, c.y) || this.world.depositAt(c.x, c.y)) continue;
+      if (this.terrainBlocks.has(cellKey(c.x, c.y))) continue;
+      if (!this.world.isPassableTerrain(c.x, c.y)) continue;
+      // Avoid blocking a player receiver/teleporter footprint; free barricade cell found.
+      cell = c;
+      break;
+    }
+    if (!cell) return;
+    const tier = intel.barricadeTier;
+    const maxHp = Math.round((130 + this.wave * 24 + tier * 28) * this.rules.enemyScaling);
+    const barricade: WallStructure = {
+      id: this.allocId(),
+      kind: 'wall',
+      x: cell.x,
+      y: cell.y,
+      w: 1,
+      h: 1,
+      hp: maxHp,
+      maxHp,
+      level: 0,
+      armor: Math.min(0.7, 0.24 + tier * 0.055),
+      totalCost: 0,
+      enemyBarricade: true,
+      barricadeTier: tier,
+    };
+    this.structures.set(barricade.id, barricade);
+    this.fillOccupancy(barricade, barricade.id);
+    this.gridVersion++;
+    this.enemyBarricadeNextAt = this.time + intel.barricadeCooldown;
+    this.emit({ type: 'barricadePlace', x: cell.x, y: cell.y });
+  }
+
+  private damageTowerByRocket(s: DefenseStructure, amount: number): void {
+    if (!s || s.hp <= 0) return;
+    s.hp -= amount;
+    const cx = s.x + 0.5;
+    const cy = s.y + 0.5;
+    this.emit({ type: 'structureHit', x: cx, y: cy, by: 'rocket' });
+    if (s.hp > 0) return;
+    const def = DEFENSE_DEFS[s.defenseType as DefenseType];
+    const name = def?.name ?? 'Defence';
+    const kind = s.kind;
+    const id = s.id;
+    this.removeStructure(id);
+    this.emit({ type: 'structureDestroyed', id, kind, x: cx, y: cy, by: 'rocket', name });
+  }
+
   private updateEnemies(dt: number): void {
     const { buckets, congestion } = this.buildTrafficState();
     const list = Array.from(this.enemies.values());
@@ -4167,6 +4728,7 @@ export class Simulation {
   private updateGroundEnemy(e: Enemy, dt: number, buckets: Map<string, Enemy[]>, congestion: Map<string, number>): void {
     const def = ENEMIES[e.type];
     const profile = ENEMY_MOVEMENT[e.type];
+    this.updateAdaptiveCountermeasures(e, dt);
 
     // Enemies within 5 grid squares of a resource miner divert to attack it.
     if (this.updateMinerAggro(e, dt, buckets, congestion)) return;
@@ -4298,7 +4860,42 @@ export class Simulation {
     const nb = this.world.biomeAt(next.x, next.y);
     const nt = this.world.terrainAt(next.x, next.y);
     const terrainSlow = terrainSpeedFactor(e.type, nb, nt) || 1;
-    const tf = this.trafficFactor(e, hx, hy, buckets);
+    const tfBase = this.trafficFactor(e, hx, hy, buckets);
+    let tf = tfBase;
+    let lateralDrift = 0;
+    const blocker = tfBase < 0.6 ? this.findTrafficBlocker(e, hx, hy, buckets) : null;
+    if (
+      blocker &&
+      this.isFastVehicle(e) &&
+      this.effectiveBaseSpeed(e) > this.effectiveBaseSpeed(blocker) * this.intelligence.overtakeEdge &&
+      this.smartMoveAllowed(e, 1, 0.6) &&
+      !this.isArmoredCover(blocker)
+    ) {
+      // Overtake slower non-armoured traffic by edging into a clear adjacent lane.
+      if (!e.overtakeDir || this.time > (e.overtakeUntil ?? 0)) {
+        const lx = -hy;
+        const ly = hx;
+        const leftOk = this.canGroundOccupy(e.x + lx * 0.8, e.y + ly * 0.8) && this.canGroundOccupy(e.x + lx * 0.4, e.y + ly * 0.4);
+        const rightOk = this.canGroundOccupy(e.x - lx * 0.8, e.y - ly * 0.8) && this.canGroundOccupy(e.x - lx * 0.4, e.y - ly * 0.4);
+        e.overtakeDir = leftOk ? 1 : rightOk ? -1 : 0;
+        e.overtakeUntil = this.time + 0.95;
+      }
+      const dir = e.overtakeDir ?? 0;
+      if (dir !== 0) {
+        const lx = -hy * dir;
+        const ly = hx * dir;
+        if (this.canGroundOccupy(e.x + lx * 0.7, e.y + ly * 0.7)) {
+          lateralDrift = dir;
+          tf = Math.max(tf, 0.8);
+          e.blockedTime = 0;
+        } else {
+          e.overtakeDir = -dir;
+          e.overtakeUntil = this.time + 0.45;
+        }
+      }
+    } else if (!blocker && this.time > (e.overtakeUntil ?? 0)) {
+      e.overtakeDir = 0;
+    }
     if (tf < 0.24) {
       e.blockedTime += dt;
       if (e.blockedTime > 0.7) {
@@ -4308,8 +4905,23 @@ export class Simulation {
     } else {
       e.blockedTime = Math.max(0, e.blockedTime - dt * 0.6);
     }
-    const step = e.speed * this.speedFactor(e) * terrainSlow * tf * dt;
-    if (step >= dist) {
+    let speed = e.speed * this.speedFactor(e) * terrainSlow * tf;
+    const coverCap = this.coverSpeedCap(e);
+    if (coverCap < speed) speed = coverCap;
+    if (lateralDrift !== 0) {
+      const lx = -hy * lateralDrift;
+      const ly = hx * lateralDrift;
+      const driftStep = Math.min(1.35, e.baseSpeed * 0.55) * dt;
+      const nx = e.x + lx * driftStep;
+      const ny = e.y + ly * driftStep;
+      if (this.canGroundOccupy(nx, ny)) {
+        e.x = nx;
+        e.y = ny;
+      }
+    }
+    const remainingToCell = Math.hypot(tx - e.x, ty - e.y);
+    const step = speed * dt;
+    if (step >= remainingToCell) {
       e.x = tx;
       e.y = ty;
       e.pathIndex++;
@@ -4463,6 +5075,22 @@ export class Simulation {
     return best;
   }
 
+  private findBarricadeTarget(a: PlayerAircraft): WallStructure | undefined {
+    const isJet = a.kind === 'jet';
+    const scanRange = isJet ? JET_SCAN_RANGE + 4 : 14;
+    let best: WallStructure | undefined;
+    let bestDist = Infinity;
+    for (const s of this.structures.values()) {
+      if (s.kind !== 'wall' || !s.enemyBarricade || s.hp <= 0) continue;
+      const d = Math.hypot(s.x + 0.5 - a.x, s.y + 0.5 - a.y);
+      if (d <= scanRange && d < bestDist) {
+        bestDist = d;
+        best = s;
+      }
+    }
+    return best;
+  }
+
   private updatePlayerAircraft(dt: number): void {
     if (this.playerAircraft.length === 0) return;
     const base = this.structures.get(this.baseId);
@@ -4480,6 +5108,15 @@ export class Simulation {
         a.targetId = target ? target.id : null;
       }
       const speed = isJet ? JET_SPEED : PLAYER_AIRCRAFT_SPEED;
+      // Air force can also clear enemy cover barricades once no enemy is closer in its scan.
+      let barricade: WallStructure | undefined;
+      if (!target) {
+        const existing = a.barricadeTargetId != null ? this.structures.get(a.barricadeTargetId) : undefined;
+        barricade = existing && existing.kind === 'wall' && existing.enemyBarricade && existing.hp > 0 ? existing : this.findBarricadeTarget(a);
+        a.barricadeTargetId = barricade ? barricade.id : null;
+      } else {
+        a.barricadeTargetId = null;
+      }
       if (target) {
         const dx = target.x - a.x;
         const dy = target.y - a.y;
@@ -4497,6 +5134,27 @@ export class Simulation {
           this.stats.shotsFired++;
           this.emit({ type: 'shot', family: 'kinetic', beam: true, fromX: a.x, fromY: a.y, toX: target.x, toY: target.y, color: isJet ? '#9fe8ff' : '#7df9ff' });
           this.applyDamage(target, isJet ? JET_DAMAGE : 11, { armorPen: isJet ? 0.4 : 0.35, modifierId: 'none', sourceName: isJet ? 'Runway Jet' : 'Interceptor', kind: 'kinetic', crit: false });
+        }
+      } else if (barricade) {
+        const tx = barricade.x + 0.5;
+        const ty = barricade.y + 0.5;
+        const dx = tx - a.x;
+        const dy = ty - a.y;
+        const dist = Math.hypot(dx, dy) || 1;
+        a.angle = Math.atan2(dy, dx);
+        const standoff = isJet ? 2.8 : 2.1;
+        if (dist > standoff) {
+          const step = Math.min(dist - standoff, speed * dt);
+          a.x += (dx / dist) * step;
+          a.y += (dy / dist) * step;
+        }
+        const attackRange = isJet ? JET_RANGE + 0.4 : 3.4;
+        if (dist <= attackRange && a.cooldown <= 0) {
+          a.cooldown = isJet ? JET_ATTACK_INTERVAL : 0.22;
+          this.stats.shotsFired++;
+          this.emit({ type: 'shot', family: 'kinetic', beam: true, fromX: a.x, fromY: a.y, toX: tx, toY: ty, color: isJet ? '#9fe8ff' : '#7df9ff' });
+          this.emit({ type: 'impact', x: tx, y: ty, radius: 0.5, kind: 'explosion' });
+          this.damageEnemyBarricade(barricade, isJet ? JET_DAMAGE * 1.7 : 11 * 1.9, 'aircraft');
         }
       } else {
         const orbitCenterX = isJet && origin ? origin.x + origin.w / 2 : baseX;
@@ -4839,7 +5497,7 @@ export class Simulation {
           }
           if (!collides) continue;
           s.hitTimers[e.id] = this.time + st.interval;
-          this.applyDamage(e, st.damage, { armorPen: 0.25, modifierId: 'none', sourceName: def.name, kind: 'blade', crit: false });
+          this.applyDamage(e, st.damage, { armorPen: 0.25, modifierId: 'none', sourceName: def.name, sourceId: s.id, kind: 'blade', crit: false });
           this.emit({ type: 'impact', x: e.x, y: e.y, radius: 0.4, kind: 'saw' });
           touched = true;
           if (this.status !== 'playing') return;
@@ -4862,6 +5520,7 @@ export class Simulation {
           const mass = enemyDisplacementMass(e.type, false, !!e.boss);
           const pushDistance = (st.pullStrength / mass) * efficiency;
           if (pushDistance < 0.05) continue;
+          if (e.mutations?.includes('wind')) continue;
           const moved = this.displaceEnemy(e, dx, dy, pushDistance);
           if (moved > 0.05) {
             pushedAny++;
@@ -4882,7 +5541,7 @@ export class Simulation {
           const d = Math.hypot(e.x - cx, e.y - cy);
           if (d > st.radius + 0.3 + e.size * 0.25) continue;
           this.emit({ type: 'arc', fromX: cx + (this.rng.next() - 0.5) * 0.5, fromY: cy - 0.35, toX: e.x, toY: e.y, color: '#9fe6ff' });
-          this.applyDamage(e, st.damage, { armorPen: st.armorPen, modifierId: 'none', sourceName: def.name, kind: 'shock', crit: false });
+          this.applyDamage(e, st.damage, { armorPen: st.armorPen, modifierId: 'none', sourceName: def.name, sourceId: s.id, kind: 'shock', crit: false });
           touched = true;
           if (this.status !== 'playing') return;
         }
@@ -4894,7 +5553,8 @@ export class Simulation {
         s.cooldown = st.interval;
         this.emit({ type: 'pulse', x: cx, y: cy, radius: st.radius, kind: 'blackhole', color: '#9b6bff' });
         for (const e of activeEnemies()) {
-          if (!e.alive) continue;
+          if (!e.alive || e.mutations?.includes('void')) continue;
+          if (this.barricadeBlocksLine(cx, cy, e.x, e.y)) continue;
           const dx = cx - e.x;
           const dy = cy - e.y;
           const dist = Math.hypot(dx, dy);
@@ -4909,11 +5569,12 @@ export class Simulation {
           const after = Math.hypot(cx - e.x, cy - e.y);
           if (after <= st.captureRadius + e.size * 0.25) {
             if (e.boss) {
-              this.applyDamage(e, 160, { armorPen: 0.6, modifierId: 'none', sourceName: def.name, kind: 'void', crit: false });
+              this.applyDamage(e, 160, { armorPen: 0.6, modifierId: 'none', sourceName: def.name, sourceId: s.id, kind: 'void', crit: false });
               if (e.alive) this.displaceEnemy(e, e.x - cx, e.y - cy, st.captureRadius * 2.5 + 0.5);
             } else {
               e.lastDamageKind = 'void';
               e.lastDamageSource = def.name;
+              e.lastHitSourceId = s.id;
               this.emit({ type: 'pulse', x: e.x, y: e.y, radius: 0.9, kind: 'singularity', color: '#c39bff' });
               this.killEnemy(e);
             }
@@ -4949,7 +5610,8 @@ export class Simulation {
       const tickDamage = w.tickClock >= 0.35 && w.damagePerSecond > 0;
       if (tickDamage) w.tickClock = 0;
       for (const e of list) {
-        if (!e.alive) continue;
+        if (!e.alive || e.mutations?.includes('void')) continue;
+        if (this.barricadeBlocksLine(w.x, w.y, e.x, e.y)) continue;
         const dx = w.x - e.x;
         const dy = w.y - e.y;
         const dist = Math.hypot(dx, dy);
@@ -5032,6 +5694,8 @@ export class Simulation {
     this.updatePlayerAircraft(dt);
     if (this.status !== 'playing') return;
     this.updateProjectiles(dt);
+    if (this.status !== 'playing') return;
+    this.updateEnemyBarricades(dt);
     if (this.status !== 'playing') return;
 
     this.validateFocus();
@@ -5248,7 +5912,7 @@ export class Simulation {
       waveRewardCredits: this.waveRewardCredits,
       waveCombat: cloneCombat(this.waveCombat),
       lastWaveCombat: cloneCombat(this.lastWaveCombat),
-      stats: { ...this.stats, damageBySource: { ...this.stats.damageBySource }, killsByType: { ...this.stats.killsByType } },
+      stats: { ...this.stats, damageBySource: { ...this.stats.damageBySource }, killsByType: { ...this.stats.killsByType }, mutationsSeen: { ...(this.stats.mutationsSeen ?? {}) } },
       waveHistory: this.waveHistory.map((w) => ({ ...w })),
       runMetrics: { ...this.runMetrics, ammoUsed: [...this.runMetrics.ammoUsed], killsByCategory: { ...this.runMetrics.killsByCategory } },
       wallets: { ...this.wallets },
@@ -5308,6 +5972,10 @@ export class Simulation {
         if (!Array.isArray(st.seen)) st.seen = [];
         if (typeof st.snaps !== 'number') st.snaps = 0;
         if (typeof st.level !== 'number') st.level = 0;
+        if (st.trapType === 'spring_trap') {
+          st.springSides = st.springSides && st.springSides > 0 ? (st.springSides & 15) || 15 : 15;
+          st.springSinceLast = typeof st.springSinceLast === 'number' ? Math.max(0, Math.min(4, Math.floor(st.springSinceLast))) : 0;
+        }
       }
       const normalizeTurret = (t: TurretStructure): void => {
         t.targetId = null;
@@ -5389,7 +6057,7 @@ export class Simulation {
     sim.waveRewardCredits = data.waveRewardCredits ?? 0;
     sim.waveCombat = { ...emptyCombat(), ...(data.waveCombat ?? {}), bySource: { ...(data.waveCombat?.bySource ?? {}) }, byEnemyType: { ...(data.waveCombat?.byEnemyType ?? {}) } };
     sim.lastWaveCombat = { ...emptyCombat(), ...(data.lastWaveCombat ?? {}), bySource: { ...(data.lastWaveCombat?.bySource ?? {}) }, byEnemyType: { ...(data.lastWaveCombat?.byEnemyType ?? {}) } };
-    sim.stats = { ...emptyStats(), ...data.stats, damageBySource: { ...(data.stats?.damageBySource ?? {}) }, killsByType: { ...(data.stats?.killsByType ?? {}) } };
+    sim.stats = { ...emptyStats(), ...data.stats, damageBySource: { ...(data.stats?.damageBySource ?? {}) }, killsByType: { ...(data.stats?.killsByType ?? {}) }, mutationsSeen: { ...(data.stats?.mutationsSeen ?? {}) }, adaptiveSeen: data.stats?.adaptiveSeen ?? 0 };
     sim.waveHistory = (data.waveHistory ?? []).map((w) => ({ ...w }));
     sim.runMetrics = normalizeRunMetrics(data.runMetrics);
     sim.terrainBlocks.clear();

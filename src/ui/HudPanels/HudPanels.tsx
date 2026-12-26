@@ -1,7 +1,8 @@
 import type { ReactNode } from 'react';
 import type { TrapKind, TurretConfig, WeaponFamily, WeaponId } from '../../sim/types';
-import { AIRBASE_COST, MINER_COST, MODIFIERS, RUNWAY_COST, TRAP_DEFS, TRAP_ORDER, WEAPONS, turretCost, waveBonus } from '../../sim/content';
+import { AIRBASE_COST, ENEMIES, MINER_COST, MODIFIERS, RUNWAY_COST, TRAP_DEFS, TRAP_ORDER, WEAPONS, turretCost, waveBonus } from '../../sim/content';
 import { DEFENSE_DEFS, DEFENSE_ORDER, TERRAIN_DEFS, type DefenseType, type EngineeredTerrain } from '../../sim/arsenal';
+import { enemyIntelligence, intelligenceSummaryText } from '../../sim/intelligence';
 import type { Snapshot } from '../../session';
 import { formatCredits, formatNumber } from '../../engine/format';
 import { InfoButton } from '../InfoButton/InfoButton';
@@ -859,6 +860,19 @@ interface WavePanelProps {
 export function WavePanel({ snap, onClose, onStartWave }: WavePanelProps) {
   const endless = snap.totalWaves === 0;
   const bonus = waveBonus(snap.wave);
+  const bossEntries = snap.preview.entries.filter((e) => Boolean(ENEMIES[e.type]?.boss));
+  const bossTotal = bossEntries.reduce((sum, e) => sum + e.count, 0);
+  const bossLabel = bossEntries.map((e) => `${e.count}× ${e.name}`).join(', ');
+  const milestone = bossTotal > 1;
+  const intel = enemyIntelligence(snap.wave);
+  const placementHints = [
+    { id: 'terrain', label: 'Hazards', value: 'Connected placement', detail: 'Water and lava must attach to a matching natural pool — up, down, left, right or diagonal.' },
+    { id: 'spring', label: 'Spring Trap', value: 'Choose N/E/S/W sides', detail: '40% launch chance per vehicle, guaranteed by the 5th crossing. Aim into hazards or away from your base.' },
+    { id: 'barricade', label: 'Enemy Barricade', value: 'Air or missile only', detail: 'Enemy cover blocks LOS and Black Hole pulls. Clear it with Runway jets / interceptors or Rocket Battery / Plasma Mortar.' },
+    { id: 'mutations', label: 'Mutation Glows', value: 'Counter the glow', detail: 'Every 10 waves adds a guaranteed enemy immunity glow, up to 5. Check tower counterpart glows in the Tower Guide.' },
+    { id: 'bosses', label: 'Milestone waves', value: 'Every 25 waves', detail: 'Multiple high-end bosses arrive together: Colossus, Glacier Warden, Dune Tyrant and Skybreaker Carrier.' },
+    { id: 'intelligence', label: 'Enemy intelligence', value: 'Scales with wave', detail: 'Higher waves adapt more often, overtake and use cover sooner, reload rockets faster and deploy barricades more frequently.' },
+  ];
   return (
     <PanelShell
       kind="wave"
@@ -868,10 +882,23 @@ export function WavePanel({ snap, onClose, onStartWave }: WavePanelProps) {
       infoTopic="waves"
       onClose={onClose}
     >
+      <details className="wave-tips">
+        <summary>Quick tips — placement &amp; enemy counterplay</summary>
+        <ul>
+          {placementHints.map((hint) => (
+            <li key={hint.id}><b>{hint.label}:</b> {hint.value} — {hint.detail}</li>
+          ))}
+        </ul>
+      </details>
       <div className={`wave-status-line ${snap.waveActive ? 'active' : ''}`}>
         <span className="status-dot" aria-hidden="true" />
         <b>{snap.waveActive ? 'In progress' : 'Waiting to launch'}</b>
-        {snap.preview.boss && <span className="boss-tag">Boss wave</span>}
+        {snap.preview.boss && <span className="boss-tag">{milestone ? `High-end assault · ${bossTotal} bosses` : 'Boss wave'}</span>}
+      </div>
+      <div className="intel-line" title={intel.summary}>
+        <b>Enemy intelligence · Tier {intel.tier} {intel.label}</b>
+        <span>{intel.summary}</span>
+        <em>{intelligenceSummaryText(intel)}</em>
       </div>
       {snap.waveActive ? (
         <p className="field-help">
@@ -879,14 +906,20 @@ export function WavePanel({ snap, onClose, onStartWave }: WavePanelProps) {
         </p>
       ) : (
         <p className="field-help">
-          {snap.preview.boss ? 'A Siege Colossus leads this assault. Select its components and use Focus Target to strip its systems.' : 'Launch when your defences are ready. Enemies emerge beyond the explored frontier in every direction and choose their own routes.'}
+          {milestone
+            ? `Milestone assault: ${bossLabel} lead this wave. Multiple high-end enemies arrive together — strip shields and use Focus Target.`
+            : snap.preview.boss
+              ? 'A Siege Colossus leads this assault. Select its components and use Focus Target to strip its systems.'
+              : snap.preview.entries.some((e) => ENEMIES[e.type]?.boss)
+                ? `${bossLabel} join this assault. Focus their components to survive.`
+                : 'Launch when your defences are ready. Enemies emerge beyond the explored frontier in every direction and choose their own routes.'}
         </p>
       )}
       <div className="panel-section">
         <h3 className="section-label">{snap.waveActive ? 'Current wave' : 'Next wave'}</h3>
         <div className="roster-list">
           {snap.preview.entries.map((e) => (
-            <div className={`roster-row ${e.type === 'colossus' ? 'boss' : ''}`} key={e.type}>
+            <div className={`roster-row ${ENEMIES[e.type]?.boss ? 'boss' : ''}`} key={e.type}>
               <span className="roster-count">{e.count}×</span>
               <span className="roster-name">{e.name}</span>
             </div>

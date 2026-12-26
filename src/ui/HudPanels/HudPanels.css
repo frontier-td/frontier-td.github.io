@@ -473,6 +473,50 @@ button.build-item:hover:not(:disabled) {
   background: var(--amber);
   animation: pulseDot 1.4s ease-in-out infinite;
 }
+.intel-line {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 9px;
+  border: 1px solid rgba(255, 179, 71, 0.22);
+  border-radius: 8px;
+  background: rgba(255, 179, 71, 0.045);
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--text-2);
+}
+.intel-line b {
+  font-size: 11px;
+  color: #ffd79a;
+}
+.intel-line em {
+  font-style: normal;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--muted);
+}
+.wave-tips {
+  padding: 7px 9px;
+  border: 1px solid rgba(210, 222, 198, 0.1);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.025);
+  font-size: 11px;
+  color: var(--text-2);
+}
+.wave-tips summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: #dce8c8;
+}
+.wave-tips ul {
+  margin: 7px 0 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  line-height: 1.45;
+}
+.wave-tips b { color: #e9f2dd; }
 .boss-tag {
   margin-left: auto;
   padding: 2px 8px;

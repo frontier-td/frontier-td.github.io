@@ -51,6 +51,9 @@ import {
   waveEnemyCount,
   planWave,
 } from './sim/content';
+import { MUTATION_DEFS, mutationSummary } from './sim/mutations';
+import { buildCombatAnalysis, type CombatAnalysis } from './sim/analysis';
+export type { CombatAnalysis, EnemyGlowExposure, TowerMakeupEntry } from './sim/analysis';
 import {
   BASE_H,
   BASE_W,
@@ -108,7 +111,7 @@ export type BuildTool =
   | { kind: 'teleporter' }
   | { kind: 'receiver' }
   | { kind: 'miner' }
-  | { kind: 'trap'; trap: TrapKind }
+  | { kind: 'trap'; trap: TrapKind; springSides?: number }
   | { kind: 'defense'; defenseType: DefenseType }
   | { kind: 'terrain'; terrain: EngineeredTerrain };
 
@@ -157,6 +160,8 @@ export interface EnemyPanelInfo {
   air: boolean;
   boss: boolean;
   effects: string[];
+  /** Rare mutation immunities with glow colors. */
+  mutations: Array<{ id: string; name: string; immunityLabel: string; color: string; description: string }>;
   components: BossComponentInfo[];
   selectedComponentId: string | null;
   focusMode: 'priority' | 'exclusive' | null;
@@ -192,6 +197,12 @@ export interface TurretPanelInfo {
   mountedOnWall?: boolean;
 }
 
+export interface EnemyBarricadePanelInfo {
+  tier: number;
+  armor: number;
+  hint: string;
+}
+
 export interface WallPanelInfo {
   level: number;
   armor: number;
@@ -222,6 +233,7 @@ export interface DefensePanelInfo {
   rotationSpeed: number;
   armorPen: number;
   pullStrength: number;
+  kills: number;
 }
 
 export interface BlackholePreviewInfo {
@@ -247,6 +259,8 @@ export interface StructurePanelInfo {
   canRepair: boolean;
   turret?: TurretPanelInfo;
   wall?: WallPanelInfo;
+  /** Enemy-placed cover barricade (totals in hp/maxHp). */
+  enemyBarricade?: EnemyBarricadePanelInfo;
   defense?: DefensePanelInfo;
   airbase?: { aircraftCount: number; capacity: number; aircraftCost: number };
   runway?: { jets: number };
@@ -262,6 +276,8 @@ export interface StructurePanelInfo {
     snaps: number;
     level: number;
     upgradeCost: number | null;
+    springSides?: number;
+    springSinceLast?: number;
   };
 }
 
@@ -482,6 +498,8 @@ export interface Snapshot {
   sellRefundPct: number;
   wallCost: number;
   combat: CombatSnapshot;
+  /** Tower makeup percentages and enemy anti-glow exposure for the analysis modal. */
+  analysis: CombatAnalysis;
   blackholePreview: BlackholePreviewInfo | null;
   /** Network session info when playing as a multiplayer client; null for local play. */
   connection: ConnectionInfo | null;
@@ -1409,6 +1427,15 @@ export class GameSession {
         case 'trapTrigger':
           this.audio.play(ev.trapType === 'magnet_mine' ? 'explosion' : 'wall');
           break;
+        case 'springLaunch':
+          this.audio.play('wall');
+          break;
+        case 'enemyRocket':
+          this.audio.play('explosion');
+          break;
+        case 'barricadePlace':
+          this.audio.play('place');
+          break;
         case 'componentDestroyed':
           this.pushToast(`Component destroyed: ${ev.name}`, 'good');
           break;
@@ -2009,6 +2036,7 @@ export class GameSession {
     if (!tool) return false;
     const config = tool.kind === 'turret' ? tool.config : undefined;
     const trap = tool.kind === 'trap' ? tool.trap : undefined;
+    const springSides = tool.kind === 'trap' && tool.trap === 'spring_trap' ? tool.springSides : undefined;
     const removing = tool.kind === 'terrain' && Boolean(this.sim.terrainAtCell(cx, cy));
     const res =
       tool.kind === 'defense'
@@ -2017,7 +2045,7 @@ export class GameSession {
           ? removing
             ? this.act({ type: 'removeTerrain', x: cx, y: cy })
             : this.act({ type: 'placeTerrain', terrain: tool.terrain, x: cx, y: cy })
-          : this.act({ type: 'placeStructure', kind: tool.kind, x: cx, y: cy, config, trapType: trap });
+          : this.act({ type: 'placeStructure', kind: tool.kind, x: cx, y: cy, config, trapType: trap, springSides });
     if (res.ok) {
       this.audio.play(removing ? 'sell' : 'place');
       haptic(10);
@@ -2261,12 +2289,16 @@ export class GameSession {
   }
 
   /** Toggles placement mode for a drivable trap type (multiple traps can be placed in sequence). */
-  selectBuildTrap(trap: TrapKind): void {
+  selectBuildTrap(trap: TrapKind, springSides?: number): void {
     if (this.modal === 'summary' || this.sim.status !== 'playing' || this.sim.deploying) return;
     if (this.modal !== 'none') this.modal = 'none';
     if (this.buildTool?.kind === 'trap' && this.buildTool.trap === trap) this.buildTool = null;
     else {
-      this.buildTool = { kind: 'trap', trap };
+      this.buildTool = {
+        kind: 'trap',
+        trap,
+        ...(trap === 'spring_trap' ? { springSides: ((springSides ?? 15) & 15) || 15 } : {}),
+      };
       this.selection = null;
     }
     this.audio.play('ui');
@@ -2276,6 +2308,21 @@ export class GameSession {
     } else {
       this.refreshHoverAfterCamera();
     }
+    this.emitNow();
+  }
+
+  /** Toggles one side (bitmask 1/2/4/8) of the Spring Trap being placed; at least one side stays active. */
+  toggleSpringSide(bit: number): void {
+    if (this.buildTool?.kind !== 'trap' || this.buildTool.trap !== 'spring_trap') return;
+    const current = ((this.buildTool.springSides ?? 15) & 15) || 15;
+    const next = current ^ (bit & 15);
+    if ((next & 15) === 0) {
+      this.deny('Keep at least one spring side active');
+      return;
+    }
+    this.buildTool = { ...this.buildTool, springSides: next & 15 };
+    this.audio.play('select');
+    this.recomputeGhost();
     this.emitNow();
   }
 
@@ -3014,6 +3061,19 @@ export class GameSession {
       if (this.sim.time < e.slowUntil) effects.push('Chilled');
       if (this.sim.time < e.burnUntil) effects.push('Burning');
       if (e.boss?.shieldActive) effects.push('Shielded');
+      if (e.adaptive) effects.push('Adaptive');
+      if ((e.groundedUntil ?? 0) > this.sim.time) effects.push('Grounded');
+      if (e.mutations && e.mutations.length > 0) effects.push(mutationSummary(e.mutations));
+      const mutations = (e.mutations ?? []).map((id) => {
+        const def = MUTATION_DEFS[id];
+        return {
+          id,
+          name: def?.name ?? id,
+          immunityLabel: def?.immunityLabel ?? 'Immune',
+          color: def?.color ?? '#ffffff',
+          description: def?.description ?? '',
+        };
+      });
       const components: BossComponentInfo[] = [];
       if (e.boss && def.boss) {
         for (const c of e.boss.components) {
@@ -3056,6 +3116,7 @@ export class GameSession {
           air: e.air,
           boss: !!e.boss,
           effects,
+          mutations,
           components,
           selectedComponentId: selectedComp,
           focusMode,
@@ -3082,6 +3143,14 @@ export class GameSession {
     if (s.kind === 'turret') {
       panel.turret = this.buildTurretPanelInfo(s);
     } else if (s.kind === 'wall') {
+      if (s.enemyBarricade) {
+        panel.enemyBarricade = {
+          tier: s.barricadeTier ?? 1,
+          armor: s.armor ?? 0,
+          hint: 'Enemy cover barricade. It blocks line of sight and Black Hole pulls, and is immune to conventional ground fire. Destroy it with aircraft (Runway jets / Airbase interceptors) or ground missile towers (Rocket Battery / Plasma Mortar).',
+        };
+        return { ...empty, structure: panel };
+      }
       const level = safeUpgradeLevel(s.level ?? 0);
       const quote = wallUpgradeQuote(level, WALL_COST);
       panel.wall = {
@@ -3127,6 +3196,7 @@ export class GameSession {
           rotationSpeed: st.rotationSpeed,
           armorPen: st.armorPen,
           pullStrength: st.pullStrength,
+          kills: s.kills ?? 0,
         };
       }
     } else if (s.kind === 'airbase') {
@@ -3197,6 +3267,9 @@ export class GameSession {
         snaps: s.snaps,
         level,
         upgradeCost: (s.trapType ?? 'roadway') === 'roadway' && level < 3 ? this.sim.roadwayUpgradeCost(level) : null,
+        ...((s.trapType ?? 'roadway') === 'spring_trap'
+          ? { springSides: s.springSides ?? 15, springSinceLast: s.springSinceLast ?? 0 }
+          : {}),
       };
     }
     return { ...empty, structure: panel };
@@ -3355,7 +3428,7 @@ export class GameSession {
         ? this.buildTool.kind === 'turret'
           ? { kind: 'turret', config: { ...this.buildTool.config } }
           : this.buildTool.kind === 'trap'
-            ? { kind: 'trap', trap: this.buildTool.trap }
+            ? { kind: 'trap', trap: this.buildTool.trap, ...(this.buildTool.springSides !== undefined ? { springSides: this.buildTool.springSides } : {}) }
             : this.buildTool.kind === 'defense'
               ? { kind: 'defense', defenseType: this.buildTool.defenseType }
               : this.buildTool.kind === 'terrain'
@@ -3403,6 +3476,7 @@ export class GameSession {
       sellRefundPct: SELL_REFUND,
       wallCost: WALL_COST,
       combat: this.buildCombatSnapshot(turrets),
+      analysis: buildCombatAnalysis(sim),
       blackholePreview: this.buildBlackholePreview(),
       connection: this.controller.connection(),
     };

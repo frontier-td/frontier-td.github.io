@@ -5,6 +5,7 @@ import { AMMUNITION, defenseStats, type DefenseType } from '../../sim/arsenal';
 import { bossComponentWorldPos, type Simulation } from '../../sim/simulation';
 import { CHUNK_SIZE, DEPLOY_REVEAL_RADIUS, RESOURCE_INFO, WORLD_PAN_LIMIT } from '../../sim/world';
 import { createTextures, type SpriteTextures } from './textures';
+import { MUTATION_DEFS } from '../../sim/mutations';
 import { localId } from '../../Game/Content/ContentIdentifier';
 import { renderProfile, type GameSettings, type RenderProfile } from '../../settings';
 
@@ -97,6 +98,8 @@ interface EnemyView {
   hpFg: THREE.Mesh;
   hpMat: THREE.MeshBasicMaterial;
   comps: Map<string, { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial }>;
+  /** Additive glow halos representing active mutation immunities. */
+  auras: Array<{ mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; id: string }>;
   lastHp: number;
   flash: number;
   displaySize: number;
@@ -1100,15 +1103,44 @@ export class Renderer {
             ? this.tex.caltrops
             : s.trapType === 'magnet_mine'
               ? this.tex.magnetMine
-              : this.tex.roadway;
+              : s.trapType === 'spring_trap'
+                ? this.tex.springTrap
+                : this.tex.roadway;
       const trapTex = this.textureFor('trap', s.trapType ?? 'roadway', fallbackTrap);
       const mat = new THREE.MeshBasicMaterial({ map: trapTex, transparent: true, depthTest: false, depthWrite: false });
       const mesh = new THREE.Mesh(this.plane, mat);
       mesh.scale.set(0.96, 0.96, 1);
       mesh.renderOrder = 3;
       group.add(mesh);
+      const extraMats: THREE.MeshBasicMaterial[] = [];
+      if (s.trapType === 'spring_trap') {
+        // Bright edge embers show which sides carry active springs.
+        const sides = ((s.springSides ?? 15) & 15) || 15;
+        const sideMat = new THREE.MeshBasicMaterial({
+          map: this.tex.glow,
+          color: 0xffd166,
+          transparent: true,
+          opacity: 0.72,
+          blending: THREE.AdditiveBlending,
+          depthTest: false,
+          depthWrite: false,
+        });
+        extraMats.push(sideMat);
+        const addSide = (bit: number, px: number, py: number, sx: number, sy: number): void => {
+          if ((sides & bit) === 0) return;
+          const sideMesh = new THREE.Mesh(this.plane, sideMat);
+          sideMesh.position.set(px, py, 0.04);
+          sideMesh.scale.set(sx, sy, 1);
+          sideMesh.renderOrder = 4;
+          group.add(sideMesh);
+        };
+        addSide(1, 0, 0.42, 0.42, 0.18); // north = +y
+        addSide(2, 0.42, 0, 0.18, 0.42); // east = +x
+        addSide(4, 0, -0.42, 0.42, 0.18); // south = -y
+        addSide(8, -0.42, 0, 0.18, 0.42); // west = -x
+      }
       group.position.set(s.x + 0.5, s.y + 0.5, 0.2);
-      return { group, kind: s.kind, baseMat: mat, trapType: s.trapType ?? 'roadway' };
+      return { group, kind: s.kind, baseMat: mat, trapType: s.trapType ?? 'roadway', extraMats };
     }
     if (s.kind === 'wall') {
       const mat = new THREE.MeshBasicMaterial({ map: this.tex.wall, transparent: true, depthTest: false, depthWrite: false });
@@ -1493,11 +1525,29 @@ export class Renderer {
         v.ambient.scale.set(as, as, 1);
       }
       // Draw banks only along edges that border a different terrain type or open ground.
-      const same = (nx: number, ny: number): boolean => sim.terrainBlocks.get(cellKeyFor(nx, ny)) === type;
-      v.edges[0].visible = !same(x, y + 1);
-      v.edges[1].visible = !same(x + 1, y);
-      v.edges[2].visible = !same(x, y - 1);
-      v.edges[3].visible = !same(x - 1, y);
+      // Natural volcanic/swamp pools of the same type count as attached, hiding the seam against generated lava/water.
+      // Diagonal attachments also open the corner so channels read as one continuous flowing mass.
+      const same = (nx: number, ny: number): boolean =>
+        sim.terrainBlocks.get(cellKeyFor(nx, ny)) === type || sim.world.naturalHazardAt(nx, ny) === type;
+      const orientEdge = (edge: THREE.Mesh, px: number, py: number, axis: 'x' | 'y', orthSame: boolean, diagNeg: boolean, diagPos: boolean): void => {
+        if (orthSame || (diagNeg && diagPos)) {
+          edge.visible = false;
+          return;
+        }
+        edge.visible = true;
+        const half = diagNeg || diagPos;
+        if (axis === 'x') {
+          edge.position.set(diagNeg ? 0.25 : diagPos ? -0.25 : 0, py, 0.18);
+          edge.scale.set(half ? 0.5 : 1, 0.07, 1);
+        } else {
+          edge.position.set(px, diagNeg ? 0.25 : diagPos ? -0.25 : 0, 0.18);
+          edge.scale.set(0.07, half ? 0.5 : 1, 1);
+        }
+      };
+      orientEdge(v.edges[0], 0, 0.465, 'x', same(x, y + 1), same(x - 1, y + 1), same(x + 1, y + 1));
+      orientEdge(v.edges[1], 0.465, 0, 'y', same(x + 1, y), same(x + 1, y - 1), same(x + 1, y + 1));
+      orientEdge(v.edges[2], 0, -0.465, 'x', same(x, y - 1), same(x - 1, y - 1), same(x + 1, y - 1));
+      orientEdge(v.edges[3], -0.465, 0, 'y', same(x - 1, y), same(x - 1, y - 1), same(x - 1, y + 1));
     }
     for (const [key, v] of this.terrainViews) {
       if (seen.has(key)) continue;
@@ -1611,12 +1661,19 @@ export class Renderer {
         }
       }
       if (s.kind === 'wall' && view.baseMat) {
-        // Show structural wear: undamaged walls stay steel-blue, damaged walls shift toward hot orange.
-        const ratio = s.maxHp > 0 ? Math.max(0, Math.min(1, s.hp / s.maxHp)) : 0;
-        view.baseMat.color.setRGB(1, 0.48 + 0.52 * ratio, 0.42 + 0.58 * ratio);
-        // Fortified walls gain a brighter, thicker-looking rim as they are upgraded.
-        const lvl = s.level ?? 0;
-        view.baseMat.opacity = Math.min(1, 0.82 + lvl * 0.04);
+        if (s.enemyBarricade) {
+          // Enemy cover reads as hostile crimson-steel plating.
+          const ratio = s.maxHp > 0 ? Math.max(0, Math.min(1, s.hp / s.maxHp)) : 0;
+          view.baseMat.color.setRGB(0.95, 0.34 + 0.3 * ratio, 0.4 + 0.22 * ratio);
+          view.baseMat.opacity = Math.min(1, 0.86 + (1 - ratio) * 0.12);
+        } else {
+          // Show structural wear: undamaged walls stay steel-blue, damaged walls shift toward hot orange.
+          const ratio = s.maxHp > 0 ? Math.max(0, Math.min(1, s.hp / s.maxHp)) : 0;
+          view.baseMat.color.setRGB(1, 0.48 + 0.52 * ratio, 0.42 + 0.58 * ratio);
+          // Fortified walls gain a brighter, thicker-looking rim as they are upgraded.
+          const lvl = s.level ?? 0;
+          view.baseMat.opacity = Math.min(1, 0.82 + lvl * 0.04);
+        }
         if (s.mount) {
           if (!view.head) {
             if (!view.mountBase) {
@@ -1821,7 +1878,7 @@ export class Renderer {
     const hpFg = new THREE.Mesh(this.barGeo, hpMat);
     hpFg.renderOrder = 8;
     this.scene.add(hpFg);
-    return { mesh, mat, hpBg, hpFg, hpMat, comps: new Map(), lastHp: e.hp, flash: 0, displaySize: e.size * 1.22, enemyType: e.type };
+    return { mesh, mat, hpBg, hpFg, hpMat, comps: new Map(), auras: [], lastHp: e.hp, flash: 0, displaySize: e.size * 1.22, enemyType: e.type };
   }
 
   private removeEnemyView(v: EnemyView): void {
@@ -1835,6 +1892,11 @@ export class Renderer {
       c.mat.dispose();
     }
     v.comps.clear();
+    for (const aura of v.auras) {
+      this.scene.remove(aura.mesh);
+      aura.mat.dispose();
+    }
+    v.auras.length = 0;
   }
 
   /**
@@ -1889,6 +1951,42 @@ export class Renderer {
       v.mesh.rotation.z = e.angle;
       v.mesh.scale.set(size, size, 1);
       v.flash = Math.max(0, v.flash - dt * 5);
+
+      // Mutation glows: one additive aura per ward, fanned out for multi-glow chains.
+      const mutations = e.mutations ?? [];
+      while (v.auras.length < mutations.length) {
+        const mat = new THREE.MeshBasicMaterial({
+          map: this.tex.glow,
+          transparent: true,
+          opacity: 0.6,
+          blending: THREE.AdditiveBlending,
+          depthTest: false,
+          depthWrite: false,
+        });
+        const mesh = new THREE.Mesh(this.plane, mat);
+        mesh.renderOrder = 5;
+        this.scene.add(mesh);
+        v.auras.push({ mesh, mat, id: '' });
+      }
+      while (v.auras.length > mutations.length) {
+        const extra = v.auras.pop()!;
+        this.scene.remove(extra.mesh);
+        extra.mat.dispose();
+      }
+      for (let i = 0; i < mutations.length; i++) {
+        const id = mutations[i];
+        const aura = v.auras[i];
+        const def = MUTATION_DEFS[id];
+        aura.id = id;
+        const pulse = 1 + 0.09 * Math.sin(time * (4.2 + i * 0.7) + e.id * 0.9 + i * 1.4);
+        const scale = size * (1.55 + i * 0.34) * pulse;
+        aura.mesh.visible = true;
+        aura.mesh.position.set(e.x, e.y, 0.57 - i * 0.005);
+        aura.mesh.scale.set(scale, scale, 1);
+        aura.mesh.rotation.z = time * (0.45 + i * 0.16) + i * 0.8;
+        aura.mat.color.setHex(def?.colorHex ?? 0xffffff);
+        aura.mat.opacity = 0.42 + 0.14 * Math.sin(time * 3.1 + e.id + i * 1.1);
+      }
 
       let r = 1;
       let g = 1;
@@ -2142,7 +2240,9 @@ export class Renderer {
                 ? this.tex.caltrops
                 : trap === 'magnet_mine'
                   ? this.tex.magnetMine
-                  : this.tex.roadway;
+                  : trap === 'spring_trap'
+                    ? this.tex.springTrap
+                    : this.tex.roadway;
           setTex(this.ghostPreviewBaseMat, this.textureFor('trap', trap, fallbackTrap));
           this.ghostPreviewBase.visible = true;
           this.ghostPreviewBase.position.set(ghost.cx, ghost.cy, 0.8);
@@ -2699,6 +2799,39 @@ export class Renderer {
           this.spawnExplosion(ev.x, ev.y, 0.35, 'spark');
         }
         break;
+      case 'springLaunch': {
+        this.spawnExplosion(ev.x, ev.y, 0.55, 'wind');
+        this.spawnRing(ev.x, ev.y, 0xffd166, 0.24, 1.1, 0.35, 0.85);
+        this.addBeam(ev.x, ev.y, ev.x, ev.y, '#ffe08a', 0.2, 0.4);
+        this.shake = Math.max(this.shake, 0.08);
+        break;
+      }
+      case 'immune': {
+        const color = MUTATION_DEFS[ev.mutation]?.colorHex ?? 0xffffff;
+        this.spawnRing(ev.x, ev.y, color, 0.18, 0.85, 0.28, 0.8);
+        break;
+      }
+      case 'enemyRocket': {
+        this.addBeam(ev.x, ev.y, ev.targetX, ev.targetY, '#ff8a5c', 0.22, 0.55);
+        this.spawnExplosion(ev.targetX, ev.targetY, 1.1, 'explosion');
+        this.spawnRing(ev.targetX, ev.targetY, 0xff8a5c, 0.25, 1.4, 0.35, 0.85);
+        this.shake = Math.max(this.shake, 0.12);
+        break;
+      }
+      case 'grounded': {
+        this.spawnRing(ev.x, ev.y, 0x9ff5e3, 0.18, 0.8, 0.3, 0.8);
+        break;
+      }
+      case 'rocketEscape': {
+        this.addBeam(ev.x, ev.y, ev.toX, ev.toY, '#ffb648', 0.16, 0.45);
+        this.spawnRing(ev.x, ev.y, 0xffb648, 0.2, 0.9, 0.28, 0.85);
+        break;
+      }
+      case 'barricadePlace': {
+        this.spawnRing(ev.x + 0.5, ev.y + 0.5, 0xff6b7a, 0.22, 1.0, 0.4, 0.85);
+        this.spawnExplosion(ev.x + 0.5, ev.y + 0.5, 0.5, 'wall');
+        break;
+      }
       case 'componentDestroyed':
         this.spawnExplosion(ev.x, ev.y, 1.4, 'explosion');
         this.shake = Math.max(this.shake, 0.32);

@@ -1,0 +1,17 @@
+{
+  "id": "core:spring_trap",
+  "kind": "trap",
+  "name": "Spring Trap",
+  "cost": 45,
+  "hp": 110,
+  "short": "A spring-loaded board that launches a ground vehicle in a chosen spring direction — random chance, but guaranteed at least once every 5 vehicles.",
+  "description": "A spring-loaded launch board. Pick which sides carry springs when placing it. Each ground vehicle to cross has a 40% chance to be flung in one of the active spring directions; if four vehicles have crossed without a launch, the fifth is guaranteed to spring. Re-arms for 1.4s after a launch. Aircraft fly over it.",
+  "tags": [
+    "Launches vehicles",
+    "Choose spring sides",
+    "Guaranteed every 5th"
+  ],
+  "behaviour": "spring",
+  "order": 4,
+  "assets": {}
+}

@@ -22,9 +22,10 @@ interface CombatPanelProps {
   wave: number;
   onClose: () => void;
   onSelectTower: (id: number) => void;
+  onOpenMakeup?: () => void;
 }
 
-export function CombatPanel({ combat, rules, wave, onClose, onSelectTower }: CombatPanelProps) {
+export function CombatPanel({ combat, rules, wave, onClose, onSelectTower, onOpenMakeup }: CombatPanelProps) {
   const period = combat.waveActive ? 'This wave' : 'Last wave';
   const sourceRows = Object.entries(combat.bySource)
     .filter(([, v]) => v > 0.5)
@@ -67,6 +68,11 @@ export function CombatPanel({ combat, rules, wave, onClose, onSelectTower }: Com
           <p>{combat.waveActive ? `Live performance · Wave ${wave}` : combat.hasWaveData ? `Last wave performance · Wave ${Math.max(1, wave - 1)}` : 'No wave data yet'}</p>
         </div>
         <div className="pop-head-actions">
+          {onOpenMakeup && (
+            <button type="button" className="btn secondary small combat-makeup-btn" onClick={onOpenMakeup} title="Open tower makeup percentages and enemy anti-glows">
+              Tower makeup &amp; anti-glows
+            </button>
+          )}
           <InfoButton topic="tower-performance" label="About tower performance" />
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Close combat panel">
             <IconClose size={18} />

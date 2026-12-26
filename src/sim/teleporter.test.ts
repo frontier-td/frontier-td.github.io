@@ -213,6 +213,14 @@ describe('teleporter gates and receivers', () => {
     const deniedWall = sim.canPlace('wall', blockingWall.x, blockingWall.y);
     expect(deniedWall.ok).toBe(false);
     expect(deniedWall.reason).toMatch(/receiver/i);
+    // Put a natural lava source next to the blocking cell so terrain connectivity passes and the receiver rule is tested.
+    const sx = blockingWall.x + (blockingWall.x - cell.x);
+    const sy = blockingWall.y + (blockingWall.y - cell.y);
+    const chunk = sim.world.chunkAtCell(sx, sy);
+    const li = (sy & 31) * 32 + (sx & 31);
+    chunk.terrain[li] = 2;
+    chunk.biome[li] = 5;
+    chunk.version++;
     const deniedTerrain = sim.canPlaceTerrain('lava', blockingWall.x, blockingWall.y);
     expect(deniedTerrain.ok).toBe(false);
     expect(deniedTerrain.reason).toMatch(/receiver/i);

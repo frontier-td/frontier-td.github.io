@@ -743,6 +743,78 @@ function drawColossus(ctx: Ctx, s: number): void {
   ctx.restore();
 }
 
+function drawFrostWarden(ctx: Ctx, s: number): void {
+  ctx.save();
+  ctx.translate(s / 2, s / 2);
+  ctx.shadowColor = 'rgba(0,180,255,0.5)';
+  ctx.shadowBlur = s * 0.05;
+  for (const side of [-1, 1]) {
+    fillRR(ctx, -s * 0.4, side * s * 0.3 - s * 0.085, s * 0.8, s * 0.17, s * 0.05, '#1a3342', '#7fdcff', s * 0.02);
+  }
+  const g = ctx.createLinearGradient(-s * 0.4, -s * 0.3, s * 0.38, s * 0.3);
+  g.addColorStop(0, '#d8f6ff');
+  g.addColorStop(0.45, '#6cb9d8');
+  g.addColorStop(1, '#21465c');
+  poly(ctx, [[-s * 0.42, -s * 0.25], [s * 0.2, -s * 0.31], [s * 0.4, -s * 0.14], [s * 0.4, s * 0.14], [s * 0.2, s * 0.31], [-s * 0.42, s * 0.25]], g, '#e8fbff', s * 0.02);
+  for (const side of [-1, 1]) {
+    poly(ctx, [[-s * 0.08, side * s * 0.2], [s * 0.1, side * s * 0.42], [s * 0.2, side * s * 0.22]], '#8fe9ff', '#f0feff', s * 0.016);
+    glowDot(ctx, -s * 0.2, side * s * 0.22, s * 0.04, '#5fe3ff');
+  }
+  circle(ctx, 0, 0, s * 0.18, '#102a3a', '#a8f2ff', s * 0.018);
+  circle(ctx, 0, 0, s * 0.11, '#c8fbff', '#ffffff', s * 0.012);
+  glowDot(ctx, 0, 0, s * 0.055, '#5fe3ff', '#ffffff');
+  ctx.restore();
+}
+
+function drawDuneTyrant(ctx: Ctx, s: number): void {
+  ctx.save();
+  ctx.translate(s / 2, s / 2);
+  ctx.shadowColor = 'rgba(0,0,0,0.65)';
+  ctx.shadowBlur = s * 0.04;
+  for (const side of [-1, 1]) {
+    fillRR(ctx, -s * 0.44, side * s * 0.34 - s * 0.09, s * 0.88, s * 0.18, s * 0.05, '#2b1d14', '#b07a3c', s * 0.02);
+  }
+  const g = ctx.createLinearGradient(-s * 0.42, -s * 0.3, s * 0.4, s * 0.3);
+  g.addColorStop(0, '#e0a452');
+  g.addColorStop(0.45, '#8b5a24');
+  g.addColorStop(1, '#3a2312');
+  poly(ctx, [[-s * 0.44, -s * 0.27], [s * 0.18, -s * 0.33], [s * 0.42, -s * 0.15], [s * 0.42, s * 0.15], [s * 0.18, s * 0.33], [-s * 0.44, s * 0.27]], g, '#ffd08a', s * 0.02);
+  for (const side of [-1, 1]) {
+    fillRR(ctx, -s * 0.1, side * s * 0.18 - s * 0.06, s * 0.34, s * 0.12, s * 0.03, '#3b2516', '#e0a452', s * 0.014);
+    glowDot(ctx, s * 0.18, side * s * 0.2, s * 0.032, '#ffb648');
+  }
+  // Siege cannon muzzles
+  fillRR(ctx, s * 0.2, -s * 0.1, s * 0.26, s * 0.07, s * 0.025, '#21160e', '#ffb648', s * 0.016);
+  fillRR(ctx, s * 0.2, s * 0.03, s * 0.26, s * 0.07, s * 0.025, '#21160e', '#ffb648', s * 0.016);
+  circle(ctx, -s * 0.04, 0, s * 0.19, '#1f140c', '#ffd08a', s * 0.018);
+  glowDot(ctx, -s * 0.04, 0, s * 0.08, '#ff7a2f', '#fff3d6');
+  ctx.restore();
+}
+
+function drawSkybreaker(ctx: Ctx, s: number): void {
+  ctx.save();
+  ctx.translate(s / 2, s / 2);
+  ctx.shadowColor = 'rgba(180,90,255,0.5)';
+  ctx.shadowBlur = s * 0.06;
+  // Wide carrier wings
+  poly(ctx, [[-s * 0.1, -s * 0.1], [-s * 0.34, -s * 0.44], [s * 0.08, -s * 0.44], [s * 0.24, -s * 0.12]], '#36204a', '#c9a0ff', s * 0.02);
+  poly(ctx, [[-s * 0.1, s * 0.1], [-s * 0.34, s * 0.44], [s * 0.08, s * 0.44], [s * 0.24, s * 0.12]], '#36204a', '#c9a0ff', s * 0.02);
+  // Central hull
+  const g = ctx.createLinearGradient(-s * 0.4, 0, s * 0.44, 0);
+  g.addColorStop(0, '#241630');
+  g.addColorStop(0.5, '#5a3580');
+  g.addColorStop(1, '#a66bff');
+  poly(ctx, [[-s * 0.42, -s * 0.12], [-s * 0.05, -s * 0.16], [s * 0.44, 0], [-s * 0.05, s * 0.16], [-s * 0.42, s * 0.12]], g, '#ecd9ff', s * 0.022);
+  // Engines & bomb pods
+  for (const side of [-1, 1]) {
+    fillRR(ctx, -s * 0.26, side * s * 0.26 - s * 0.06, s * 0.18, s * 0.12, s * 0.03, '#1c1226', '#d6b8ff', s * 0.016);
+    glowDot(ctx, -s * 0.3, side * s * 0.26, s * 0.05, '#b388ff');
+  }
+  circle(ctx, s * 0.02, 0, s * 0.16, '#1b1028', '#d6b8ff', s * 0.016);
+  glowDot(ctx, s * 0.02, 0, s * 0.075, '#c77dff', '#ffffff');
+  ctx.restore();
+}
+
 function drawBossComponent(kind: string, ctx: Ctx, s: number): void {
   ctx.save();
   ctx.translate(s / 2, s / 2);
@@ -990,6 +1062,42 @@ function drawMagnetMine(ctx: Ctx, s: number): void {
   ctx.restore();
 }
 
+function drawSpringTrap(ctx: Ctx, s: number): void {
+  ctx.save();
+  ctx.translate(s / 2, s / 2);
+  fillRR(ctx, -s * 0.47, -s * 0.47, s * 0.94, s * 0.94, s * 0.13, '#17242a', '#e0a63a', s * 0.04);
+  // Recessed centre plate with four spring coils pointing to the sides.
+  circle(ctx, 0, 0, s * 0.24, '#22343d', '#ffd166', s * 0.028);
+  ctx.strokeStyle = '#ffd166';
+  ctx.lineWidth = s * 0.035;
+  ctx.lineCap = 'round';
+  const coil = (dx: number, dy: number): void => {
+    ctx.save();
+    ctx.rotate(Math.atan2(dy, dx));
+    for (let i = 0; i < 3; i++) {
+      const x0 = s * (0.27 + i * 0.06);
+      ctx.beginPath();
+      ctx.moveTo(x0, -s * 0.075);
+      ctx.lineTo(x0 + s * 0.035, s * 0.075);
+      ctx.stroke();
+    }
+    poly(
+      ctx,
+      [[s * 0.39, -s * 0.07], [s * 0.48, 0], [s * 0.39, s * 0.07]],
+      '#ffe7a3',
+      '#fff6d8',
+      s * 0.018,
+    );
+    ctx.restore();
+  };
+  coil(1, 0);
+  coil(-1, 0);
+  coil(0, 1);
+  coil(0, -1);
+  circle(ctx, 0, 0, s * 0.085, '#ffd166', '#fff6d8', s * 0.022);
+  ctx.restore();
+}
+
 function drawSawBlade(ctx: Ctx, s: number): void {
   ctx.save();
   ctx.translate(s / 2, s / 2);
@@ -1043,6 +1151,7 @@ export interface SpriteTextures {
   tarpit: THREE.Texture;
   caltrops: THREE.Texture;
   magnetMine: THREE.Texture;
+  springTrap: THREE.Texture;
   turretBases: Record<FrameId, THREE.Texture>;
   turretHeads: Record<WeaponId, THREE.Texture>;
   defenseBases: Record<DefenseType, THREE.Texture>;
@@ -1098,6 +1207,7 @@ export function createTextures(): SpriteTextures {
   const tarpit = canvasTex(128, 128, drawTarPit);
   const caltrops = canvasTex(128, 128, drawCaltrops);
   const magnetMine = canvasTex(128, 128, drawMagnetMine);
+  const springTrap = canvasTex(128, 128, drawSpringTrap);
   const glow = canvasTex(64, 64, (ctx, s) => {
     const g = ctx.createRadialGradient(s / 2, s / 2, 0, s / 2, s / 2, s / 2);
     g.addColorStop(0, 'rgba(255,255,255,1)');
@@ -1156,6 +1266,9 @@ export function createTextures(): SpriteTextures {
     saboteur: canvasTex(128, 128, drawSaboteur),
     bomber: canvasTex(128, 128, drawBomber),
     colossus: canvasTex(256, 256, drawColossus),
+    frost_warden: canvasTex(256, 256, drawFrostWarden),
+    dune_tyrant: canvasTex(256, 256, drawDuneTyrant),
+    skybreaker: canvasTex(256, 256, drawSkybreaker),
   };
   const playerAircraft = canvasTex(128, 128, drawPlayerAircraft);
   const bossComponents: Record<string, THREE.Texture> = {};
@@ -1177,6 +1290,7 @@ export function createTextures(): SpriteTextures {
     tarpit,
     caltrops,
     magnetMine,
+    springTrap,
     glow,
     playerAircraft,
     ...Object.values(turretBases),
@@ -1195,5 +1309,5 @@ export function createTextures(): SpriteTextures {
     ...Object.values(enemies),
     ...Object.values(bossComponents),
   ];
-  return { rock, crystal, wall, base, airbase, gate, warning, pipFilled, pipEmpty, sawBlade, roadway, tarpit, caltrops, magnetMine, glow, turretBases, turretHeads, defenseBases, defenseHeads, defenseOverlays, bladeArm, wallMount, runway, jetFighter, teleporter, receiver, miner, minerDrill, enemies, playerAircraft, bossComponents, all };
+  return { rock, crystal, wall, base, airbase, gate, warning, pipFilled, pipEmpty, sawBlade, roadway, tarpit, caltrops, magnetMine, springTrap, glow, turretBases, turretHeads, defenseBases, defenseHeads, defenseOverlays, bladeArm, wallMount, runway, jetFighter, teleporter, receiver, miner, minerDrill, enemies, playerAircraft, bossComponents, all };
 }

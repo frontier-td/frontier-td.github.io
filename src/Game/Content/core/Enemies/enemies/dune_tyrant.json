@@ -1,0 +1,83 @@
+{
+  "id": "core:dune_tyrant",
+  "kind": "enemy",
+  "type": "dune_tyrant",
+  "name": "Dune Tyrant",
+  "role": "BOSS · Heavy Siege Crawler",
+  "hp": 2150,
+  "speed": 0.42,
+  "armor": 0.34,
+  "reward": 760,
+  "baseDamage": 56,
+  "attackInterval": 2.8,
+  "attackRange": 2.5,
+  "size": 2.3,
+  "air": false,
+  "saboteur": false,
+  "threat": 10,
+  "description": "A colossal sand-crawler with layered thermal plating and siege batteries that shake the ground as it advances.",
+  "ability": "Innate Flame Ward makes it immune to fire and lava coating. Its heavy plating resists conventional rounds.",
+  "vulnerabilities": "Focus Target its shield and cannon early. Plasma, Kinetic and Laser towers exploit its slow speed.",
+  "wallDamage": 0,
+  "wallInterval": 1,
+  "bombDamage": 0,
+  "bombInterval": 1,
+  "bombRadius": 0,
+  "movement": {
+    "cls": "boss",
+    "congestion": 0.2,
+    "evaluatePeriod": 3.2,
+    "jitter": 0.05,
+    "obstacleBreaker": true
+  },
+  "boss": {
+    "name": "Dune Tyrant",
+    "title": "Heavy Siege Crawler",
+    "components": [
+      {
+        "id": "engine",
+        "name": "Sand Conveyor",
+        "ox": -0.58,
+        "oy": 0.54,
+        "radius": 0.44,
+        "hp": 360,
+        "effect": "engine",
+        "effectLabel": "Destroyed: halves movement speed.",
+        "description": "Massive tread drive chewing through the dunes."
+      },
+      {
+        "id": "shield",
+        "name": "Thermal Aegis",
+        "ox": 0.44,
+        "oy": -0.62,
+        "radius": 0.42,
+        "hp": 340,
+        "effect": "shield",
+        "effectLabel": "Active: −25% damage taken by the hull and other components. Destroy it to remove the shield.",
+        "description": "Heat-resistant shield plating over vital systems."
+      },
+      {
+        "id": "cannon",
+        "name": "Sandstorm Battery",
+        "ox": 0.6,
+        "oy": 0.52,
+        "radius": 0.42,
+        "hp": 380,
+        "effect": "cannon",
+        "effectLabel": "Destroyed: −50% base damage.",
+        "description": "Twin siege guns raining shells on the base."
+      },
+      {
+        "id": "core",
+        "name": "Magma Furnace",
+        "ox": 0,
+        "oy": 0,
+        "radius": 0.36,
+        "hp": 480,
+        "effect": "core",
+        "effectLabel": "Destroyed: detonates for 25% of maximum health and collapses the shield.",
+        "description": "Sealed thermal reactor driving the war machine."
+      }
+    ]
+  }
+}

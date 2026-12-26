@@ -109,6 +109,31 @@ export function EnemyPanel({ info, focus, onClose, onFocus, onClearFocus, onSele
         </div>
       )}
 
+      {info.mutations.length > 0 && (
+        <section className="mutation-section" aria-label="Mutation immunities">
+          <div className="section-line">
+            <h3>Mutation glows</h3>
+            <span className="helper">Immune to matching tower types</span>
+          </div>
+          <div className="mutation-chips">
+            {info.mutations.map((m) => (
+              <span
+                key={m.id}
+                className="mutation-chip"
+                style={{ borderColor: m.color, boxShadow: `0 0 12px ${m.color}66` }}
+                title={m.description}
+              >
+                <i aria-hidden="true" style={{ background: m.color, boxShadow: `0 0 8px ${m.color}` }} />
+                <b>{m.immunityLabel}</b>
+              </span>
+            ))}
+          </div>
+          {info.mutations.map((m) => (
+            <p key={m.id} className="field-help">{m.name}: {m.description}</p>
+          ))}
+        </section>
+      )}
+
       {info.components.length > 0 && (
         <section className="components-section" aria-label="Boss components">
           <div className="section-line">
@@ -487,6 +512,7 @@ function DefenseDetails({
       </div>
       <div className="combat-strip">
         <div><span>Damage / pulse</span><b>{d.damage.toFixed(1)}</b></div>
+        <div><span>Kills</span><b>{d.kills}</b></div>
         <div><span>Radius</span><b>{d.radius.toFixed(1)}</b></div>
         {d.defenseType === 'blades' && <div><span>Blades</span><b>{d.bladeCount}</b></div>}
         {d.defenseType === 'blades' && <div><span>Rotation</span><b>{d.rotationSpeed.toFixed(1)} rad/s</b></div>}
@@ -558,6 +584,10 @@ export function StructurePanel({
     kicker = 'Command base';
     title = 'FRONTIER Base';
     infoTopic = 'base';
+  } else if (info.kind === 'wall' && info.enemyBarricade) {
+    kicker = 'Enemy cover';
+    title = 'Enemy Barricade';
+    infoTopic = 'enemy-barricade';
   } else if (info.kind === 'wall') {
     kicker = 'Defence';
     title = 'Wall';
@@ -621,11 +651,19 @@ export function StructurePanel({
 
       {info.kind === 'roadway' && roadway && (
         <>
-          <div className="stat-row three">
-            <div><span>Vehicles</span><b>{roadway.passes} <em>/ {roadway.trapType === 'roadway' ? roadway.threshold : '—'}</em></b></div>
-            <div><span>{roadway.trapType === 'roadway' ? 'Snapped' : 'Triggers'}</span><b>{roadway.snaps}</b></div>
-            <div><span>Neighbours</span><b>{roadway.chain}</b></div>
-          </div>
+          {roadway.trapType === 'spring_trap' ? (
+            <div className="stat-row three">
+              <div><span>Crossed</span><b>{roadway.passes}</b></div>
+              <div><span>Sprung</span><b>{roadway.snaps}</b></div>
+              <div><span>Next in</span><b>{Math.max(0, 5 - (roadway.springSinceLast ?? 0))}</b></div>
+            </div>
+          ) : (
+            <div className="stat-row three">
+              <div><span>Vehicles</span><b>{roadway.passes} <em>/ {roadway.trapType === 'roadway' ? roadway.threshold : '—'}</em></b></div>
+              <div><span>{roadway.trapType === 'roadway' ? 'Snapped' : 'Triggers'}</span><b>{roadway.snaps}</b></div>
+              <div><span>Neighbours</span><b>{roadway.chain}</b></div>
+            </div>
+          )}
           <div className="info-box">
             <span className="section-label">
               {roadway.cooldown > 0
@@ -638,6 +676,16 @@ export function StructurePanel({
             {roadway.trapType === 'roadway' && (
               <p>
                 Current rate: every <b>{roadway.threshold}</b>th vehicle. Line plates up along a narrow path to catch whole columns.
+              </p>
+            )}
+            {roadway.trapType === 'spring_trap' && (
+              <p>
+                Spring sides: <b>{[
+                  (roadway.springSides ?? 15) & 1 ? 'North' : '',
+                  (roadway.springSides ?? 15) & 2 ? 'East' : '',
+                  (roadway.springSides ?? 15) & 4 ? 'South' : '',
+                  (roadway.springSides ?? 15) & 8 ? 'West' : '',
+                ].filter(Boolean).join(' · ') || 'North'}</b>. 40% launch chance per vehicle; guaranteed by the 5th crossing since the last launch.
               </p>
             )}
           </div>
@@ -889,6 +937,20 @@ export function StructurePanel({
           <button type="button" className="btn ghost small full" onClick={onOpenMenu}>
             Command menu
           </button>
+        </>
+      )}
+
+      {info.kind === 'wall' && info.enemyBarricade && (
+        <>
+          <div className="stat-row three">
+            <div><span>Fortification</span><b>Tier {info.enemyBarricade.tier}</b></div>
+            <div><span>Damage resistance</span><b>{formatPercent(info.enemyBarricade.armor)}</b></div>
+            <div><span>Cover</span><b>Blocks LOS &amp; Black Holes</b></div>
+          </div>
+          <div className="info-box">
+            <span className="section-label">Enemy cover — keep it or break it</span>
+            <p>{info.enemyBarricade.hint}</p>
+          </div>
         </>
       )}
 

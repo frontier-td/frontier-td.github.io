@@ -288,6 +288,9 @@ const ENEMY_LABELS: Record<string, string> = {
   saboteur: 'Null Saboteur',
   bomber: 'Vulture Bomber',
   colossus: 'Siege Colossus',
+  frost_warden: 'Glacier Warden',
+  dune_tyrant: 'Dune Tyrant',
+  skybreaker: 'Skybreaker Carrier',
 };
 
 export function SummaryModal({ summary, onRestart, onExit, multiplayer = false, canRematch = true, canReturnToLobby = false, onReturnToLobby }: SummaryProps) {

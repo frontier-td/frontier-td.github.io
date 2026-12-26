@@ -1,0 +1,83 @@
+{
+  "id": "core:skybreaker",
+  "kind": "enemy",
+  "type": "skybreaker",
+  "name": "Skybreaker Carrier",
+  "role": "BOSS · Air Carrier",
+  "hp": 1350,
+  "speed": 0.62,
+  "armor": 0.18,
+  "reward": 620,
+  "baseDamage": 30,
+  "attackInterval": 1.6,
+  "attackRange": 2.4,
+  "size": 2.0,
+  "air": true,
+  "saboteur": false,
+  "threat": 9,
+  "description": "A heavy flying carrier that escorts bomber wings and bombards the base from above the battlefield.",
+  "ability": "Innate Plasma Ward makes it immune to Plasma Mortars and Rocket Batteries. Its bombs smash walls on the way to the base.",
+  "vulnerabilities": "Use anti-air weapons — Pulse Laser, Autocannon or Cryo Emitter — and Focus Target its shield or core.",
+  "wallDamage": 0,
+  "wallInterval": 1,
+  "bombDamage": 68,
+  "bombInterval": 3.0,
+  "bombRadius": 2.4,
+  "movement": {
+    "cls": "air",
+    "congestion": 0,
+    "evaluatePeriod": 99,
+    "jitter": 0,
+    "obstacleBreaker": false
+  },
+  "boss": {
+    "name": "Skybreaker Carrier",
+    "title": "Air Carrier",
+    "components": [
+      {
+        "id": "engine",
+        "name": "Lift Engines",
+        "ox": -0.56,
+        "oy": 0.5,
+        "radius": 0.42,
+        "hp": 220,
+        "effect": "engine",
+        "effectLabel": "Destroyed: halves movement speed.",
+        "description": "Vector-lift thrusters keeping the carrier aloft."
+      },
+      {
+        "id": "shield",
+        "name": "Aerial Shield",
+        "ox": 0.42,
+        "oy": -0.56,
+        "radius": 0.4,
+        "hp": 220,
+        "effect": "shield",
+        "effectLabel": "Active: −25% damage taken by the hull and other components. Destroy it to remove the shield.",
+        "description": "Energy bubble protecting the carrier from anti-air fire."
+      },
+      {
+        "id": "cannon",
+        "name": "Bomb Bay",
+        "ox": 0.56,
+        "oy": 0.48,
+        "radius": 0.42,
+        "hp": 230,
+        "effect": "cannon",
+        "effectLabel": "Destroyed: −50% base damage and bombing runs stop.",
+        "description": "Rows of heavy bombs and strafing cannons."
+      },
+      {
+        "id": "core",
+        "name": "Reactor Core",
+        "ox": 0,
+        "oy": 0,
+        "radius": 0.34,
+        "hp": 310,
+        "effect": "core",
+        "effectLabel": "Destroyed: detonates for 25% of maximum health and collapses the shield.",
+        "description": "Overcharged reactor suspended in the carrier's spine."
+      }
+    ]
+  }
+}

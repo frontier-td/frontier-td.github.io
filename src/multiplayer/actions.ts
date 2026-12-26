@@ -22,7 +22,7 @@ import type {
 
 export type PlayerAction =
   | { type: 'foundBase'; x: number; y: number }
-  | { type: 'placeStructure'; kind: BuildableKind; x: number; y: number; config?: TurretConfig; trapType?: TrapKind }
+  | { type: 'placeStructure'; kind: BuildableKind; x: number; y: number; config?: TurretConfig; trapType?: TrapKind; springSides?: number }
   | { type: 'placeDefense'; defenseType: DefenseType; x: number; y: number }
   | { type: 'placeTerrain'; terrain: EngineeredTerrain; x: number; y: number }
   | { type: 'removeTerrain'; x: number; y: number }
@@ -63,7 +63,7 @@ export interface ActionResult {
 
 export interface ActionTarget {
   foundBase(x: number, y: number): ActionResult;
-  placeStructure(kind: BuildableKind, x: number, y: number, config?: TurretConfig, trapType?: TrapKind): ActionResult;
+  placeStructure(kind: BuildableKind, x: number, y: number, config?: TurretConfig, trapType?: TrapKind, springSides?: number): ActionResult;
   placeDefense(defenseType: DefenseType, x: number, y: number): ActionResult;
   placeTerrain(terrain: EngineeredTerrain, x: number, y: number): ActionResult;
   removeTerrain(x: number, y: number): boolean;
@@ -95,7 +95,7 @@ export function applyAction(target: ActionTarget, action: PlayerAction): ActionR
     case 'foundBase':
       return target.foundBase(action.x, action.y);
     case 'placeStructure':
-      return target.placeStructure(action.kind, action.x, action.y, action.config, action.trapType);
+      return target.placeStructure(action.kind, action.x, action.y, action.config, action.trapType, action.springSides);
     case 'placeDefense':
       return target.placeDefense(action.defenseType, action.x, action.y);
     case 'placeTerrain':
@@ -233,6 +233,11 @@ export function sanitizeAction(raw: unknown): PlayerAction | null {
       const trapType = asString(raw.trapType, 60);
       if (!trapType) return null;
       out.trapType = trapType as TrapKind;
+    }
+    if (raw.springSides !== undefined) {
+      const sides = asInt(raw.springSides, 1, 15);
+      if (sides === null) return null;
+      out.springSides = sides;
     }
     return out;
   }
