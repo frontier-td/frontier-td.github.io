@@ -12,8 +12,10 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "server:build": "node scripts/build-server.mjs",
-    "server": "node scripts/build-server.mjs && node server/dist/server.mjs",
-    "server:start": "node server/dist/server.mjs"
+    "server": "node scripts/build-server.mjs && node scripts/run-server.mjs",
+    "server:start": "node server/dist/server.mjs",
+    "server:local": "node scripts/build-server.mjs && node scripts/run-server.mjs --no-tunnel",
+    "server:tunnel": "node scripts/build-server.mjs && node scripts/run-server.mjs --tunnel"
   },
   "dependencies": {
     "react": "^19.3.1",

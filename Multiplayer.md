@@ -15,16 +15,39 @@ Requirements: Node.js 22+ on the host machine.
 
 ```bash
 npm install                 # first time only
-npm run server              # bundle server/dist/server.mjs and start it on :8787
+npm run server              # bundle the server, start it on :8787, and open a no-account Cloudflare Quick Tunnel
 ```
+
+`npm run server` is the all-in-one command for playing from the HTTPS web app:
+
+1. Bundles `server/dist/server.mjs`.
+2. Starts the authoritative server on `:8787`.
+3. Launches a **Cloudflare Quick Tunnel** (no account or login required) and prints a banner such as:
+
+```text
+========================================================================
+  CLOUDFLARE QUICK TUNNEL READY — no account needed
+  Enter this server address in the web app:
+
+      wss://random-words-1234.trycloudflare.com
+
+  Web app: https://frontier-td.github.io/  →  Multiplayer → Community
+  The address is temporary and changes every time you restart the server.
+========================================================================
+```
+
+Copy that `wss://…trycloudflare.com` address into the web app's server field. If `cloudflared` is not installed, the runner falls back to `npx --yes cloudflared` (first run downloads it; requires `npx` and network access). If neither is available it prints install guidance and keeps the local server running.
 
 Other server commands:
 
 ```bash
+npm run server:local        # build + start the server only (ws://localhost:8787/ws), no tunnel
+npm run server:tunnel       # explicitly request the Quick Tunnel
 npm run server:build        # rebuild server/dist/server.mjs only
-npm run server:start        # start the already-built server
-PORT=9000 npm run server    # custom port
-HOST=127.0.0.1 npm run server  # bind loopback only
+npm run server:start        # start the already-built server bundle locally (no tunnel)
+PORT=9000 npm run server    # custom port (tunnel forwards to that port)
+TUNNEL=0 npm run server     # disable the Quick Tunnel for this run
+TLS_CERT=... TLS_KEY=... npm run server   # direct wss:// (skips the Quick Tunnel)
 ```
 
 The server prints its endpoints on startup:
@@ -52,23 +75,18 @@ The production web app is served over **HTTPS**. Browsers block an HTTPS page fr
 
 Choose one of these options to get a `wss://` endpoint:
 
-#### Option A — TLS tunnel (quickest, no certificate work)
+#### Option A — automatic Quick Tunnel (default `npm run server`)
 
-Run the plain server locally and put any TLS-terminating tunnel in front of it. For example with Cloudflare Tunnel (`cloudflared`):
+`npm run server` already starts a Cloudflare Quick Tunnel and prints the `wss://…trycloudflare.com` server address. No Cloudflare account, login or certificate is needed.
 
-```bash
-npm run server
-# in a second terminal:
-cloudflared tunnel --url http://localhost:8787
-```
-
-`cloudflared` prints a public `https://<name>.trycloudflare.com` URL. In the web app enter its secure WebSocket form:
-
-```text
-wss://<name>.trycloudflare.com
-```
-
-(Entering `https://<name>.trycloudflare.com` also works — the game converts `https://` to `wss://` and `http://` to `ws://`.) Any other tunnel/reverse proxy that forwards WebSocket upgrades works the same way.
+- Keep the command running while playing; the address is valid only while the tunnel process is alive.
+- The random address changes each time you restart `npm run server` — paste the new one into the web app.
+- Anyone who knows the address can reach the server while the tunnel is open; stop the command when finished.
+- Under the hood the runner invokes `cloudflared tunnel --url http://127.0.0.1:<port>`, preferring a system-installed `cloudflared` and falling back to `npx --yes cloudflared`.
+- You can also run your own tunnel manually in another terminal instead:
+  ```bash
+  cloudflared tunnel --url http://localhost:8787
+  ```
 
 #### Option B — Direct TLS on the server
 
@@ -78,7 +96,11 @@ Provide a certificate that client browsers trust (a public-CA certificate for a 
 TLS_CERT=/path/to/fullchain.pem TLS_KEY=/path/to/privkey.pem npm run server
 ```
 
-The server then listens with `https://` + `wss://` on the same port. Enter `wss://<host-or-ip>:<port>/ws` (or `<host-or-ip>:<port>` when the server is on `wss`; prefix with `wss://` explicitly if needed) in the web app. Self-signed certificates that clients have not trusted will be rejected by the browser.
+The server then listens with `https://` + `wss://` on the same port and the Quick Tunnel step is skipped. Enter `wss://<host-or-ip>:<port>/ws` in the web app. Self-signed certificates that clients have not trusted will be rejected by the browser.
+
+#### Option C — your own reverse proxy / tunnel
+
+Any TLS-terminating tunnel or reverse proxy that forwards WebSocket upgrades to `127.0.0.1:8787` works. Start the server with `npm run server:local` (or `TUNNEL=0 npm run server`) and enter your `wss://` endpoint in the web app.
 
 #### Local development without TLS
 
@@ -205,6 +227,7 @@ Defined in `src/multiplayer/protocol.ts` and shared by the web app and server:
 | `server/index.ts` | Standalone HTTP/HTTPS server: `/health`, `/rooms`, WebSocket upgrade, optional TLS, LAN endpoint logging |
 | `server/ws.ts` | Minimal RFC 6455 WebSocket server (Node built-ins only) |
 | `scripts/build-server.mjs` | Vite SSR bundle of `server/index.ts` → `server/dist/server.mjs` |
+| `scripts/run-server.mjs` | Runs the server child + optional Cloudflare Quick Tunnel, parses and prints the `wss://` address, handles cleanup |
 | `src/multiplayer/protocol.ts` | Protocol v2 types, sanitizers, URL normalization |
 | `src/multiplayer/authority.ts` | `GameRoom` / `RoomManager`: lobby, chat, cards, settings, start, simulation ticks |
 | `src/multiplayer/controller.ts` | `GameController`, `LocalController`, `RemoteController` |
@@ -239,6 +262,8 @@ Defined in `src/multiplayer/protocol.ts` and shared by the web app and server:
 | “Protocol mismatch” | Rebuild/redeploy both the web app and the server so both speak protocol v2. |
 | Port in use | Use `PORT=9000 npm run server` or stop the conflicting process. |
 | “No open lobby found” | No live lobby on that server is in the lobby phase with a free seat passing your level gate. Host a lobby or use the host's room code. |
+| `npm run server` says cloudflared is not installed / no tunnel URL | The runner tries `cloudflared` then `npx --yes cloudflared`. Ensure `npx` works and the machine has internet access, or install `cloudflared`, or use direct TLS (`TLS_CERT`/`TLS_KEY`) or your own tunnel. Use `npm run server:local` for local-only play. |
+| Quick Tunnel banner URL stopped working | Quick Tunnel addresses are temporary and change on restart; start `npm run server` again and enter the new `wss://` address. |
 
 ## 8. Scope and limitations
 
