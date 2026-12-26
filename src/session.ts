@@ -2712,6 +2712,10 @@ export class GameSession {
     return this.controller.updatePlayerCard(card);
   }
 
+  setLobbyReady(ready: boolean): boolean {
+    return this.controller.setReady(ready);
+  }
+
   /** Host/permitted: optionally apply the latest draft settings, then start the shared match. */
   startMultiplayerGame(settings?: LobbySettingsInput): boolean {
     return this.controller.startGame(settings);

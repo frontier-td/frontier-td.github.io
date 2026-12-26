@@ -58,6 +58,8 @@ export interface RoomMember extends RoomPeer {
   online: boolean;
   /** Opaque token handed to the client in welcome and required to resume this seat. */
   resumeToken: string;
+  /** Ready-up flag for the pre-game lobby; the host is always implicitly ready. */
+  ready: boolean;
   /** Timestamp of the disconnect (null while online). */
   disconnectedAt: number | null;
 }
@@ -225,6 +227,7 @@ export class GameRoom {
       name: p.card.username,
       ...(p.id === this.hostId ? { host: true } : {}),
       online: p.online,
+      ready: p.id === this.hostId ? true : p.ready,
       card: p.card,
       permissions: this.effectivePermissions(p),
     }));
@@ -272,6 +275,7 @@ export class GameRoom {
       card,
       host: isHost,
       online: true,
+      ready: isHost,
       resumeToken: this.newResumeToken(),
       disconnectedAt: null,
     };
@@ -308,6 +312,7 @@ export class GameRoom {
       this.hostId = next ? next.id : null;
       if (next) {
         next.host = true;
+        next.ready = true;
         if (this.phase === 'lobby') this.systemChat(`${next.card.username} is now the host`);
       }
     }
@@ -545,6 +550,24 @@ export class GameRoom {
     this.notifyChanged();
   }
 
+  /** Updates a lobby player's ready-up flag; the host is always ready and only lobby-phase changes are allowed. */
+  setReadyFrom(playerId: string, ready: boolean): boolean {
+    if (this.phase !== 'lobby') {
+      this.sendError(playerId, 'lobby_closed', 'Ready status is only available in the pre-game lobby');
+      return false;
+    }
+    const member = this.players.get(playerId);
+    if (!member) return false;
+    if (member.id === this.hostId) return true; // Host is implicitly ready.
+    const next = Boolean(ready);
+    if (member.ready === next) return true;
+    member.ready = next;
+    this.systemChat(`${member.card.username} ${next ? 'is ready' : 'is not ready'}`);
+    this.broadcastLobby();
+    this.notifyChanged();
+    return true;
+  }
+
   /** Host starts the match with the current lobby settings (works with only the host connected). */
   startGameFrom(playerId: string): boolean {
     const isRematch = this.phase === 'playing';
@@ -553,6 +576,14 @@ export class GameRoom {
       return false;
     }
     if (!this.hasPermission(playerId, 'startGame')) return this.permissionDenied(playerId, 'startGame');
+    if (!isRematch) {
+      const waiting = Array.from(this.players.values()).filter((p) => p.online && p.id !== this.hostId && !p.ready);
+      if (waiting.length > 0) {
+        const names = waiting.map((p) => p.card.username).join(', ');
+        this.sendError(playerId, 'not_ready', `Waiting for ${names} to ready up`);
+        return false;
+      }
+    }
     const rules = rulesForLobby(this.settings);
     this.settings = { ...this.settings, rules, revision: this.settings.revision + 1 };
     this.rules = rules;
@@ -594,6 +625,7 @@ export class GameRoom {
     this.pendingEvents = [];
     this.dirtyBroadcast = false;
     this.settings = { ...this.settings, revision: this.settings.revision + 1 };
+    for (const member of this.players.values()) member.ready = member.id === this.hostId;
     const member = this.players.get(playerId);
     this.systemChat(`${member?.card.username ?? 'Host'} returned the room to the lobby`);
     this.broadcastLobby();
@@ -636,6 +668,9 @@ export class GameRoom {
         return;
       case 'setAutoWaves':
         this.setAutoWavesFrom(playerId, message.enabled);
+        return;
+      case 'setReady':
+        this.setReadyFrom(playerId, message.ready);
         return;
       case 'lobbyChat':
         this.chatFrom(playerId, message.text, message.kind ?? 'text');

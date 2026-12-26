@@ -1,6 +1,7 @@
 /* Central stylesheet manifest. The former monolith was split by component; each component directory owns its CSS. */
 @import './styles/base.css';
 @import './ui/common/RulesEditor.css';
+@import './ui/MissionBriefing/MissionBriefing.css';
 @import './ui/MainMenu/MainMenu.css';
 @import './ui/GameScreen/GameScreen.css';
 @import './ui/Panels/Panels.css';
@@ -13,6 +14,7 @@
 @import './ui/ModStudio/ModStudio.css';
 @import './ui/LobbyPlay/LobbyPlay.css';
 @import './ui/ProfileEditor/ProfileEditor.css';
+@import './ui/GameModesDialog/GameModesDialog.css';
 @import './ui/ModePopout/ModePopout.css';
 @import './ui/ChallengesScreen/ChallengesScreen.css';
 @import './ui/ResearchScreen/ResearchScreen.css';

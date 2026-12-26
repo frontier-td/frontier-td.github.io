@@ -6,7 +6,7 @@ import { normalizeRules } from '../sim/rules';
 import type { GameRules, SerializedSim, SimEvent, SimStatus } from '../sim/types';
 import { sanitizeAction, type ActionResult, type PlayerAction } from './actions';
 
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
 export const DEFAULT_SERVER_PORT = 8787;
 export const DEFAULT_SERVER_URL = 'ws://localhost:8787';
 
@@ -133,6 +133,8 @@ export interface PlayerInfo {
   host?: boolean;
   /** False while the player's connection is dropped and their seat is held for reconnect. */
   online?: boolean;
+  /** True when the player has readied up in the lobby; the host is always implicitly ready. */
+  ready: boolean;
   card: PlayerCardInfo;
   /** Effective permissions in this room (host always has all). */
   permissions: PermissionMap;
@@ -194,6 +196,7 @@ export type ClientMessage =
   | { type: 'updateLobby'; settings: LobbySettingsInput }
   | { type: 'setSpeed'; speed: number }
   | { type: 'setAutoWaves'; enabled: boolean }
+  | { type: 'setReady'; ready: boolean }
   | { type: 'lobbyChat'; text: string; kind?: 'text' | 'preset' }
   | { type: 'updateCard'; card: PlayerCardInfo }
   | { type: 'startGame' }
@@ -563,6 +566,7 @@ function parsePlayerInfo(raw: unknown): PlayerInfo | null {
     name: card.username,
     ...(raw.host ? { host: true } : {}),
     ...(typeof raw.online === 'boolean' ? { online: raw.online } : {}),
+    ready: raw.ready === true,
     card,
     permissions: sanitizePermissionMap(raw.permissions),
   };
@@ -699,6 +703,10 @@ export function parseClientMessage(raw: unknown): ClientMessage | null {
   if (raw.type === 'setAutoWaves') {
     if (typeof raw.enabled !== 'boolean') return null;
     return { type: 'setAutoWaves', enabled: raw.enabled };
+  }
+  if (raw.type === 'setReady') {
+    if (typeof raw.ready !== 'boolean') return null;
+    return { type: 'setReady', ready: raw.ready };
   }
   if (raw.type === 'returnToLobby') {
     return { type: 'returnToLobby' };

@@ -51,6 +51,8 @@ export interface GameController {
   updateLobbySettings(settings: LobbySettingsInput): boolean;
   sendLobbyChat(text: string, kind?: 'text' | 'preset'): boolean;
   updatePlayerCard(card: PlayerCardInfo): boolean;
+  /** Marks the local player ready / not ready in the pre-game lobby. */
+  setReady(ready: boolean): boolean;
   startGame(settings?: LobbySettingsInput): boolean;
   /** Host/permitted player: return a finished room to the lobby for a rule change or new match. */
   returnToLobby(): boolean;
@@ -114,6 +116,10 @@ export class LocalController implements GameController {
   }
 
   updatePlayerCard(_card: PlayerCardInfo): boolean {
+    return false;
+  }
+
+  setReady(_ready: boolean): boolean {
     return false;
   }
 
@@ -688,6 +694,10 @@ export class RemoteController implements GameController {
 
   updatePlayerCard(card: PlayerCardInfo): boolean {
     return this.sendLobbyEnvelope({ type: 'updateCard', card: sanitizePlayerCard(card) });
+  }
+
+  setReady(ready: boolean): boolean {
+    return this.sendLobbyEnvelope({ type: 'setReady', ready: Boolean(ready) });
   }
 
   /** Starts the match (or requests a rematch after a finished game); optional settings patch applies first. */

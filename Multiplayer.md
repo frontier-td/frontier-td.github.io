@@ -120,13 +120,15 @@ For local development only, the Vite dev page runs on `http://localhost:5173` (o
 3. Press **Connect**, paste the **Server address**, and press **Scan rooms**:
    - Hosting on the same computer as the browser: use `ws://localhost:8787` (or `localhost:8787`) and run `npm run server`.
    - Hosting on another computer or playing from the HTTPS site: use your **`wss://` address** (TLS tunnel or direct TLS, see above).
-4. In the scanned room list, press **Join** beside the lobby you want. Below the list, choose a game type (Team Survival, PvP, Team vs Team or PvE / Co-op) and press **Start new lobby** to open a **Pre-game lobby** as host.
+4. In the scanned room list, press **Join** beside the lobby you want. Below the list, press **Start new lobby** to open a **Pre-game lobby** as host; new lobbies use the playable shared-base co-op rules (**Team Survival**). Open **Game modes** in the Play footer (or **All game modes** under Start new lobby) for a plain-language, explicit field manual covering every mode: Local Play (solo), Team Survival (co-op shared base), PvE / Co-op (same rules as Team Survival for now), and PvP / Team vs Team (planned versus modes, not available yet).
 5. Share the **room code** shown in the header (copy button) — or, when only one live lobby is open, players can join with just the server address.
 6. Use the three menu buttons at the bottom to open focused sheets:
    - **Lobby chat** — text chat, preset messages.
    - **Your card** — username, avatar preset or uploaded image, accent color, tagline, stats refresh.
    - **Match settings** — host controls (rules, world generation seed, enabled mods, join rules); non-hosts see this sheet read-only.
-7. Press **Start game**. It works solo: with one player in the lobby the button says “Solo — start now”.
+7. Press **Start game**. It works solo: with one player in the lobby the button says “Solo — start now”. With other players, non-host players press **Ready up** and the host's Start button unlocks once every online non-host player is ready. Returning to the lobby resets readiness for the next match.
+
+   When the match starts, every player sees a short **Mission briefing** loading screen before deployment: it explains the current mode (Local Play solo defence, or shared-base co-op for the selected multiplayer mode), the squad/objective/economy rules, match conditions and win/lose outcome. It auto-continues after about five seconds, or stays open while you hover/press a key and wait for **Continue to deployment**.
 
 ---
 
@@ -141,11 +143,11 @@ For local development only, the Vite dev page runs on `http://localhost:5173` (o
 4. The game requests `GET /rooms` from that server and lists every open lobby with its room code, host, player count, level gate and shared speed:
    - Press **Join** beside a lobby your card meets the level requirement for.
    - Lobbies that are full or above your level are shown disabled with the reason.
-   - If no lobby is open, choose a game type and press **Start new lobby** to host one instead.
+   - If no lobby is open, press **Start new lobby** to host a shared-base co-op room instead.
 5. You enter the same pre-game lobby:
    - **Lobby chat** sheet: text chat + one-tap preset messages.
    - **Your card** sheet: set username, choose a preset avatar or upload an image (cropped to a 96×96 JPEG thumbnail), pick an accent color, add a tagline, and press **Save & send card**. **Refresh stats** re-sends your latest local stats.
-   - Wait for the host to press **Start game**. Everyone transitions to the shared deployment screen and commands the same base, credits, defences and waves.
+   - Wait for the host to press **Start game** (the host waits until every online non-host player has pressed **Ready up**). Everyone sees the Mission briefing loading screen, then transitions to the shared deployment screen and commands the same base, credits, defences and waves.
 
 The last server address is remembered in `localStorage` (`frontier-mp-server-v1`). Edit the field to change it.
 
@@ -265,22 +267,22 @@ The multiplayer runtime is tuned to stay responsive during shared matches:
 | `/ws` (or `/`) | WebSocket upgrade endpoint. |
 | `GET /` or `GET /ws` | JSON service info. |
 
-### Wire protocol (v3)
+### Wire protocol (v4)
 
 Defined in `src/multiplayer/protocol.ts` and shared by the web app and server:
 
-- **Client → server:** `join` (carries `player.resume` when reconnecting), `action`, `updateLobby`, `setSpeed`, `setAutoWaves`, `lobbyChat`, `updateCard`, `startGame` (also used for rematch after a finished game), `returnToLobby`, `leave` (clean exit frees the seat immediately), `adminLogin`, `adminLogout`, `adminUpdateConfig`, `adminSetUserPermissions`, `ping`.
+- **Client → server:** `join` (carries `player.resume` when reconnecting), `action`, `updateLobby`, `setSpeed`, `setAutoWaves`, `setReady`, `lobbyChat`, `updateCard`, `startGame` (also used for rematch after a finished game), `returnToLobby`, `leave` (clean exit frees the seat immediately), `adminLogin`, `adminLogout`, `adminUpdateConfig`, `adminSetUserPermissions`, `ping`.
 - **Server → client:** `welcome` (includes the seat's `resumeToken` and `resumed: true` when a seat was restored), `lobby`, `gameStart`, `speed`, `state` (includes shared `autoWaves` and the server-timed `autoWaveIn` seconds), `players`, `adminState`, `actionResult`, `error`, `pong`.
-- Lobby player entries carry `online: true/false`; disconnected seats stay in the roster marked offline until the grace period expires.
+- Lobby player entries carry `online: true/false` and `ready: true/false` (the host is implicitly ready); disconnected seats stay in the roster marked offline until the grace period expires.
 - Every message is validated and clamped at the boundary (`parseClientMessage` / `parseServerMessage`): cards, chat text, settings, speeds (1/2/3 only), permissions, room codes, coordinates and actions.
-- `PROTOCOL_VERSION` is **3**; the web app and server must both be rebuilt/redeployed after protocol changes.
+- `PROTOCOL_VERSION` is **4**; the web app and server must both be rebuilt/redeployed after protocol changes.
 
 ### Room lifecycle
 
 1. **Create** — `join` with `create` rules/settings creates a room in the `lobby` phase and makes the sender host.
 2. **Join** — `join` with `roomId` (or with neither `roomId` nor `create` for auto-join) checks phase, capacity and the level gate, then attaches the player and broadcasts the lobby.
 3. **Lobby messages** — host updates settings, chat, player card updates and start are validated; accepted changes broadcast a complete `lobby` state.
-4. **Start** — host `startGame` builds final rules (lobby rules + enabled mods), constructs a fresh authoritative `Simulation`, switches the room to `playing`, sends `gameStart` and the first state snapshot.
+4. **Ready & start** — each online non-host lobby player toggles `setReady`; the server stores it on the seat, announces changes in lobby chat and broadcasts the lobby (host is always implicitly ready). Host `startGame` is rejected with `not_ready` until every online non-host player is ready, then builds final rules (lobby rules + enabled mods), constructs a fresh authoritative `Simulation`, switches the room to `playing`, sends `gameStart` and the first state snapshot. Returning to the lobby resets non-host readiness.
 5. **Gameplay** — actions are validated/applied through `applyAction`; snapshots stream at 30 Hz (configurable) with immediate broadcasts after accepted actions; clients run `RemoteController` and only render server state.
 6. **Disconnect/expiry** — an explicit `leave` or closing the tab via the menu removes the player immediately (host migrates). An unexpected socket drop keeps the seat reserved for a **90-second reconnect grace window**; if the grace expires the player is removed and host migrates to the next online player. Empty rooms stay for 120 seconds and are then pruned.
 
@@ -314,7 +316,7 @@ Dropped connections are handled instead of freezing the battlefield:
 | `server/ws.ts` | Minimal RFC 6455 WebSocket server (Node built-ins only; reports graceful and abrupt closes to the room manager) |
 | `scripts/build-server.mjs` | Vite SSR bundle of `server/index.ts` → `server/dist/server.mjs` |
 | `scripts/run-server.mjs` | Runs the server child + optional Cloudflare Quick Tunnel, parses and prints the `wss://` address, handles cleanup |
-| `src/multiplayer/protocol.ts` | Protocol v3 types (including resume tokens/leave), sanitizers, URL normalization |
+| `src/multiplayer/protocol.ts` | Protocol v4 types (including resume tokens, ready-up and leave), sanitizers, URL normalization |
 | `src/multiplayer/authority.ts` | `GameRoom` / `RoomManager`: lobby, chat, cards, settings, shared speed, permissions, admin actions, simulation ticks |
 | `src/multiplayer/controller.ts` | `GameController`, `LocalController`, `RemoteController` |
 | `src/multiplayer/playerCard.ts` | Local card preferences, stats collection, image thumbnail compression |
@@ -323,6 +325,8 @@ Dropped connections are handled instead of freezing the battlefield:
 | `src/multiplayer/roomBrowser.ts` | Direct Connection scanner: derives HTTP(S) `/rooms` from the WS address, validates open-lobby summaries, timeout/error handling |
 | `src/ui/LobbyPlay/LobbyPlay.tsx` | Trading-card profile, Local Play / Online tabs, local game setup pop-out (format cards + specific rules + seed) and saved-session continue, grey mode-cycle button, Direct Connection Connect → scan → Join / Start new lobby |
 | `src/ui/ProfileEditor/` | Local profile editor (callsign, tagline, avatar preset/upload, accent) opened from the card or top-bar badge |
+| `src/missionBriefing.ts` | Concise rule-summary builder for the pre-deployment loading screen (current mode, cards, conditions, outcome) |
+| `src/ui/MissionBriefing/` | Pre-deployment loading screen shown for local starts and multiplayer `gameStart`, with auto-continue/hold-to-read and a single current-mode panel |
 | `src/ui/common/RulesEditor.tsx` | Shared specific-rule fields and generation-seed field reused by Local Play setup and the multiplayer Match settings sheet |
 | `src/ui/LobbyPlay/LobbyPlay.css` | Responsive Play surface, trading card and mobile bottom-sheet styles |
 | `src/ui/MatchChat/` | In-match room chat drawer with presets and unread badge |
@@ -337,7 +341,7 @@ Dropped connections are handled instead of freezing the battlefield:
 - **Web app:** push to the repository; the GitHub Pages workflow runs tests, builds and deploys the static site. Nothing needs to be copied to the game server.
 - **Game server:** run `npm run server` on the host, or run `node server/dist/server.mjs` from a built checkout. Put a TLS tunnel/reverse proxy in front so browser clients on `https://frontier-td.github.io/` can connect with `wss://`, or configure `TLS_CERT`/`TLS_KEY`.
 - **Firewall:** allow inbound TCP on the listening port if clients connect across a local network or the internet; with a tunnel only the outbound tunnel connection is needed.
-- **Both sides:** keep the web app and server on the same `PROTOCOL_VERSION` (currently 3).
+- **Both sides:** keep the web app and server on the same `PROTOCOL_VERSION` (currently 4).
 
 ---
 
@@ -352,7 +356,7 @@ Dropped connections are handled instead of freezing the battlefield:
 | “Room is full” | Host's max players is reached. |
 | “This match is already in progress” | Host has started; the room is no longer accepting lobby joins. |
 | Wrong server address remembered | Edit the Server field (persisted in `localStorage` key `frontier-mp-server-v1`). |
-| “Protocol mismatch” | Rebuild/redeploy both the web app and the server so both speak protocol v3. |
+| “Protocol mismatch” | Rebuild/redeploy both the web app and the server so both speak protocol v4. |
 | Port in use | Use `PORT=9000 npm run server` or stop the conflicting process. |
 | “No open lobby found” | No live lobby on that server is in the lobby phase with a free seat passing your level gate. Host a lobby or use the host's room code. |
 | Speed buttons are disabled or say permission required | Ask the host or server admin to grant **Change game speed** on the Server admin page (or make you host). Speed is shared across the room. |

@@ -397,6 +397,11 @@ describe('pre-game lobby authority', () => {
     room.handleClientMessage('guest', { type: 'startGame' }); // not host
     expect(room.phase).toBe('lobby');
     room.handleClientMessage('host', { type: 'updateLobby', settings: { rules: { ...rules(), seed: 8888, startingCredits: 1200 }, minLevel: 2, maxPlayers: 2 } });
+    // Online non-host players must ready up before the host can start.
+    room.handleClientMessage('host', { type: 'startGame' });
+    expect(room.phase).toBe('lobby');
+    room.handleClientMessage('guest', { type: 'setReady', ready: true });
+    expect(room.playerInfos().find((p) => p.id === 'guest')?.ready).toBe(true);
     room.handleClientMessage('host', { type: 'startGame' });
     expect(room.phase).toBe('playing');
     expect(guestMsgs.some((m) => m.type === 'gameStart')).toBe(true);
@@ -406,6 +411,44 @@ describe('pre-game lobby authority', () => {
     const late = manager.connect({ id: 'late', send: () => undefined }, { type: 'join', version: PROTOCOL_VERSION, roomId: room.id, player: { name: 'Late', card: cardFor('Late', 9) } });
     expect(late).toMatchObject({ ok: false, code: 'in_progress' });
     expect(hostMsgs.some((m) => m.type === 'state')).toBe(true);
+  });
+
+  it('tracks ready-up state, blocks start until online guests are ready, and promotes a new host to ready', () => {
+    const { manager, room, hostMsgs, guestMsgs } = setup();
+    expect(room.playerInfos().find((p) => p.id === 'host')).toMatchObject({ ready: true });
+    expect(room.setReadyFrom('host', false)).toBe(true);
+    expect(room.playerInfos().find((p) => p.id === 'host')?.ready).toBe(true);
+
+    const joined = manager.connect({ id: 'guest', send: (m) => guestMsgs.push(m) }, {
+      type: 'join',
+      version: PROTOCOL_VERSION,
+      roomId: room.id,
+      player: { name: 'Guest', card: cardFor('Guest', 2) },
+    });
+    expect(joined.ok).toBe(true);
+    expect(room.playerInfos().find((p) => p.id === 'guest')?.ready).toBe(false);
+
+    expect(room.startGameFrom('host')).toBe(false);
+    expect(hostMsgs.some((m) => m.type === 'error' && m.code === 'not_ready' && /Guest/.test(m.message))).toBe(true);
+
+    room.handleClientMessage('guest', { type: 'setReady', ready: true });
+    expect(room.playerInfos().find((p) => p.id === 'guest')?.ready).toBe(true);
+    expect(guestMsgs.some((m) => m.type === 'lobby' && m.lobby.players.find((p) => p.id === 'guest')?.ready === true)).toBe(true);
+    expect(room.lobbyState().chat.some((c) => c.kind === 'system' && /Guest is ready/.test(c.text))).toBe(true);
+
+    expect(room.setReadyFrom('guest', false)).toBe(true);
+    expect(room.startGameFrom('host')).toBe(false);
+    expect(room.setReadyFrom('guest', true)).toBe(true);
+    expect(room.startGameFrom('host')).toBe(true);
+    expect(room.setReadyFrom('guest', false)).toBe(false);
+    expect(guestMsgs.some((m) => m.type === 'error' && m.code === 'lobby_closed')).toBe(true);
+
+    room.sim.status = 'defeat';
+    expect(room.returnToLobbyFrom('host')).toBe(true);
+    expect(room.playerInfos().find((p) => p.id === 'guest')?.ready).toBe(false);
+    room.removePlayer('host');
+    expect(room.lobbyState().hostId).toBe('guest');
+    expect(room.playerInfos().find((p) => p.id === 'guest')).toMatchObject({ host: true, ready: true });
   });
 });
 
@@ -460,10 +503,16 @@ describe('remote controller lobby flow', () => {
     const seen = host.connection()?.lobby?.players.find((p) => p.id === 'g1');
     expect(seen).toMatchObject({ name: 'Field Guest', card: { avatar: 'medic', accent: '#ffb648', tagline: 'Frontline repairs', stats: { level: 4 } } });
 
-    // Only the host can start; both transition and receive state.
+    // Only the host can start, and guests must ready up; both transition and receive state.
     expect(guest.startGame()).toBe(true); // sent, rejected by server
     await flush();
+    expect(host.startGame()).toBe(true); // sent, rejected by server because the guest is not ready
+    await flush();
     expect(host.connection()?.phase).toBe('lobby');
+    expect(guest.connection()?.phase).toBe('lobby');
+    expect(guest.setReady(true)).toBe(true);
+    await flush();
+    expect(host.connection()?.lobby?.players.find((p) => p.id === 'g1')?.ready).toBe(true);
     expect(guest.connection()?.phase).toBe('lobby');
     expect(host.startGame()).toBe(true);
     await flush();
@@ -563,6 +612,7 @@ describe('shared game speed, permissions and server admin', () => {
     expect(room.speed).toBe(3);
     expect(guestMsgs.some((m) => m.type === 'error' && m.code === 'no_permission')).toBe(true);
     // Host starts; shared speed drives the authoritative simulation and speed changes broadcast to clients.
+    room.setReadyFrom('guest', true);
     room.handleClientMessage('host', { type: 'startGame' });
     expect(room.phase).toBe('playing');
     expect(room.speed).toBe(3);
@@ -752,6 +802,7 @@ describe('post-match sync: rematch, return to lobby and in-match chat', () => {
       roomId: room.id,
       player: { name: 'Guest', card: cardFor('Guest', 1) },
     });
+    expect(room.setReadyFrom('guest', true)).toBe(true);
     expect(room.startGameFrom('host')).toBe(true);
     expect(room.applyActionFrom('host', 1, { type: 'foundBase', x: -2, y: -2 }).ok).toBe(true);
 
@@ -794,9 +845,13 @@ describe('post-match sync: rematch, return to lobby and in-match chat', () => {
     const lobbyMsg = guestMsgs.find((m) => m.type === 'lobby' && m.lobby.phase === 'lobby') as Extract<ServerMessage, { type: 'lobby' }>;
     expect(lobbyMsg).toBeDefined();
     expect(lobbyMsg.lobby.players.map((p) => p.name)).toEqual(['Host', 'Guest']);
+    expect(lobbyMsg.lobby.players.find((p) => p.id === 'host')?.ready).toBe(true);
+    expect(lobbyMsg.lobby.players.find((p) => p.id === 'guest')?.ready).toBe(false);
     expect(lobbyMsg.lobby.chat.some((c) => c.text.includes('returned the room to the lobby'))).toBe(true);
-    // Host can change rules/speed in lobby and start again; guest stays in room.
+    // Readiness resets when returning to the lobby; host can change rules/speed once the guest readies again.
     expect(room.updateLobbyFrom('host', { name: 'Sync Room v2', speed: 2 })).toBe(true);
+    expect(room.startGameFrom('host')).toBe(false);
+    expect(room.setReadyFrom('guest', true)).toBe(true);
     expect(room.startGameFrom('host')).toBe(true);
     expect(room.phase).toBe('playing');
     expect(room.speed).toBe(2);
@@ -808,6 +863,8 @@ describe('post-match sync: rematch, return to lobby and in-match chat', () => {
     await flush();
     const roomId = host.connection()!.roomId!;
     const guest = attachController(manager, 'g1', { rules: rules(), network: { url: 'memory://sync', roomId, playerName: 'Guest', playerCard: cardFor('Guest', 1) } });
+    await flush();
+    expect(guest.setReady(true)).toBe(true);
     await flush();
     expect(host.startGame()).toBe(true);
     await flush();
@@ -863,7 +920,14 @@ describe('post-match sync: rematch, return to lobby and in-match chat', () => {
     await flush();
     expect(host.connection()?.lobby?.chat.some((c) => c.text === 'back in lobby')).toBe(true);
 
-    // Second start syncs both clients into the new match again.
+    // Returning to the lobby clears guest readiness; the next start waits for a fresh ready-up.
+    expect(guest.connection()?.lobby?.players.find((p) => p.id === 'g1')?.ready).toBe(false);
+    expect(host.startGame()).toBe(true);
+    await flush();
+    expect(host.connection()?.phase).toBe('lobby');
+    expect(guest.setReady(true)).toBe(true);
+    await flush();
+    expect(guest.connection()?.lobby?.players.find((p) => p.id === 'g1')?.ready).toBe(true);
     expect(host.startGame()).toBe(true);
     await flush();
     expect(guest.connection()?.phase).toBe('playing');
@@ -932,6 +996,7 @@ describe('disconnect recovery and seat resumption', () => {
     expect(hostToken).not.toBe(guestToken);
     expect(hostMsgs.find((m) => m.type === 'welcome')).toMatchObject({ resumeToken: hostToken });
     expect(room.playerInfos().every((p) => p.online === true)).toBe(true);
+    expect(room.setReadyFrom('guest', true)).toBe(true);
 
     expect(room.startGameFrom('host')).toBe(true);
     expect(room.applyActionFrom('host', 1, { type: 'foundBase', x: -2, y: -2 }).ok).toBe(true);
@@ -1139,6 +1204,8 @@ describe('disconnect recovery and seat resumption', () => {
     const guest = new RemoteController({ rules: rules(), network: { url: 'memory://reconnect', roomId, playerName: 'Guest', playerCard: cardFor('Guest', 1) }, createTransport, reconnect });
     await waitFor(() => guest.connection()?.status === 'connected');
     const guestCanonical = guest.connection()!.playerId!;
+    expect(guest.setReady(true)).toBe(true);
+    await flush();
     expect(host.startGame()).toBe(true);
     await flush();
     expect(host.dispatch({ type: 'foundBase', x: -2, y: -2 }).ok).toBe(true);
@@ -1248,6 +1315,8 @@ describe('shared auto-next wave in multiplayer', () => {
     await flush();
     expect(host.connection()).toMatchObject({ autoWaves: false, autoWaveIn: 0 });
     expect(guest.connection()).toMatchObject({ autoWaves: false, autoWaveIn: 0 }); // default off in multiplayer
+    expect(guest.setReady(true)).toBe(true);
+    await flush();
     expect(host.startGame()).toBe(true);
     await flush();
     expect(host.dispatch({ type: 'foundBase', x: -2, y: -2 }).ok).toBe(true);

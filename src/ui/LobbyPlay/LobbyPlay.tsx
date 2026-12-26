@@ -3,7 +3,6 @@ import { createPortal } from 'react-dom';
 import type { GameRules, SaveGame } from '../../sim/types';
 import {
   ARCADE_TYPES,
-  MULTIPLAYER_MODES,
   UPCOMING_ARCADE,
   arcadeType,
   buildLocalPlayRules,
@@ -12,7 +11,6 @@ import {
   isCustomLocalDraft,
   localPlayDraft,
   localPlaySeed,
-  multiplayerMode,
   type ArcadeGameType,
   type LobbyState,
 } from '../../lobby';
@@ -25,12 +23,14 @@ import { scanOpenRooms, RoomScanError, type OpenRoom } from '../../multiplayer/r
 import { PlayerAvatar } from '../common/PlayerAvatar';
 import { RulesDraftFields, SeedField } from '../common/RulesEditor';
 import { useDialog } from '../common/useDialog';
+import { GameModesDialog } from '../GameModesDialog/GameModesDialog';
 import {
   IconCheck,
   IconChevronRight,
   IconClose,
   IconEdit,
   IconGlobe,
+  IconInfo,
   IconLock,
   IconPlay,
   IconRefresh,
@@ -344,6 +344,7 @@ export function LobbyPlay({
   const latestLevelUp = progression.notices[progression.notices.length - 1];
 
   const [localSetupOpen, setLocalSetupOpen] = useState(false);
+  const [modesOpen, setModesOpen] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [officialHint, setOfficialHint] = useState(false);
 
@@ -360,7 +361,6 @@ export function LobbyPlay({
   const arcade = arcadeType(state.arcadeType);
   const localDraft = localPlayDraft(state);
   const customLocal = isCustomLocalDraft(state);
-  const multiMode = multiplayerMode(state.multiplayerMode);
   const normalizedInput = normalizeServerUrl(serverInput);
   const nextMode = nextPlayMode(playMode);
 
@@ -452,7 +452,7 @@ export function LobbyPlay({
     const url = normalizeServerUrl(serverInput);
     if (!url) return;
     rememberServerUrl(url);
-    onConnectMultiplayer(buildMultiplayerRules(state.multiplayerMode), {
+    onConnectMultiplayer(buildMultiplayerRules('team-survival'), {
       url,
       roomId: room.id,
       playerName: card.username,
@@ -464,7 +464,7 @@ export function LobbyPlay({
     const url = normalizeServerUrl(serverInput);
     if (!url) return;
     rememberServerUrl(url);
-    const rules = buildMultiplayerRules(state.multiplayerMode);
+    const rules = buildMultiplayerRules('team-survival');
     onConnectMultiplayer(rules, {
       url,
       createRules: rules,
@@ -656,31 +656,18 @@ export function LobbyPlay({
             </div>
             <span className="new-lobby-note">You’ll be the host</span>
           </div>
-          <div className="new-lobby-modes" role="radiogroup" aria-label="Game type for new lobby">
-            {MULTIPLAYER_MODES.map((mode) => {
-              const selected = state.multiplayerMode === mode.id;
-              return (
-                <button
-                  key={mode.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={selected}
-                  title={mode.blurb}
-                  className={`mode-chip ${selected ? 'selected' : ''}`}
-                  onClick={() => onChange({ multiplayerMode: mode.id, mode: 'multiplayer', multiplayerServerType: 'community' })}
-                >
-                  {selected && <IconCheck size={12} aria-hidden="true" />}
-                  {mode.name}
-                </button>
-              );
-            })}
+          <div className="new-lobby-mode">
+            <span className="new-lobby-mode-tag">Co-op · Team Survival</span>
+            <p>One shared base and credit pool — everyone in the room defends together.</p>
           </div>
           <button type="button" className="play-secondary new-lobby-btn" onClick={startNewLobby}>
             <IconUsers size={18} aria-hidden="true" />
             <span>Start new lobby</span>
-            <em>{multiMode.name}</em>
           </button>
-          <p className="new-lobby-help">{multiMode.blurb} Share the room code after you enter the pre-game lobby.</p>
+          <p className="new-lobby-help">
+            You’ll be the host. Share the room code once you’re in.{' '}
+            <button type="button" className="play-link-btn" onClick={() => setModesOpen(true)}>All game modes</button>
+          </p>
         </div>
       </div>
     );
@@ -915,7 +902,10 @@ export function LobbyPlay({
               </span>
               <IconSwitch size={15} aria-hidden="true" />
             </button>
-            <span className="mode-switch-hint" aria-hidden="true">Click to switch</span>
+            <button type="button" className="mode-guide-btn" onClick={() => setModesOpen(true)}>
+              <IconInfo size={14} aria-hidden="true" />
+              Game modes
+            </button>
           </footer>
         </div>
 
@@ -932,6 +922,7 @@ export function LobbyPlay({
       </div>
 
       {localSetupOpen && <LocalSetupPopout state={state} onApply={onChange} onClose={() => setLocalSetupOpen(false)} />}
+      {modesOpen && <GameModesDialog onClose={() => setModesOpen(false)} />}
     </section>
   );
 }

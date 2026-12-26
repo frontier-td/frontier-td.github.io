@@ -15,6 +15,8 @@ import { CombatPanel, GuidePanel } from '../InfoPanels/InfoPanels';
 import { InfoContext } from '../InfoButton/InfoButton';
 import { useTutorial, type TutorialActionKind } from '../common/useTutorial';
 import { useSheetDismiss } from '../common/useSheetDismiss';
+import { buildMissionBriefing } from '../../missionBriefing';
+import { MissionBriefing, MISSION_BRIEFING_DURATION_MS } from '../MissionBriefing/MissionBriefing';
 // Secondary mod tooling is loaded on demand from both the lobby and a paused match.
 const ModManager = lazy(() => import('../ModManager/ModManager').then((module) => ({ default: module.ModManager })));
 const ModStudio = lazy(() => import('../ModStudio/ModStudio').then((module) => ({ default: module.ModStudio })));
@@ -216,6 +218,7 @@ export function GameScreen({ rules, save, network, audio, onExit, onRestart }: G
   const tutorial = useTutorial(snap);
   const [matchChatOpen, setMatchChatOpen] = useState(false);
   const [unreadChat, setUnreadChat] = useState(0);
+  const [briefingDismissed, setBriefingDismissed] = useState(false);
   const lastChatCountRef = useRef<number | null>(null);
 
   // Track unread room chat while in a live multiplayer match; reset between rounds/lobby.
@@ -387,11 +390,13 @@ export function GameScreen({ rules, save, network, audio, onExit, onRestart }: G
 
   // One persistent battlefield container across loading, deployment and gameplay.
   // Separate early-return trees would detach the WebGL canvas when the phase changes.
+  let briefingOverlay: ReactNode = null;
   const shell = (children: ReactNode) => (
     <InfoContext.Provider value={openInfo}>
       <div className="game-root">
         <div className="battlefield" ref={containerRef} />
         {children}
+        {briefingOverlay}
       </div>
     </InfoContext.Provider>
   );
@@ -401,6 +406,26 @@ export function GameScreen({ rules, save, network, audio, onExit, onRestart }: G
       <div className="loading-boot" role="status">
         Preparing the battlefield…
       </div>,
+    );
+  }
+
+  // Loading/briefing screen: shown between starting the game and deployment for
+  // local sessions, and once a multiplayer room transitions out of the lobby.
+  const showBriefing = !briefingDismissed && (!snap.connection || snap.connection.phase === 'playing');
+  if (showBriefing) {
+    const briefing = buildMissionBriefing({
+      context: snap.connection ? 'multiplayer' : 'local',
+      rules: snap.rules,
+      playerCount: snap.connection?.players.length ?? 1,
+      savedRunWave: save ? snap.wave : null,
+    });
+    briefingOverlay = (
+      <MissionBriefing
+        content={briefing}
+        roomName={snap.connection?.lobby?.name ?? null}
+        durationMs={MISSION_BRIEFING_DURATION_MS}
+        onContinue={() => setBriefingDismissed(true)}
+      />
     );
   }
 
@@ -429,6 +454,9 @@ export function GameScreen({ rules, save, network, audio, onExit, onRestart }: G
         }}
         onUpdateCard={(card) => {
           s.updatePlayerCard(card);
+        }}
+        onSetReady={(ready) => {
+          s.setLobbyReady(ready);
         }}
         onExit={() => {
           void s.quitToMenu(false);

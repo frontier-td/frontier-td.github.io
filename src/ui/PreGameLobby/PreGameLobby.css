@@ -334,3 +334,278 @@ code, .pgl-hint code {
   .pgl-wait-actions { flex-direction: column-reverse; }
   .pgl-wait-actions .btn { width: 100%; min-height: 46px; }
 }
+
+/* Simplified lobby CTA, ready-up controls and amenity row */
+.pgl-hero-summary {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 3px 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: 4px;
+  color: var(--text-2);
+  font-size: 10.5px;
+  line-height: 1.3;
+}
+.pgl-hero-chip.pgl-ready-chip {
+  border-color: rgba(193, 212, 151, 0.28);
+  background: rgba(135, 157, 85, 0.09);
+  color: #d6e4bd;
+}
+.pgl-hero-chip.pgl-ready-chip.is-all-ready {
+  border-color: rgba(193, 212, 151, 0.58);
+  background: rgba(135, 157, 85, 0.16);
+  color: #e8f2d8;
+}
+.pgl-badge.ready.is-ready {
+  color: #dcefc8;
+  border-color: rgba(160, 195, 115, 0.55);
+  background: rgba(135, 157, 85, 0.18);
+}
+.pgl-badge.ready.is-waiting {
+  color: #d8c49f;
+  border-color: rgba(196, 168, 95, 0.36);
+  background: rgba(196, 168, 95, 0.1);
+}
+.pgl-player {
+  align-items: center;
+  padding: 11px 12px;
+}
+.pgl-player.is-ready:not(.is-host) {
+  border-color: rgba(135, 157, 85, 0.36);
+}
+.pgl-player-top b {
+  font-size: 14.5px;
+}
+
+.pgl-secondary-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.pgl-secondary-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 42px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.025);
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+  transition: border-color var(--transition), background var(--transition), color var(--transition);
+}
+.pgl-secondary-btn:hover {
+  border-color: var(--border-strong);
+  background: rgba(255, 255, 255, 0.055);
+  color: var(--text);
+}
+.pgl-secondary-btn:focus-visible {
+  outline: 2px solid #c9dba8;
+  outline-offset: 2px;
+}
+.pgl-secondary-btn em {
+  display: inline-grid;
+  place-items: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: rgba(135, 157, 85, 0.18);
+  color: #d6e4bd;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-style: normal;
+}
+
+.pgl-main-actions.panel-frame {
+  position: sticky;
+  bottom: 8px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 18px;
+  padding: 12px 14px;
+  border: 1px solid rgba(160, 170, 150, 0.18);
+  border-radius: 14px;
+  background: rgba(13, 17, 13, 0.96);
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.42);
+  backdrop-filter: blur(14px);
+}
+.pgl-cta-copy {
+  display: flex;
+  flex: 1 1 260px;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.pgl-cta-copy b {
+  font-family: var(--font-display);
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1.1;
+  text-transform: uppercase;
+  color: #f2f6ed;
+}
+.pgl-cta-copy span {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-2);
+}
+.pgl-cta-actions {
+  display: flex;
+  align-items: stretch;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.pgl-cta-actions .pgl-start-btn {
+  flex: 0 1 auto;
+  min-width: 220px;
+  min-height: 52px;
+}
+.pgl-start-btn-alt {
+  min-width: 0 !important;
+  padding: 8px 14px;
+}
+
+.pgl-ready-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  flex: 0 1 auto;
+  min-width: 210px;
+  min-height: 52px;
+  padding: 8px 18px;
+  border: 1px solid #c0d294;
+  border-radius: var(--radius-md);
+  background: linear-gradient(180deg, #9bb263 0%, #657c42 100%);
+  color: #0b0f08;
+  text-align: left;
+  cursor: pointer;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+  transition: background var(--transition), border-color var(--transition), color var(--transition), transform 100ms ease, box-shadow var(--transition);
+}
+.pgl-ready-btn:hover {
+  background: linear-gradient(180deg, #b4cb80 0%, #738c4d 100%);
+}
+.pgl-ready-btn:active {
+  transform: translateY(1px);
+}
+.pgl-ready-btn:focus-visible {
+  outline: 2px solid #c9dba8;
+  outline-offset: 2px;
+}
+.pgl-ready-btn-icon {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  flex: 0 0 auto;
+  border: 1px solid rgba(11, 15, 8, 0.32);
+  border-radius: 50%;
+  background: rgba(11, 15, 8, 0.14);
+  color: inherit;
+}
+.pgl-ready-btn > span:last-child {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  line-height: 1.15;
+}
+.pgl-ready-btn b {
+  font-family: var(--font-display);
+  font-size: 18px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+.pgl-ready-btn em {
+  font-size: 10px;
+  font-style: normal;
+  font-weight: 700;
+  opacity: 0.8;
+}
+.pgl-ready-btn.is-ready {
+  border-color: rgba(193, 212, 151, 0.46);
+  background: rgba(135, 157, 85, 0.13);
+  color: #e8f2d8;
+  box-shadow: none;
+}
+.pgl-ready-btn.is-ready .pgl-ready-btn-icon {
+  border-color: rgba(193, 212, 151, 0.5);
+  background: #c1d497;
+  color: #0b0f08;
+}
+.pgl-ready-btn.is-ready:hover {
+  border-color: rgba(215, 231, 179, 0.7);
+  background: rgba(135, 157, 85, 0.22);
+}
+.pgl-start-btn:disabled {
+  border-color: rgba(200, 215, 180, 0.12);
+  background: rgba(54, 62, 50, 0.72);
+  color: rgba(220, 230, 210, 0.5);
+  box-shadow: none;
+  cursor: not-allowed;
+  filter: none;
+  transform: none;
+}
+.pgl-start-btn:disabled em {
+  opacity: 0.76;
+}
+
+@media (max-width: 820px) {
+  .pgl-main-actions.panel-frame {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .pgl-cta-copy {
+    flex: 0 0 auto;
+  }
+  .pgl-cta-actions {
+    flex: 0 0 auto;
+    width: 100%;
+  }
+  .pgl-cta-actions .pgl-start-btn,
+  .pgl-cta-actions .pgl-ready-btn {
+    flex: 1 1 100%;
+    width: 100%;
+    min-width: 0;
+  }
+  .pgl-start-btn-alt {
+    flex: 0 0 auto !important;
+    width: auto !important;
+  }
+}
+@media (max-width: 600px) {
+  .pgl-main-actions.panel-frame {
+    bottom: calc(4px + var(--safe-bottom));
+    padding: 10px 12px;
+  }
+  .pgl-cta-copy b {
+    font-size: 16px;
+  }
+  .pgl-cta-copy span {
+    font-size: 11.5px;
+  }
+  .pgl-ready-btn,
+  .pgl-cta-actions .pgl-start-btn,
+  .pgl-cta-actions .pgl-ready-btn {
+    min-height: 50px;
+  }
+  .pgl-ready-btn b {
+    font-size: 17px;
+  }
+  .pgl-secondary-btn {
+    min-height: 44px;
+  }
+}

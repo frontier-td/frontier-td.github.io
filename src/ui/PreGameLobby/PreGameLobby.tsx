@@ -17,7 +17,7 @@ import {
 import { getModManager } from '../../Game/bootstrap';
 import { formatNumber } from '../../engine/format';
 import { RulesDraftFields, SeedField } from '../common/RulesEditor';
-import { IconCheck, IconClose, IconGlobe, IconLock, IconPlay, IconUsers, IconWarning } from '../common/icons';
+import { IconCheck, IconChat, IconClose, IconGlobe, IconLock, IconPlay, IconSettings, IconUser, IconUsers, IconWarning } from '../common/icons';
 
 const ACCENT_SWATCHES = ['#879d55', '#c9dba8', '#9aad6a', '#cf6c63', '#9d9a7a', '#e5e8e2'];
 
@@ -126,24 +126,21 @@ function CardMessageRow({ msg, youId, hostId }: { msg: LobbyChatMessage; youId: 
 function PlayerRosterCard({ player, youId, hostId }: { player: PlayerInfo; youId: string | null; hostId: string | null }) {
   const c = player.card;
   const offline = player.online === false;
+  const isHost = player.id === hostId;
   return (
-    <article className={`pgl-player ${player.id === hostId ? 'is-host' : ''} ${player.id === youId ? 'is-you' : ''} ${offline ? 'is-offline' : ''}`}>
+    <article className={`pgl-player ${isHost ? 'is-host' : ''} ${player.id === youId ? 'is-you' : ''} ${offline ? 'is-offline' : ''} ${player.ready ? 'is-ready' : ''}`}>
       <CardAvatar card={c} size="md" />
       <div className="pgl-player-main">
         <div className="pgl-player-top">
           <b style={{ color: c.accent }}>{c.username}</b>
-          {player.id === hostId && <span className="pgl-badge host">HOST</span>}
+          {isHost && <span className="pgl-badge host">HOST</span>}
           {player.id === youId && <span className="pgl-badge you">YOU</span>}
           {offline && <span className="pgl-badge offline">RECONNECTING</span>}
+          {!offline && (isHost || player.ready) && <span className="pgl-badge ready is-ready">READY</span>}
+          {!offline && !isHost && !player.ready && <span className="pgl-badge ready is-waiting">NOT READY</span>}
           <span className="pgl-badge level">LV {c.stats.level}</span>
         </div>
         {c.tagline && <em className="pgl-player-tagline">{c.tagline}</em>}
-        <div className="pgl-player-stats" aria-label={`${c.username} stats`}>
-          <span><i>Waves</i><b>{formatNumber(c.stats.wavesCleared)}</b></span>
-          <span><i>Kills</i><b>{formatNumber(c.stats.totalKills)}</b></span>
-          <span><i>Wins</i><b>{formatNumber(c.stats.victories)}</b></span>
-          <span><i>★</i><b>{formatNumber(c.stats.achievements)}</b></span>
-        </div>
       </div>
     </article>
   );
@@ -155,6 +152,7 @@ export interface PreGameLobbyProps {
   onStartGame: (settings?: LobbySettingsInput) => void;
   onSendChat: (text: string, kind?: 'text' | 'preset') => void;
   onUpdateCard: (card: PlayerCardInfo) => void;
+  onSetReady: (ready: boolean) => void;
   onRetry: () => void;
   onExit: () => void;
 }
@@ -163,7 +161,7 @@ export interface PreGameLobbyProps {
  * Simple pre-game lobby: roster + Start button on the main screen.
  * Chat, the player-card editor and match settings live in focused sheets behind buttons.
  */
-export function PreGameLobby({ conn, onUpdateSettings, onStartGame, onSendChat, onUpdateCard, onRetry, onExit }: PreGameLobbyProps) {
+export function PreGameLobby({ conn, onUpdateSettings, onStartGame, onSendChat, onUpdateCard, onSetReady, onRetry, onExit }: PreGameLobbyProps) {
   const lobby = conn.lobby;
   const lobbyId = lobby?.id ?? null;
   const settingsRevision = lobby?.settings.revision ?? -1;
@@ -179,6 +177,13 @@ export function PreGameLobby({ conn, onUpdateSettings, onStartGame, onSendChat, 
   const isHost = Boolean(lobby && conn.playerId && lobby.hostId === conn.playerId);
   const canEditSettings = Boolean(you?.permissions.editSettings);
   const canStartGame = Boolean(you?.permissions.startGame);
+  const youReady = Boolean(you?.ready);
+  const waitingPlayers = lobby
+    ? lobby.players.filter((p) => p.id !== lobby.hostId && p.online !== false && !p.ready)
+    : [];
+  const allReady = waitingPlayers.length === 0;
+  const readyCount = lobby ? lobby.players.filter((p) => p.id === lobby.hostId || p.ready).length : 0;
+  const waitingNames = waitingPlayers.map((p) => p.card.username).join(', ');
   const cardSeed = you?.card ?? getLocalPlayerCard();
   const [cardDraft, setCardDraft] = useState<PlayerCardDraft>(() => ({
     username: cardSeed.username,
@@ -414,25 +419,25 @@ export function PreGameLobby({ conn, onUpdateSettings, onStartGame, onSendChat, 
             <h1>{lobby.name}</h1>
             <p className="pgl-hero-sub">
               {isHost
-                ? 'You are the host. Open Match settings to choose rules, world seed, mods and join rules — then start when ready.'
-                : canEditSettings || canStartGame
-                  ? `You have been granted ${[canEditSettings ? 'lobby settings' : '', canStartGame ? 'match start' : ''].filter(Boolean).join(' and ')} access. ${canStartGame ? 'Start when ready or wait for others.' : 'Update the lobby before the match starts.'}`
-                  : `Waiting for ${hostName} to start the match. Say hello in lobby chat or update your player card in the meantime.`}
+                ? 'You are the host. Start the match when everyone is ready.'
+                : 'Press Ready up. The host starts the match when everyone is ready.'}
             </p>
             <div className="pgl-hero-chips">
               <span className="pgl-hero-chip"><IconUsers size={13} aria-hidden="true" /> {lobby.players.length}/{lobby.settings.maxPlayers} players</span>
+              <span className={`pgl-hero-chip pgl-ready-chip ${allReady ? 'is-all-ready' : ''}`}>
+                <IconCheck size={13} aria-hidden="true" /> {readyCount}/{lobby.players.length} ready
+              </span>
               {lobby.settings.minLevel > 0 && (
                 <span className="pgl-hero-chip gate"><IconLock size={12} aria-hidden="true" /> Level {lobby.settings.minLevel}+ only</span>
               )}
-              <span className="pgl-hero-chip">Room code <b>{lobby.id}</b></span>
-              <span className="pgl-hero-chip">{shown.presetName || activePreset?.name || 'Custom Rules'} · {shown.totalWaves === 0 ? 'Endless' : `${shown.totalWaves} waves`} · {'\u00A3'}{shown.startingCredits} · {shown.speed}× speed start</span>
+              <span className="pgl-hero-summary">{shown.presetName || activePreset?.name || 'Custom Rules'} · {shown.totalWaves === 0 ? 'Endless' : `${shown.totalWaves} waves`} · {'\u00A3'}{shown.startingCredits}</span>
             </div>
           </div>
 
           <section className="pgl-main-players" aria-labelledby="pgl-roster-title">
             <header className="pgl-panel-head">
               <h2 id="pgl-roster-title"><IconUsers size={16} aria-hidden="true" /> Players <em>{lobby.players.length}/{lobby.settings.maxPlayers}</em></h2>
-              <span className="pgl-hint">Share room code <b>{lobby.id}</b> — friends can join with your IP:port and this code, or leave the code blank when only one lobby is open.</span>
+              <span className="pgl-hint">Friends join with room code <b>{lobby.id}</b>.</span>
             </header>
             <div className="pgl-player-grid">
               {lobby.players.map((p) => (
@@ -441,45 +446,95 @@ export function PreGameLobby({ conn, onUpdateSettings, onStartGame, onSendChat, 
             </div>
           </section>
 
+          <div className="pgl-secondary-row" aria-label="Lobby options">
+            <button type="button" className="pgl-secondary-btn" onClick={() => setView('chat')} title="Open lobby chat">
+              <IconChat size={15} aria-hidden="true" /> Chat
+              {lobby.chat.length > 0 && <em>{lobby.chat.length}</em>}
+            </button>
+            <button type="button" className="pgl-secondary-btn" onClick={() => setView('card')} title="Edit your player card">
+              <IconUser size={15} aria-hidden="true" /> Card
+            </button>
+            <button type="button" className="pgl-secondary-btn" onClick={() => setView('settings')} title={canEditSettings ? 'Open match settings' : 'View match settings'}>
+              <IconSettings size={15} aria-hidden="true" /> Settings
+            </button>
+          </div>
+
           <div className="pgl-main-actions panel-frame">
-            <div className="pgl-main-menu">
-              <button type="button" className="pgl-menu-btn" onClick={() => setView('chat')}>
-                <b>Lobby chat</b>
-                <em>{lobby.chat.length > 0 ? `Last: ${lobby.chat[lobby.chat.length - 1].text.slice(0, 34)}${lobby.chat[lobby.chat.length - 1].text.length > 34 ? '…' : ''}` : 'Say hello or send a preset'}</em>
-              </button>
-              <button type="button" className="pgl-menu-btn" onClick={() => setView('card')}>
-                <b>Your card</b>
-                <em>{cardDraft.username} · LV {cardDraft.stats.level}</em>
-              </button>
-              <button type="button" className="pgl-menu-btn" onClick={() => setView('settings')}>
-                <b>{canEditSettings ? 'Match settings' : 'View settings'}</b>
-                <em>{canEditSettings ? (dirty ? 'Unsaved changes' : `${shown.presetName || 'Custom'} · seed ${shown.seed}`) : `${shown.presetName || 'Custom'} · seed ${shown.seed}`}</em>
-              </button>
+            <div className="pgl-cta-copy" role="status" aria-live="polite">
+              <b>
+                {isHost
+                  ? allReady
+                    ? lobby.players.length <= 1 ? 'Ready for solo deployment' : 'Everyone is ready'
+                    : 'Waiting on players'
+                  : youReady
+                    ? allReady ? 'You are ready' : 'You are ready — waiting on others'
+                    : 'Your turn'}
+              </b>
+              <span>
+                {isHost
+                  ? allReady
+                    ? lobby.players.length <= 1
+                      ? 'Start when you are ready.'
+                      : `${readyCount}/${lobby.players.length} ready — start the match when you are ready.`
+                    : `${waitingNames || 'A player'} ${waitingPlayers.length === 1 ? "hasn't" : "haven't"} readied up yet.`
+                  : youReady
+                    ? allReady
+                      ? `Waiting for ${hostName} to start the match.`
+                      : `Waiting on ${waitingPlayers.length} more player${waitingPlayers.length === 1 ? '' : 's'} before ${hostName} can start.`
+                    : `Press Ready up so ${hostName} knows you are set.`}
+              </span>
             </div>
-            {canStartGame ? (
-              <button
-                type="button"
-                className="pgl-start-btn"
-                onClick={() => onStartGame(dirty && draft ? inputFromDraft(draft) : undefined)}
-              >
-                <IconPlay size={20} aria-hidden="true" />
-                <span>
-                  <b>Start game</b>
-                  <em>
-                    {lobby.players.length <= 1
-                      ? 'Solo — start now'
-                      : dirty
-                        ? `Apply changes & start with ${lobby.players.length} players`
-                        : `Start with ${lobby.players.length} players`}
-                  </em>
-                </span>
-              </button>
-            ) : (
-              <div className="pgl-waiting pgl-wait-pill" role="status">
-                <IconLock size={15} aria-hidden="true" />
-                <span>Waiting for <b>{hostName}</b> to start the match…</span>
-              </div>
-            )}
+            <div className="pgl-cta-actions">
+              {!isHost && (
+                <button
+                  type="button"
+                  className={`pgl-ready-btn ${youReady ? 'is-ready' : ''}`}
+                  onClick={() => onSetReady(!youReady)}
+                  aria-pressed={youReady}
+                  title={youReady ? 'Cancel ready status' : 'Mark yourself ready for launch'}
+                >
+                  <span className="pgl-ready-btn-icon" aria-hidden="true"><IconCheck size={18} /></span>
+                  <span>
+                    <b>{youReady ? 'Ready' : 'Ready up'}</b>
+                    <em>{youReady ? 'Tap to cancel' : 'Tell the host you are set'}</em>
+                  </span>
+                </button>
+              )}
+              {isHost && (
+                <button
+                  type="button"
+                  className="pgl-start-btn"
+                  onClick={() => onStartGame(dirty && draft ? inputFromDraft(draft) : undefined)}
+                  disabled={!allReady}
+                  title={!allReady ? `Waiting for ${waitingNames} to ready up` : undefined}
+                >
+                  <IconPlay size={20} aria-hidden="true" />
+                  <span>
+                    <b>Start game</b>
+                    <em>
+                      {!allReady
+                        ? `Waiting for ${waitingPlayers.length} player${waitingPlayers.length === 1 ? '' : 's'}`
+                        : lobby.players.length <= 1
+                          ? 'Solo — start now'
+                          : 'All ready — start now'}
+                    </em>
+                  </span>
+                </button>
+              )}
+              {!isHost && canStartGame && youReady && allReady && (
+                <button
+                  type="button"
+                  className="pgl-start-btn pgl-start-btn-alt"
+                  onClick={() => onStartGame(dirty && draft ? inputFromDraft(draft) : undefined)}
+                >
+                  <IconPlay size={18} aria-hidden="true" />
+                  <span>
+                    <b>Start</b>
+                    <em>Host access</em>
+                  </span>
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </div>

@@ -83,6 +83,11 @@ describe('multiplayer protocol & action validation', () => {
     expect(sanitizeAction({ type: 'setFocus', enemyId: 3, mode: 'exclusive', componentId: 'core' })).toEqual({ type: 'setFocus', enemyId: 3, mode: 'exclusive', componentId: 'core' });
     expect(sanitizeAction({ type: 'foundBase', x: 1e9, y: 0 })).toBeNull();
     expect(sanitizeAction({ type: 'exploreFurther', junk: true })).toEqual({ type: 'exploreFurther' });
+    // Ready-up messages validate strictly at the protocol boundary.
+    expect(parseClientMessage({ type: 'setReady', ready: true })).toEqual({ type: 'setReady', ready: true });
+    expect(parseClientMessage({ type: 'setReady', ready: false, extra: 'ignored' })).toEqual({ type: 'setReady', ready: false });
+    expect(parseClientMessage({ type: 'setReady', ready: 'yes' })).toBeNull();
+    expect(parseClientMessage({ type: 'setReady' })).toBeNull();
     // Teleporter network and miner actions validate strictly at the network boundary.
     expect(sanitizeAction({ type: 'placeStructure', kind: 'teleporter', x: 2, y: 3 })).toEqual({ type: 'placeStructure', kind: 'teleporter', x: 2, y: 3 });
     expect(sanitizeAction({ type: 'placeStructure', kind: 'receiver', x: -2, y: 3 })).toEqual({ type: 'placeStructure', kind: 'receiver', x: -2, y: 3 });
@@ -147,6 +152,7 @@ describe('authoritative rooms and remote client mode', () => {
     expect(welcome2.players.map((p) => p.name)).toEqual(expect.arrayContaining(['Host', 'Wingman']));
     expect(manager.roomOf('peer2')).toBe(room);
     // A late join after the host starts is refused because the shared match is in progress.
+    room.setReadyFrom('peer2', true);
     room.handleClientMessage('peer1', { type: 'startGame' });
     expect(room.phase).toBe('playing');
     expect(messages.some((m) => (m as { type: string }).type === 'state')).toBe(true);
@@ -190,7 +196,13 @@ describe('authoritative rooms and remote client mode', () => {
     expect(host.connection()?.phase).toBe('lobby');
     expect(guest.connection()?.phase).toBe('lobby');
 
-    // Host starts the match from the lobby; both sides transition to the authoritative simulation.
+    // Host starts the match from the lobby once the guest is ready; both sides transition to the authoritative simulation.
+    expect(host.startGame()).toBe(true);
+    await flush();
+    expect(host.connection()?.phase).toBe('lobby'); // blocked while the guest is not ready
+    expect(guest.setReady(true)).toBe(true);
+    await flush();
+    expect(host.connection()?.lobby?.players.find((p) => p.id === 'p2')?.ready).toBe(true);
     expect(host.startGame()).toBe(true);
     await flush();
     expect(host.connection()?.phase).toBe('playing');
@@ -277,6 +289,8 @@ describe('authoritative rooms and remote client mode', () => {
     const guest = attachController(manager, 'p10', { rules, network: { url: 'memory://test', roomId, playerName: 'Guest' } });
     await flush();
     expect(guest.connection()?.status).toBe('connected');
+    expect(guest.setReady(true)).toBe(true);
+    await flush();
     expect(host.startGame()).toBe(true);
     await flush();
     expect(host.dispatch({ type: 'foundBase', x: -2, y: -2 }).ok).toBe(true);
