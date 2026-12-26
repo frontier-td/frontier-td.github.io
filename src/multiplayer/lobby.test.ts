@@ -1,0 +1,497 @@
+import { describe, expect, it } from 'vitest';
+import { GameRoom, RoomManager } from './authority';
+import { RemoteController, type RemoteControllerOptions } from './controller';
+import {
+  LOBBY_LIMITS,
+  PRESET_AVATARS,
+  PRESET_CHAT_MESSAGES,
+  PROTOCOL_VERSION,
+  applyLobbySettingsInput,
+  createDefaultPlayerCard,
+  createLobbySettings,
+  normalizeServerUrl,
+  parseClientMessage,
+  parseServerMessage,
+  sanitizePlayerCard,
+  type LobbyState,
+  type PlayerCardInfo,
+  type ServerMessage,
+} from './protocol';
+import type { GameTransport } from './transport';
+import type { GameRules as Rules } from '../sim/types';
+
+function rules(over: Partial<Rules> = {}): Rules {
+  return {
+    presetId: 'lobby-test',
+    presetName: 'Lobby Test',
+    startingCredits: 900,
+    baseHealth: 2600,
+    totalWaves: 15,
+    aircraftEnabled: false,
+    enemyScaling: 1.05,
+    seed: 12345,
+    ...over,
+  };
+}
+
+function cardFor(name: string, level: number): PlayerCardInfo {
+  const base = createDefaultPlayerCard(name);
+  return sanitizePlayerCard({ ...base, stats: { ...base.stats, level, totalKills: level * 10, wavesCleared: level * 2, victories: level } });
+}
+
+const flush = async (): Promise<void> => {
+  for (let i = 0; i < 4; i++) await Promise.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+};
+
+function attachController(manager: RoomManager, peerId: string, options: Omit<RemoteControllerOptions, 'transport'>): RemoteController {
+  let joined = false;
+  const transport: GameTransport = {
+    connect() {
+      queueMicrotask(() => transport.onOpen?.());
+    },
+    send(text: string) {
+      const raw = JSON.parse(text);
+      const message = parseClientMessage(raw);
+      if (!joined) {
+        if (message?.type !== 'join') return;
+        const result = manager.connect(
+          { id: peerId, send: (serverMessage) => queueMicrotask(() => transport.onMessage?.(JSON.stringify(serverMessage))) },
+          message,
+        );
+        joined = result.ok;
+        if (!result.ok) {
+          queueMicrotask(() =>
+            transport.onMessage?.(JSON.stringify({ type: 'error', code: result.code ?? 'join_failed', message: result.reason ?? 'join failed', fatal: true })),
+          );
+        }
+        return;
+      }
+      queueMicrotask(() => manager.handleClientMessage(peerId, raw));
+    },
+    close() {
+      if (joined) manager.disconnect(peerId);
+      joined = false;
+    },
+  };
+  manager.registerPeer({ id: peerId, send: (serverMessage) => queueMicrotask(() => transport.onMessage?.(JSON.stringify(serverMessage))) });
+  return new RemoteController({ ...options, transport });
+}
+
+describe('lobby protocol helpers', () => {
+  it('normalizes server addresses from IP:port, hostnames and URLs', () => {
+    expect(normalizeServerUrl('192.168.1.20:8787')).toBe('ws://192.168.1.20:8787');
+    expect(normalizeServerUrl('  10.0.0.5:9000  ')).toBe('ws://10.0.0.5:9000');
+    expect(normalizeServerUrl('host.local:8787')).toBe('ws://host.local:8787');
+    expect(normalizeServerUrl('http://192.168.1.20:8787/')).toBe('ws://192.168.1.20:8787');
+    expect(normalizeServerUrl('https://play.example.com')).toBe('wss://play.example.com');
+    expect(normalizeServerUrl('ws://localhost:8787/ws')).toBe('ws://localhost:8787/ws');
+    expect(normalizeServerUrl('wss://example.com/custom')).toBe('wss://example.com/custom');
+    expect(normalizeServerUrl('')).toBeNull();
+    expect(normalizeServerUrl('not a url')).toBeNull();
+    expect(normalizeServerUrl('ftp://example.com')).toBeNull();
+    expect(normalizeServerUrl('host:99999')).toBeNull();
+  });
+
+  it('sanitizes player cards: username, preset/uploaded avatar, accent, tagline and stats', () => {
+    const clean = sanitizePlayerCard({
+      username: '  Commander\u0000  Nova  ',
+      avatar: 'pilot',
+      accent: '#FFAA00',
+      tagline: '  Wall engineer\n & lava fan  ',
+      stats: { level: 12.9, maxWave: 40, totalKills: 500, victories: 3, achievements: 5, wavesCleared: -4 },
+    });
+    expect(clean.username).toBe('Commander Nova');
+    expect(clean.avatar).toBe('pilot');
+    expect(clean.accent).toBe('#ffaa00');
+    expect(clean.tagline).toBe('Wall engineer & lava fan');
+    expect(clean.stats).toMatchObject({ level: 12, maxWave: 40, totalKills: 500, victories: 3, achievements: 5, wavesCleared: 0 });
+    // Unknown avatars/URLs fall back to the default preset; valid bounded image thumbnails survive.
+    for (const bad of ['hacker', 'javascript:alert(1)', 'https://evil.example/x.png', 'data:text/html;base64,AAAA', 'data:image/svg+xml;base64,AAAA']) {
+      expect(sanitizePlayerCard({ username: 'X', avatar: bad }).avatar).toBe('default');
+    }
+    const img = `data:image/png;base64,${'A'.repeat(64)}`;
+    expect(sanitizePlayerCard({ username: 'X', avatar: img }).avatar).toBe(img);
+    expect(sanitizePlayerCard({ username: 'X', avatar: `data:image/png;base64,${'A'.repeat(LOBBY_LIMITS.avatarDataUrlMax)}` }).avatar).toBe('default');
+    // Overlong values are bounded and missing fields get safe defaults.
+    const long = sanitizePlayerCard({ username: 'N'.repeat(80), tagline: 'T'.repeat(200), accent: 'red' });
+    expect(long.username.length).toBe(LOBBY_LIMITS.usernameMax);
+    expect(long.tagline.length).toBe(LOBBY_LIMITS.taglineMax);
+    expect(long.accent).toBe('#6fe7ff');
+    expect(long.stats.level).toBe(0);
+    expect(PRESET_AVATARS.length).toBeGreaterThan(4);
+  });
+
+  it('applies host lobby settings with clamping, mod sanitization and revision increments', () => {
+    const base = createLobbySettings('ABC12', rules(), { name: 'Starting Lobby' });
+    expect(base).toMatchObject({ name: 'Starting Lobby', minLevel: 0, maxPlayers: 8, enabledMods: [], revision: 1 });
+    const patched = applyLobbySettingsInput(base, {
+      name: '  Night Shift  ',
+      rules: { startingCredits: 999999, baseHealth: 50, totalWaves: 99, enemyScaling: 9, aircraftEnabled: true, seed: 777 },
+      enabledMods: ['community:alpha', 'community:alpha', 'bad id!', 'custom:tower-1'],
+      minLevel: 5000,
+      maxPlayers: 99,
+    });
+    expect(patched.name).toBe('Night Shift');
+    expect(patched.rules.startingCredits).toBe(5000); // clamped to CUSTOM_LIMITS
+    expect(patched.rules.baseHealth).toBe(500); // clamped to minimum
+    expect(patched.rules.totalWaves).toBe(50); // clamped to max
+    expect(patched.rules.enemyScaling).toBe(1.5); // clamped to max
+    expect(patched.rules.aircraftEnabled).toBe(true);
+    expect(patched.rules.seed).toBe(777);
+    expect(patched.enabledMods).toEqual(['community:alpha', 'custom:tower-1']);
+    expect(patched.minLevel).toBe(LOBBY_LIMITS.minLevelMax);
+    expect(patched.maxPlayers).toBe(LOBBY_LIMITS.maxPlayersMax);
+    expect(patched.revision).toBe(base.revision + 1);
+    // Malformed patches do not crash and preserve previous values.
+    const unchanged = applyLobbySettingsInput(patched, null);
+    expect(unchanged.name).toBe('Night Shift');
+    expect(unchanged.minLevel).toBe(patched.minLevel);
+    expect(unchanged.revision).toBe(patched.revision + 1);
+  });
+
+  it('parses lobby chat, card updates, settings patches and start messages strictly', () => {
+    expect(parseClientMessage({ type: 'lobbyChat', text: '  hello lobby  ', kind: 'preset' })).toEqual({ type: 'lobbyChat', text: 'hello lobby', kind: 'preset' });
+    expect(parseClientMessage({ type: 'lobbyChat', text: '   ' })).toBeNull();
+    expect(parseClientMessage({ type: 'lobbyChat', text: 'x'.repeat(500) })).toMatchObject({ text: 'x'.repeat(LOBBY_LIMITS.chatMax), kind: 'text' });
+    expect(parseClientMessage({ type: 'updateLobby', settings: 'nope' })).toBeNull();
+    expect(parseClientMessage({ type: 'updateLobby', settings: { name: 'X', maxPlayers: 4 } })).toMatchObject({ type: 'updateLobby', settings: { name: 'X', maxPlayers: 4 } });
+    expect(parseClientMessage({ type: 'updateCard', card: { username: 'Nova', avatar: 'raider', accent: '#ffb648', tagline: 'hi', stats: { level: 3 } } })).toMatchObject({
+      type: 'updateCard',
+      card: { username: 'Nova', avatar: 'raider', accent: '#ffb648', stats: { level: 3 } },
+    });
+    expect(parseClientMessage({ type: 'updateCard', card: null })).toBeNull();
+    expect(parseClientMessage({ type: 'startGame' })).toEqual({ type: 'startGame' });
+    const welcome = parseServerMessage({
+      type: 'welcome',
+      version: PROTOCOL_VERSION,
+      roomId: 'ROOM1',
+      playerId: 'p1',
+      phase: 'lobby',
+      rules: rules(),
+      players: [{ id: 'p1', name: 'Host', host: true, card: cardFor('Host', 2) }],
+      lobby: {
+        id: 'ROOM1',
+        name: 'Test',
+        hostId: 'p1',
+        phase: 'lobby',
+        settings: { name: 'Test', rules: rules(), enabledMods: ['community:alpha'], minLevel: 1, maxPlayers: 4, revision: 2 },
+        players: [{ id: 'p1', name: 'Host', host: true, card: cardFor('Host', 2) }],
+        chat: [{ id: 'c1', playerId: null, name: '', accent: '#9fb3c8', text: 'Host joined the lobby', kind: 'system', ts: 5 }],
+        createdAt: 100,
+      },
+      snapshotRateHz: 20,
+    });
+    expect(welcome).toMatchObject({ type: 'welcome', phase: 'lobby', roomId: 'ROOM1', lobby: { settings: { minLevel: 1, maxPlayers: 4 } } });
+    if (welcome?.type === 'welcome') expect(welcome.lobby.chat[0].kind).toBe('system');
+    const start = parseServerMessage({ type: 'gameStart', rules: rules({ seed: 99 }), lobby: { id: 'ROOM1', name: 'Test', hostId: 'p1', phase: 'playing', settings: { name: 'Test', rules: rules(), enabledMods: [], minLevel: 0, maxPlayers: 8, revision: 3 }, players: [], chat: [], createdAt: 1 } });
+    expect(start).toMatchObject({ type: 'gameStart', rules: { seed: 99 }, lobby: { phase: 'playing' } });
+  });
+});
+
+describe('pre-game lobby authority', () => {
+  function setup() {
+    const manager = new RoomManager({ snapshotRateHz: 20, now: () => 1000 });
+    const hostMsgs: ServerMessage[] = [];
+    const guestMsgs: ServerMessage[] = [];
+    const hostPeer = { id: 'host', send: (m: ServerMessage) => hostMsgs.push(m) };
+    const created = manager.connect(hostPeer, {
+      type: 'join',
+      version: PROTOCOL_VERSION,
+      create: { rules: rules(), name: 'Host Lobby', settings: { maxPlayers: 4, minLevel: 0, enabledMods: [] } },
+      player: { name: 'Host', card: cardFor('Host', 5) },
+    });
+    expect(created.ok).toBe(true);
+    const room = created.room!;
+    return { manager, room, hostPeer, hostMsgs, guestMsgs };
+  }
+
+  it('opens rooms in the lobby phase, applies host-only settings and broadcasts lobby updates', () => {
+    const { manager, room, hostMsgs } = setup();
+    expect(room.phase).toBe('lobby');
+    expect(room.settings.name).toBe('Host Lobby');
+    const welcome = hostMsgs.find((m) => m.type === 'welcome') as Extract<ServerMessage, { type: 'welcome' }>;
+    expect(welcome.phase).toBe('lobby');
+    expect(welcome.lobby.players[0]).toMatchObject({ name: 'Host', host: true, card: { stats: { level: 5 } } });
+    expect(hostMsgs.some((m) => m.type === 'state')).toBe(false);
+
+    // Non-host cannot change settings.
+    const guest = manager.connect({ id: 'guest', send: (m) => guestMsgsPush(m) }, { type: 'join', version: PROTOCOL_VERSION, roomId: room.id, player: { name: 'Guest', card: cardFor('Guest', 3) } });
+    expect(guest.ok).toBe(true);
+    function guestMsgsPush(_m: ServerMessage) {
+      // guest message capture handled by dedicated test below
+    }
+    const before = room.settings.revision;
+    room.handleClientMessage('guest', { type: 'updateLobby', settings: { name: 'Hijacked', minLevel: 99 } });
+    expect(room.settings.name).toBe('Host Lobby');
+    expect(room.settings.revision).toBe(before);
+
+    // Host applies rules, generation seed, mods, level gate and max players.
+    room.handleClientMessage('host', {
+      type: 'updateLobby',
+      settings: {
+        name: 'Night Ops',
+        rules: { presetId: 'custom', presetName: 'Custom Rules', startingCredits: 1400, baseHealth: 3200, totalWaves: 22, aircraftEnabled: true, enemyScaling: 1.2, seed: 424242 },
+        enabledMods: ['community:alpha', 'custom:beta'],
+        minLevel: 3,
+        maxPlayers: 3,
+      },
+    });
+    expect(room.settings).toMatchObject({
+      name: 'Night Ops',
+      enabledMods: ['community:alpha', 'custom:beta'],
+      minLevel: 3,
+      maxPlayers: 3,
+      revision: before + 1,
+      rules: { startingCredits: 1400, baseHealth: 3200, totalWaves: 22, aircraftEnabled: true, enemyScaling: 1.2, seed: 424242 },
+    });
+    const lobbyMsg = [...hostMsgs].reverse().find((m) => m.type === 'lobby') as Extract<ServerMessage, { type: 'lobby' }>;
+    expect(lobbyMsg.lobby.settings.name).toBe('Night Ops');
+    expect(lobbyMsg.lobby.players.map((p) => p.name)).toEqual(['Host', 'Guest']);
+  });
+
+  it('enforces level gating, capacity, auto-join and host migration', () => {
+    const { manager, room } = setup();
+    room.handleClientMessage('host', { type: 'updateLobby', settings: { minLevel: 5, maxPlayers: 2 } });
+    // Too-low level player is refused with a clear level_gate reason.
+    const lowMsgs: ServerMessage[] = [];
+    const low = manager.connect({ id: 'low', send: (m) => lowMsgs.push(m) }, {
+      type: 'join',
+      version: PROTOCOL_VERSION,
+      roomId: room.id,
+      player: { name: 'Rookie', card: cardFor('Rookie', 4) },
+    });
+    expect(low.ok).toBe(false);
+    expect(low.code).toBe('level_gate');
+    expect(low.reason).toMatch(/requires level 5\+/);
+    expect(room.players.size).toBe(1);
+
+    // Level 5+ joins by room code.
+    const kept: ServerMessage[] = [];
+    const ok = manager.connect({ id: 'vet', send: (m) => kept.push(m) }, {
+      type: 'join',
+      version: PROTOCOL_VERSION,
+      roomId: room.id,
+      player: { name: 'Veteran', card: cardFor('Veteran', 5) },
+    });
+    expect(ok.ok).toBe(true);
+    expect(room.players.size).toBe(2);
+    // Room is full at maxPlayers=2.
+    const full = manager.connect({ id: 'extra', send: () => undefined }, {
+      type: 'join',
+      version: PROTOCOL_VERSION,
+      roomId: room.id,
+      player: { name: 'Extra', card: cardFor('Extra', 9) },
+    });
+    expect(full).toMatchObject({ ok: false, code: 'room_full' });
+
+    // Joining with only IP:port (no room code) auto-joins the first open lobby once a seat is free.
+    const room2 = new GameRoom('ROOM2', rules(), { snapshotRateHz: 20 });
+    room2.addPlayer({ id: 'h2', name: 'Host2', card: cardFor('Host2', 1), send: () => undefined });
+    const openManager = new RoomManager({ snapshotRateHz: 20 });
+    openManager.rooms.set('ROOM2', room2);
+    const auto = openManager.connect({ id: 'walker', send: () => undefined }, {
+      type: 'join',
+      version: PROTOCOL_VERSION,
+      player: { name: 'Walker', card: cardFor('Walker', 2) },
+    });
+    expect(auto.ok).toBe(true);
+    expect(auto.room?.id).toBe('ROOM2');
+    expect(auto.room?.players.has('walker')).toBe(true);
+    // Auto-join also respects level gating and reports it.
+    room2.handleClientMessage('h2', { type: 'updateLobby', settings: { minLevel: 10 } });
+    const blocked = openManager.connect({ id: 'walker2', send: () => undefined }, {
+      type: 'join',
+      version: PROTOCOL_VERSION,
+      player: { name: 'Walker2', card: cardFor('Walker2', 2) },
+    });
+    expect(blocked).toMatchObject({ ok: false, code: 'level_gate' });
+
+    // When the host leaves the lobby the next player becomes host and inherits controls.
+    const hostMsgs: ServerMessage[] = [];
+    manager.registerPeer({ id: 'vet', send: (m) => hostMsgs.push(m) });
+    manager.disconnect('host');
+    expect(room.players.size).toBe(1);
+    expect(room.lobbyState().hostId).toBe('vet');
+    expect(room.players.get('vet')?.host).toBe(true);
+    room.handleClientMessage('vet', { type: 'updateLobby', settings: { name: 'Veteran Lobby', maxPlayers: 4 } });
+    expect(room.settings.name).toBe('Veteran Lobby');
+    expect(room.lobbyState().players[0]).toMatchObject({ name: 'Veteran', host: true });
+  });
+
+  it('supports lobby chat (text + presets), player card updates and system notices', () => {
+    const { manager, room, hostMsgs } = setup();
+    const guestMsgs: ServerMessage[] = [];
+    const guest = manager.connect({ id: 'guest', send: (m) => guestMsgs.push(m) }, {
+      type: 'join',
+      version: PROTOCOL_VERSION,
+      roomId: room.id,
+      player: { name: 'Guest', card: cardFor('Guest', 2) },
+    });
+    expect(guest.ok).toBe(true);
+
+    // Raw JSON client message through the manager boundary (trimming/length enforcement).
+    manager.handleClientMessage('guest', JSON.stringify({ type: 'lobbyChat', text: '  hello from guest  ' }));
+    manager.handleClientMessage('host', JSON.stringify({ type: 'lobbyChat', text: PRESET_CHAT_MESSAGES[0], kind: 'preset' }));
+    manager.handleClientMessage('guest', JSON.stringify({ type: 'lobbyChat', text: 'x'.repeat(500) }));
+    manager.handleClientMessage('guest', JSON.stringify({ type: 'lobbyChat', text: '   ' })); // rejected by parser
+    const chat = room.lobbyState().chat;
+    const guestHello = chat.find((m) => m.text === 'hello from guest');
+    expect(guestHello).toMatchObject({ playerId: 'guest', name: 'Guest', kind: 'text' });
+    const preset = chat.find((m) => m.text === PRESET_CHAT_MESSAGES[0]);
+    expect(preset).toMatchObject({ playerId: 'host', name: 'Host', kind: 'preset' });
+    expect(chat.some((m) => m.kind === 'system' && /Guest joined the lobby/.test(m.text))).toBe(true);
+    expect(chat.filter((m) => m.text.startsWith('x')).every((m) => m.text.length === LOBBY_LIMITS.chatMax)).toBe(true);
+    const lastLobby = [...guestMsgs].reverse().find((m) => m.type === 'lobby') as Extract<ServerMessage, { type: 'lobby' }>;
+    expect(lastLobby.lobby.chat.some((m) => m.text === 'hello from guest')).toBe(true);
+
+    // Player card update: username, avatar, accent, tagline and self-reported stats propagate.
+    const updated = sanitizePlayerCard({ username: 'Nova', avatar: 'ranger', accent: '#b388ff', tagline: 'Lava enjoyer', stats: { ...cardFor('Nova', 7).stats } });
+    manager.handleClientMessage('guest', JSON.stringify({ type: 'updateCard', card: updated }));
+    expect(room.players.get('guest')?.card).toMatchObject({ username: 'Nova', avatar: 'ranger', accent: '#b388ff', tagline: 'Lava enjoyer' });
+    expect(room.lobbyState().players.find((p) => p.id === 'guest')?.card.stats.level).toBe(7);
+    expect(room.lobbyState().chat.some((m) => m.kind === 'system' && m.text.includes('Guest is now Nova'))).toBe(true);
+    const broadcast = [...hostMsgs].reverse().find((m) => m.type === 'lobby') as Extract<ServerMessage, { type: 'lobby' }>;
+    expect(broadcast.lobby.players.find((p) => p.id === 'guest')?.name).toBe('Nova');
+  });
+
+  it('lets the host start solo or with everyone using final settings, then rejects actions before start and joins after start', () => {
+    // Host starts solo with no other players connected.
+    const soloManager = new RoomManager({ snapshotRateHz: 20 });
+    const soloMsgs: ServerMessage[] = [];
+    const created = soloManager.connect({ id: 'solo', send: (m) => soloMsgs.push(m) }, {
+      type: 'join',
+      version: PROTOCOL_VERSION,
+      create: { rules: rules() },
+      player: { name: 'Solo', card: cardFor('Solo', 1) },
+    });
+    const soloRoom = created.room!;
+    // Action before start is rejected.
+    const early = soloRoom.applyActionFrom('solo', 1, { type: 'startWave' });
+    expect(early.ok).toBe(false);
+    expect(early.reason).toMatch(/lobby/i);
+    // Settings that are applied in the same ordered stream as startGame are used for the fresh simulation.
+    expect(soloRoom.updateLobbyFrom('solo', { rules: { ...rules(), startingCredits: 1600, totalWaves: 7, seed: 555111, aircraftEnabled: true }, enabledMods: ['community:alpha'] })).toBe(true);
+    expect(soloRoom.startGameFrom('solo')).toBe(true);
+    expect(soloRoom.phase).toBe('playing');
+    expect(soloRoom.players.size).toBe(1); // solo start allowed
+    expect(soloRoom.sim.rules).toMatchObject({ startingCredits: 1600, totalWaves: 7, seed: 555111, aircraftEnabled: true, enabledMods: ['community:alpha'] });
+    expect(soloMsgs.some((m) => m.type === 'gameStart')).toBe(true);
+    expect(soloMsgs.some((m) => m.type === 'state')).toBe(true);
+    // Base placement works after start; game start message carries the same rules.
+    const startMsg = soloMsgs.find((m) => m.type === 'gameStart') as Extract<ServerMessage, { type: 'gameStart' }>;
+    expect(startMsg.rules).toMatchObject({ startingCredits: 1600, totalWaves: 7, seed: 555111, enabledMods: ['community:alpha'] });
+    expect(soloRoom.applyActionFrom('solo', 2, { type: 'foundBase', x: -2, y: -2 }).ok).toBe(true);
+
+    // Host + guest start: both get gameStart/state and a late join is refused.
+    const { manager, room, hostMsgs, guestMsgs } = setup();
+    expect(manager.connect({ id: 'guest', send: (m) => guestMsgs.push(m) }, { type: 'join', version: PROTOCOL_VERSION, roomId: room.id, player: { name: 'Guest', card: cardFor('Guest', 2) } }).ok).toBe(true);
+    room.handleClientMessage('guest', { type: 'startGame' }); // not host
+    expect(room.phase).toBe('lobby');
+    room.handleClientMessage('host', { type: 'updateLobby', settings: { rules: { ...rules(), seed: 8888, startingCredits: 1200 }, minLevel: 2, maxPlayers: 2 } });
+    room.handleClientMessage('host', { type: 'startGame' });
+    expect(room.phase).toBe('playing');
+    expect(guestMsgs.some((m) => m.type === 'gameStart')).toBe(true);
+    const guestStart = guestMsgs.find((m) => m.type === 'gameStart') as Extract<ServerMessage, { type: 'gameStart' }>;
+    expect(guestStart.rules).toMatchObject({ seed: 8888, startingCredits: 1200 });
+    expect(room.sim.rules).toMatchObject({ seed: 8888, startingCredits: 1200 });
+    const late = manager.connect({ id: 'late', send: () => undefined }, { type: 'join', version: PROTOCOL_VERSION, roomId: room.id, player: { name: 'Late', card: cardFor('Late', 9) } });
+    expect(late).toMatchObject({ ok: false, code: 'in_progress' });
+    expect(hostMsgs.some((m) => m.type === 'state')).toBe(true);
+  });
+});
+
+describe('remote controller lobby flow', () => {
+  it('synchronizes settings, chat, player cards and the game start between host and client', async () => {
+    const manager = new RoomManager({ snapshotRateHz: 20 });
+    const host = attachController(manager, 'h1', {
+      rules: rules(),
+      network: { url: 'memory://lobby', createRules: rules(), createSettings: { name: 'Client Test', maxPlayers: 4, minLevel: 0, enabledMods: [] }, playerName: 'HostUser', playerCard: cardFor('HostUser', 6) },
+    });
+    await flush();
+    expect(host.connection()).toMatchObject({ status: 'connected', phase: 'lobby' });
+    expect(host.connection()?.lobby?.name).toBe('Client Test');
+    const roomId = host.connection()!.roomId!;
+
+    const guest = attachController(manager, 'g1', {
+      rules: rules(),
+      network: { url: 'memory://lobby', roomId, playerName: 'GuestUser', playerCard: cardFor('GuestUser', 2) },
+    });
+    await flush();
+    expect(guest.connection()).toMatchObject({ status: 'connected', phase: 'lobby' });
+    const lobby0 = guest.connection()?.lobby as LobbyState;
+    expect(lobby0.players.map((p) => p.name)).toEqual(['HostUser', 'GuestUser']);
+    expect(lobby0.players.find((p) => p.id === 'h1')?.host).toBe(true);
+    // No gameplay action is accepted before the host starts.
+    expect(guest.dispatch({ type: 'startWave' }).ok).toBe(false);
+
+    // Host updates settings; both clients converge on the normalized values.
+    expect(host.updateLobbySettings({ name: 'Friday Night', rules: { ...rules(), startingCredits: 1500, seed: 31337, totalWaves: 12 }, enabledMods: ['community:alpha'], minLevel: 2, maxPlayers: 2 })).toBe(true);
+    await flush();
+    expect(guest.connection()?.lobby?.name).toBe('Friday Night');
+    expect(guest.connection()?.lobby?.settings.rules.seed).toBe(31337);
+    expect(guest.connection()?.lobby?.settings.enabledMods).toEqual(['community:alpha']);
+    expect(host.connection()?.lobby?.settings.rules.startingCredits).toBe(1500);
+    // Non-host settings attempts are ignored by the authority and surface an error without disconnecting.
+    expect(guest.updateLobbySettings({ name: 'Nope' })).toBe(true);
+    await flush();
+    expect(host.connection()?.lobby?.name).toBe('Friday Night');
+    expect(guest.connection()?.status).toBe('connected');
+
+    // Chat and preset messages.
+    expect(guest.sendLobbyChat('Hello from the guest')).toBe(true);
+    expect(host.sendLobbyChat(PRESET_CHAT_MESSAGES[1], 'preset')).toBe(true);
+    await flush();
+    expect(host.connection()?.lobby?.chat.some((m) => m.text === 'Hello from the guest' && m.name === 'GuestUser')).toBe(true);
+    expect(guest.connection()?.lobby?.chat.some((m) => m.text === PRESET_CHAT_MESSAGES[1] && m.kind === 'preset' && m.name === 'HostUser')).toBe(true);
+
+    // Guest edits card; host sees the card + stats.
+    const newCard = sanitizePlayerCard({ username: 'Field Guest', avatar: 'medic', accent: '#ffb648', tagline: 'Frontline repairs', stats: cardFor('Field Guest', 4).stats });
+    expect(guest.updatePlayerCard(newCard)).toBe(true);
+    await flush();
+    const seen = host.connection()?.lobby?.players.find((p) => p.id === 'g1');
+    expect(seen).toMatchObject({ name: 'Field Guest', card: { avatar: 'medic', accent: '#ffb648', tagline: 'Frontline repairs', stats: { level: 4 } } });
+
+    // Only the host can start; both transition and receive state.
+    expect(guest.startGame()).toBe(true); // sent, rejected by server
+    await flush();
+    expect(host.connection()?.phase).toBe('lobby');
+    expect(guest.connection()?.phase).toBe('lobby');
+    expect(host.startGame()).toBe(true);
+    await flush();
+    expect(host.connection()?.phase).toBe('playing');
+    expect(guest.connection()?.phase).toBe('playing');
+    expect(host.connection()?.lobby?.phase).toBe('playing');
+    // Lobby-only messages are refused once the game is running and local send helpers become no-ops.
+    expect(host.sendLobbyChat('too late')).toBe(false);
+    expect(host.updateLobbySettings({ name: 'Nope' })).toBe(false);
+    expect(guest.startGame()).toBe(false);
+    // Gameplay starts with the host's final rules and works.
+    expect(guest.sim.rules).toMatchObject({ startingCredits: 1500, seed: 31337, totalWaves: 12 });
+    expect(host.dispatch({ type: 'foundBase', x: -2, y: -2 }).ok).toBe(true);
+    await flush();
+    expect(guest.sim.getBase()).toMatchObject({ x: -2, y: -2 });
+    guest.dispose();
+    host.dispose();
+  });
+
+  it('reports level-gate rejection to a client trying to join a gated lobby', async () => {
+    const manager = new RoomManager({ snapshotRateHz: 20 });
+    const host = attachController(manager, 'h2', {
+      rules: rules(),
+      network: { url: 'memory://gate', createRules: rules(), createSettings: { minLevel: 8, maxPlayers: 4 }, playerName: 'Host', playerCard: cardFor('Host', 10) },
+    });
+    await flush();
+    const roomId = host.connection()!.roomId!;
+    const low = attachController(manager, 'g2', {
+      rules: rules(),
+      network: { url: 'memory://gate', roomId, playerName: 'Rookie', playerCard: cardFor('Rookie', 3) },
+    });
+    await flush();
+    expect(low.connection()?.status).toBe('error');
+    expect(low.connection()?.error).toMatch(/Level gate.*requires level 8\+/);
+    expect(low.connection()?.lobby).toBeNull();
+    low.dispose();
+    host.dispose();
+  });
+});

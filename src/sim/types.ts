@@ -23,7 +23,10 @@ export interface GameRules {
   aircraftEnabled: boolean;
   /** Enemy health/damage scaling multiplier (0.7 - 1.5). */
   enemyScaling: number;
+  /** World generation / RNG seed. */
   seed: number;
+  /** Mod ids enabled for this match by the multiplayer host (optional; core-only when absent). */
+  enabledMods?: string[];
 }
 
 // ---------------------------------------------------------------------------

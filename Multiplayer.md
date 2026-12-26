@@ -1,0 +1,247 @@
+# FRONTIER Multiplayer
+
+FRONTIER multiplayer uses two independently deployed pieces:
+
+1. **The web app** — always played from the static site (**https://frontier-td.github.io/** in production, or the local Vite dev server during development).
+2. **The game server** — a standalone authoritative WebSocket server that you run on its own (`npm run server`). It does not host the web app; it only runs rooms, the shared simulation, `/health` and `/rooms`.
+
+The server has **zero npm dependencies** (Node built-ins only). It opens a pre-game **lobby** where players join with a **player card** (username, avatar/image, accent, tagline and stats), chat with text or preset messages, and the host configures **rules, world generation seed, enabled mods, level gating and player capacity** before starting the shared match (solo or with everyone in the lobby).
+
+---
+
+## 1. Run the game server
+
+Requirements: Node.js 22+ on the host machine.
+
+```bash
+npm install                 # first time only
+npm run server              # bundle server/dist/server.mjs and start it on :8787
+```
+
+Other server commands:
+
+```bash
+npm run server:build        # rebuild server/dist/server.mjs only
+npm run server:start        # start the already-built server
+PORT=9000 npm run server    # custom port
+HOST=127.0.0.1 npm run server  # bind loopback only
+```
+
+The server prints its endpoints on startup:
+
+```text
+FRONTIER multiplayer server listening on 0.0.0.0:8787 (ws)
+  WebSocket endpoint:  ws://localhost:8787/ws
+  LAN endpoint:        ws://192.168.1.20:8787/ws   (address to enter: 192.168.1.20:8787 or ws://192.168.1.20:8787/ws)
+  Health / open rooms: http://localhost:8787/health  ·  http://localhost:8787/rooms
+  Web app:             https://frontier-td.github.io/  (Multiplayer -> Community)
+```
+
+Environment variables:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `PORT` | `8787` | Listening port for HTTP + WebSocket |
+| `HOST` | `0.0.0.0` | Bind address |
+| `TLS_CERT` | unset | Path to a PEM certificate; when set with `TLS_KEY`, serves `https://` + `wss://` directly |
+| `TLS_KEY` | unset | Path to the matching PEM private key |
+
+### HTTPS web app + `wss://` (important)
+
+The production web app is served over **HTTPS**. Browsers block an HTTPS page from opening a plain `ws://` connection (**mixed content**). Therefore a server address entered in **https://frontier-td.github.io/** must be **`wss://`**.
+
+Choose one of these options to get a `wss://` endpoint:
+
+#### Option A — TLS tunnel (quickest, no certificate work)
+
+Run the plain server locally and put any TLS-terminating tunnel in front of it. For example with Cloudflare Tunnel (`cloudflared`):
+
+```bash
+npm run server
+# in a second terminal:
+cloudflared tunnel --url http://localhost:8787
+```
+
+`cloudflared` prints a public `https://<name>.trycloudflare.com` URL. In the web app enter its secure WebSocket form:
+
+```text
+wss://<name>.trycloudflare.com
+```
+
+(Entering `https://<name>.trycloudflare.com` also works — the game converts `https://` to `wss://` and `http://` to `ws://`.) Any other tunnel/reverse proxy that forwards WebSocket upgrades works the same way.
+
+#### Option B — Direct TLS on the server
+
+Provide a certificate that client browsers trust (a public-CA certificate for a domain, or a certificate whose issuing CA is installed as trusted on every client device):
+
+```bash
+TLS_CERT=/path/to/fullchain.pem TLS_KEY=/path/to/privkey.pem npm run server
+```
+
+The server then listens with `https://` + `wss://` on the same port. Enter `wss://<host-or-ip>:<port>/ws` (or `<host-or-ip>:<port>` when the server is on `wss`; prefix with `wss://` explicitly if needed) in the web app. Self-signed certificates that clients have not trusted will be rejected by the browser.
+
+#### Local development without TLS
+
+For local development only, the Vite dev page runs on `http://localhost:5173` (or `--port 5199`), so plain `ws://localhost:8787` is allowed there. Production play from `https://frontier-td.github.io/` always needs `wss://`.
+
+---
+
+## 2. Host a lobby from the web app
+
+1. Open **https://frontier-td.github.io/** (or the local dev page).
+2. Open the mode selector and choose **Multiplayer → Community**.
+3. **Server address**:
+   - Hosting on the same computer as the browser: keep `ws://localhost:8787` and run `npm run server`.
+   - Hosting on another computer or playing from the HTTPS site: use your **`wss://` address** (TLS tunnel or direct TLS, see above).
+4. Press **Host Match**. The browser enters the simple **Pre-game lobby** as host.
+5. Share the **room code** shown in the header (copy button) — or, when only one live lobby is open, players can join with just the server address.
+6. Use the three menu buttons at the bottom to open focused sheets:
+   - **Lobby chat** — text chat, preset messages.
+   - **Your card** — username, avatar preset or uploaded image, accent color, tagline, stats refresh.
+   - **Match settings** — host controls (rules, world generation seed, enabled mods, join rules); non-hosts see this sheet read-only.
+7. Press **Start game**. It works solo: with one player in the lobby the button says “Solo — start now”.
+
+---
+
+## 3. Join from another device / browser
+
+1. Open **https://frontier-td.github.io/** on the second device (the web app always runs there; nothing needs to be installed or loaded from the game server).
+2. Switch to **Multiplayer → Community**.
+3. Enter the server address:
+   - `wss://<your-tunnel-or-domain>` for an HTTPS page (recommended/production), or
+   - `<host-ip>:<port>` / `ws://<host-ip>:8787` only when the page itself is HTTP (local dev). Browsers block `ws://` from the HTTPS site.
+   - Accepted forms: `wss://host/ws`, `wss://host`, `https://host`, `ws://host:8787`, `host:8787` (converted to `ws://host:8787`).
+4. **Room code (optional)**:
+   - Enter the 5-character code from the host's lobby header to join that specific lobby.
+   - Leave blank to auto-join the first live lobby on that server that has space and passes your level gate.
+5. Press **Join lobby**. You enter the same pre-game lobby:
+   - **Lobby chat** sheet: text chat + one-tap preset messages.
+   - **Your card** sheet: set username, choose a preset avatar or upload an image (cropped to a 96×96 JPEG thumbnail), pick an accent color, add a tagline, and press **Save & send card**. **Refresh stats** re-sends your latest local stats.
+   - Wait for the host to press **Start game**. Everyone transitions to the shared deployment screen and commands the same base, credits, defences and waves.
+
+The last server address is remembered in `localStorage` (`frontier-mp-server-v1`). Edit the field to change it.
+
+### Joining is pre-game only
+
+Rooms open in the `lobby` phase. Once the host starts the match, new joins are refused with “This match is already in progress — wait for the host to open a new lobby”. If a member leaves the lobby, host ownership passes to the next player, who then controls settings and can start. If the host leaves during a match, the next connected player becomes host.
+
+---
+
+## 4. Pre-game lobby details
+
+### Match settings (host controls)
+
+The host edits a draft in the **Match settings** sheet and presses **Apply settings** / **Apply & close**; the server clamps and broadcasts the settings to every player. Pressing **Start game** with unsaved settings applies the draft automatically before starting.
+
+- **Rules preset** — Recruit, Commander, Veteran or Sky Marshal.
+- **Starting credits** (200–5000), **base health** (500–10000), **total waves** (1–50, or **0 = endless**), **enemy scaling** (0.7–1.5).
+- **Aircraft operations** — opt-in Airbase/interceptors/enemy bombers; Runways/jets are always available regardless.
+- **World generation** — numeric **generation seed** (0–4294967295) with a **Randomize** button. The seed drives terrain, biomes, formations, deposits and route preferences; all players receive the same world.
+- **Enabled mods** — lists mods installed in the host's browser and stores selected mod ids in the lobby and final `GameRules.enabledMods`.
+  - **Limitation:** the standalone server bundles FRONTIER's core content. The enabled-mods list is advertised and carried into the rules, but automatic mod-package upload/sync from a browser to the server is not implemented yet; keep the same mods installed on every client and in the server bundle for modded content to be playable. Core play works out of the box.
+- **Minimum player level** — level gating (0–999). Players whose card level is below this value are refused when joining with a clear `Level gate: this server requires level N+` message. `0` disables gating. Existing members are not removed if the gate is raised later.
+- **Max players** — 1–8. Extra joins receive “Room is full”.
+- **Solo start** — the host can start immediately with no other players connected.
+
+### Lobby chat and preset messages
+
+- Free text up to 240 characters; the room keeps the last 100 messages and new joiners receive the history. Enter or **Send** submits.
+- Preset message chips: `Ready!`, `Start when you are ready`, `Give me a moment`, `I will build the defences`, `Please cover the left flank`, `Good luck!`, `GG`. They are stored with `kind: 'preset'` and styled as chips in the chat log.
+- System notices (joined/left, username changed, host changed, settings updated, match started) appear inline.
+- Chat is lobby-only.
+
+### Player cards
+
+Each roster entry shows the player's card; stats are also carried on the wire:
+
+- **Username** (1–24 characters) — also the in-room player name.
+- **Avatar** — 8 built-in presets (Recruit, Pilot, Vanguard, Ranger, Sentinel, Medic, Technician, Raider) or an uploaded image compressed locally to a 96×96 JPEG data URL (max 60,000 characters). The server accepts only presets or bounded `data:image/(png|jpeg|webp);base64,…` thumbnails and falls back to `default` otherwise.
+- **Accent color** — `#rrggbb`, used on the roster and chat name.
+- **Tagline** — up to 60 characters.
+- **Stats** — level, XP progress, total XP earned, research points, waves cleared, highest wave, total kills, boss kills, victories, defeats, play time and achievements unlocked, collected from the local progression profile and lifelong service record when joining, saving the card, or pressing **Refresh stats**.
+
+Cards and stats are **self-reported by each browser** (no accounts/authentication/verification). Level gating and displayed stats therefore rely on honest clients; use this for community/friend play rather than ranked competition.
+
+---
+
+## 5. Server API and lifecycle
+
+### HTTP endpoints
+
+| Path | Purpose |
+| --- | --- |
+| `/health` | JSON status: `{ ok, service, protocol, uptimeMs, rooms }` with each room's id, name, phase, players, maxPlayers, minLevel, host name, tick, wave, status, enabledMods. |
+| `/rooms` | JSON `{ ok, rooms }` listing live open lobbies (`phase === 'lobby'`, at least one player). |
+| `/ws` (or `/`) | WebSocket upgrade endpoint. |
+| `GET /` or `GET /ws` | JSON service info. |
+
+### Wire protocol (v2)
+
+Defined in `src/multiplayer/protocol.ts` and shared by the web app and server:
+
+- **Client → server:** `join`, `action`, `updateLobby`, `lobbyChat`, `updateCard`, `startGame`, `ping`.
+- **Server → client:** `welcome`, `lobby`, `gameStart`, `state`, `players`, `actionResult`, `error`, `pong`.
+- Every message is validated and clamped at the boundary (`parseClientMessage` / `parseServerMessage`): cards, chat text, settings, room codes, coordinates and actions.
+- `PROTOCOL_VERSION` is **2**; the web app and server must both be rebuilt/redeployed after protocol changes.
+
+### Room lifecycle
+
+1. **Create** — `join` with `create` rules/settings creates a room in the `lobby` phase and makes the sender host.
+2. **Join** — `join` with `roomId` (or with neither `roomId` nor `create` for auto-join) checks phase, capacity and the level gate, then attaches the player and broadcasts the lobby.
+3. **Lobby messages** — host updates settings, chat, player card updates and start are validated; accepted changes broadcast a complete `lobby` state.
+4. **Start** — host `startGame` builds final rules (lobby rules + enabled mods), constructs a fresh authoritative `Simulation`, switches the room to `playing`, sends `gameStart` and the first state snapshot.
+5. **Gameplay** — actions are validated/applied through `applyAction`; snapshots stream at 20 Hz with immediate broadcasts after accepted actions; clients run `RemoteController` and only render server state.
+6. **Disconnect/expiry** — leaving removes the player (host migrates); empty rooms stay for 120 seconds for reconnects and are then pruned.
+
+### Shared controller boundary
+
+- `LocalController` applies `PlayerAction`s directly to the local simulation (solo play unchanged).
+- `RemoteController` opens the WebSocket, sends the local player card, mirrors lobby state/phase through `ConnectionInfo`, sends lobby messages, and after `gameStart` sends actions as intents with optimistic shadow prediction reconciled by server snapshots. It never advances simulation time or saves locally.
+
+### Source map
+
+| File | Role |
+| --- | --- |
+| `server/index.ts` | Standalone HTTP/HTTPS server: `/health`, `/rooms`, WebSocket upgrade, optional TLS, LAN endpoint logging |
+| `server/ws.ts` | Minimal RFC 6455 WebSocket server (Node built-ins only) |
+| `scripts/build-server.mjs` | Vite SSR bundle of `server/index.ts` → `server/dist/server.mjs` |
+| `src/multiplayer/protocol.ts` | Protocol v2 types, sanitizers, URL normalization |
+| `src/multiplayer/authority.ts` | `GameRoom` / `RoomManager`: lobby, chat, cards, settings, start, simulation ticks |
+| `src/multiplayer/controller.ts` | `GameController`, `LocalController`, `RemoteController` |
+| `src/multiplayer/playerCard.ts` | Local card preferences, stats collection, image thumbnail compression |
+| `src/session.ts` | Game session with lobby control methods |
+| `src/ui/PreGameLobby/` | Simple lobby main screen + chat/card/settings sheets |
+| `src/ui/LobbyPlay/LobbyPlay.tsx` | Direct-connect server address, optional room code, Host Match / Join lobby |
+| `.github/workflows/` | Deploys the static web app to GitHub Pages |
+
+---
+
+## 6. Production deployment checklist
+
+- **Web app:** push to the repository; the GitHub Pages workflow runs tests, builds and deploys the static site. Nothing needs to be copied to the game server.
+- **Game server:** run `npm run server` on the host, or run `node server/dist/server.mjs` from a built checkout. Put a TLS tunnel/reverse proxy in front so browser clients on `https://frontier-td.github.io/` can connect with `wss://`, or configure `TLS_CERT`/`TLS_KEY`.
+- **Firewall:** allow inbound TCP on the listening port if clients connect across a local network or the internet; with a tunnel only the outbound tunnel connection is needed.
+- **Both sides:** keep the web app and server on the same `PROTOCOL_VERSION` (currently 2).
+
+---
+
+## 7. Troubleshooting
+
+| Symptom | Check |
+| --- | --- |
+| “Connecting to lobby…” never finishes on the HTTPS site | The page is HTTPS, so the address must be `wss://`. Plain `ws://` is blocked as mixed content. Use a TLS tunnel/reverse proxy or configure `TLS_CERT`/`TLS_KEY`; verify the server is running and reachable. |
+| Browser rejects certificate | Use a publicly trusted certificate/tunnel, or install your CA as trusted on the client device. Self-signed certificates that are not trusted fail the WebSocket handshake. |
+| Cannot connect across the local network | Check the host's LAN address and port, firewall rules for Node, network client isolation (guest networks often block peer connections), and use the matching address scheme (`wss` for HTTPS pages). |
+| “Level gate: this server requires level N+” | Host raised the minimum level. Earn levels or ask the host to lower the gate (0 disables it). |
+| “Room is full” | Host's max players is reached. |
+| “This match is already in progress” | Host has started; the room is no longer accepting lobby joins. |
+| Wrong server address remembered | Edit the Server field (persisted in `localStorage` key `frontier-mp-server-v1`). |
+| “Protocol mismatch” | Rebuild/redeploy both the web app and the server so both speak protocol v2. |
+| Port in use | Use `PORT=9000 npm run server` or stop the conflicting process. |
+| “No open lobby found” | No live lobby on that server is in the lobby phase with a free seat passing your level gate. Host a lobby or use the host's room code. |
+
+## 8. Scope and limitations
+
+- Implemented: standalone server, pre-game lobby, host rules/seed/mods/level gate/max players, solo or co-op start, lobby chat and preset messages, player cards with username/avatar/accent/tagline/stats, IP:port / WebSocket URL direct connect, authoritative shared simulation with the same controller interface as solo.
+- Not implemented: accounts/login, persistent server directory or official matchmaking, ranked/anti-cheat protection, in-game chat, late joining after start, server-side mod package sync, server-side verification of player-card stats.
+- Treat community servers as self-hosted friend/community play and terminate TLS properly for any network you do not control.

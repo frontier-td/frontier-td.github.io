@@ -12,11 +12,15 @@ import { Simulation } from '../sim/simulation';
 import type { GameRules, SaveGame, SerializedSim, SimEvent } from '../sim/types';
 import { applyAction, type ActionResult, type PlayerAction } from './actions';
 import {
+  createDefaultPlayerCard,
   parseServerMessage,
   PROTOCOL_VERSION,
+  sanitizePlayerCard,
   type ClientMessage,
   type ConnectionInfo,
+  type LobbySettingsInput,
   type NetworkOptions,
+  type PlayerCardInfo,
   type ServerMessage,
 } from './protocol';
 import { createWebSocketTransport, type GameTransport } from './transport';
@@ -39,6 +43,11 @@ export interface GameController {
   subscribe(listener: () => void): () => void;
   /** Connection status in client mode; null for local play. */
   connection(): ConnectionInfo | null;
+  /** Pre-game lobby controls (no-ops in local play). */
+  updateLobbySettings(settings: LobbySettingsInput): boolean;
+  sendLobbyChat(text: string, kind?: 'text' | 'preset'): boolean;
+  updatePlayerCard(card: PlayerCardInfo): boolean;
+  startGame(settings?: LobbySettingsInput): boolean;
   setRejectHandler(handler: (action: PlayerAction, result: ActionResult) => void): void;
   dispose(): void;
 }
@@ -82,6 +91,22 @@ export class LocalController implements GameController {
 
   connection(): ConnectionInfo | null {
     return null;
+  }
+
+  updateLobbySettings(_settings: LobbySettingsInput): boolean {
+    return false;
+  }
+
+  sendLobbyChat(_text: string, _kind?: 'text' | 'preset'): boolean {
+    return false;
+  }
+
+  updatePlayerCard(_card: PlayerCardInfo): boolean {
+    return false;
+  }
+
+  startGame(_settings?: LobbySettingsInput): boolean {
+    return false;
   }
 
   setRejectHandler(_handler: (action: PlayerAction, result: ActionResult) => void): void {
@@ -130,6 +155,8 @@ export class RemoteController implements GameController {
       playerId: null,
       status: 'connecting',
       players: [],
+      phase: null,
+      lobby: null,
     };
     this.transport = options.transport ?? createWebSocketTransport(options.network.url);
     this.transport.onOpen = () => this.sendJoin();
@@ -140,12 +167,23 @@ export class RemoteController implements GameController {
   }
 
   private sendJoin(): void {
+    const card = sanitizePlayerCard(
+      this.network.playerCard ?? createDefaultPlayerCard(this.network.playerName ?? 'DemoPlayer'),
+      this.network.playerName ?? 'Player',
+    );
     const message: ClientMessage = {
       type: 'join',
       version: PROTOCOL_VERSION,
       ...(this.network.roomId ? { roomId: this.network.roomId } : {}),
-      ...(this.network.createRules ? { create: { rules: this.network.createRules } } : {}),
-      player: { ...(this.network.playerName ? { name: this.network.playerName } : {}) },
+      ...(this.network.createRules
+        ? {
+            create: {
+              rules: this.network.createRules,
+              ...(this.network.createSettings ? { settings: this.network.createSettings } : {}),
+            },
+          }
+        : {}),
+      player: { name: card.username, card },
     };
     this.transport.send(JSON.stringify(message));
   }
@@ -186,7 +224,26 @@ export class RemoteController implements GameController {
         this.info.roomId = message.roomId;
         this.info.playerId = message.playerId;
         this.info.players = message.players;
+        this.info.phase = message.phase;
+        this.info.lobby = message.lobby;
         this.info.status = 'connected';
+        this.info.error = undefined;
+        this.notify();
+        break;
+      }
+      case 'lobby': {
+        this.info.roomId = message.lobby.id;
+        this.info.phase = message.lobby.phase;
+        this.info.lobby = message.lobby;
+        this.info.players = message.lobby.players;
+        this.info.error = undefined;
+        this.notify();
+        break;
+      }
+      case 'gameStart': {
+        this.info.phase = 'playing';
+        this.info.lobby = { ...message.lobby, phase: 'playing' };
+        this.info.players = message.lobby.players;
         this.info.error = undefined;
         this.notify();
         break;
@@ -266,10 +323,13 @@ export class RemoteController implements GameController {
 
   dispatch(action: PlayerAction): ActionResult {
     if (this.info.status !== 'connected' || !this.hasState) {
-      return {
-        ok: false,
-        reason: this.info.status === 'connecting' ? 'Connecting to server…' : this.info.error ?? 'Not connected to a server',
-      };
+      const reason =
+        this.info.phase === 'lobby'
+          ? 'Waiting in the lobby — the host must start the match first'
+          : this.info.status === 'connecting'
+            ? 'Connecting to server…'
+            : this.info.error ?? 'Not connected to a server';
+      return { ok: false, reason };
     }
     // Responsive prediction: validate/apply to the shadow state for immediate UI feedback.
     // The server remains authoritative; the next state snapshot overwrites this shadow.
@@ -308,7 +368,46 @@ export class RemoteController implements GameController {
   }
 
   connection(): ConnectionInfo {
-    return { ...this.info, players: [...this.info.players] };
+    return {
+      ...this.info,
+      players: [...this.info.players],
+      lobby: this.info.lobby
+        ? {
+            ...this.info.lobby,
+            settings: { ...this.info.lobby.settings, rules: { ...this.info.lobby.settings.rules }, enabledMods: [...this.info.lobby.settings.enabledMods] },
+            players: [...this.info.lobby.players],
+            chat: [...this.info.lobby.chat],
+          }
+        : null,
+    };
+  }
+
+  private sendLobbyEnvelope(message: ClientMessage): boolean {
+    if (this.disposed || this.info.status !== 'connected' || this.info.phase !== 'lobby') return false;
+    try {
+      this.transport.send(JSON.stringify(message));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  updateLobbySettings(settings: LobbySettingsInput): boolean {
+    return this.sendLobbyEnvelope({ type: 'updateLobby', settings });
+  }
+
+  sendLobbyChat(text: string, kind: 'text' | 'preset' = 'text'): boolean {
+    return this.sendLobbyEnvelope({ type: 'lobbyChat', text, kind });
+  }
+
+  updatePlayerCard(card: PlayerCardInfo): boolean {
+    return this.sendLobbyEnvelope({ type: 'updateCard', card: sanitizePlayerCard(card) });
+  }
+
+  /** Host starts the match; an optional settings patch is applied first in the same ordered stream. */
+  startGame(settings?: LobbySettingsInput): boolean {
+    if (settings && !this.sendLobbyEnvelope({ type: 'updateLobby', settings })) return false;
+    return this.sendLobbyEnvelope({ type: 'startGame' });
   }
 
   setRejectHandler(handler: (action: PlayerAction, result: ActionResult) => void): void {

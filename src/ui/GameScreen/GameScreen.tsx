@@ -8,6 +8,7 @@ import { GameSession, type Snapshot } from '../../session';
 import { formatCredits, formatNumber } from '../../engine/format';
 import { EnemyPanel, StructurePanel, DepositPanel, ObstaclePanel } from '../Panels/Panels';
 import { PauseMenu, SummaryModal, TowerCreatorModal } from '../Modals/Modals';
+import { PreGameLobby } from '../PreGameLobby/PreGameLobby';
 import { BuildPanel, ResearchPanel, BasePanel, CreditsPanel, WavePanel, SettingsPanel } from '../HudPanels/HudPanels';
 import { CombatPanel, GuidePanel } from '../InfoPanels/InfoPanels';
 import { InfoContext } from '../InfoButton/InfoButton';
@@ -297,6 +298,33 @@ export function GameScreen({ rules, save, network, audio, onExit, onRestart }: G
       <div className="loading-boot" role="status">
         Preparing the battlefield…
       </div>,
+    );
+  }
+
+  // -------------------------------------------------------------------------
+  // Multiplayer pre-game lobby (connecting, lobby, join errors) — the persistent
+  // battlefield container remains mounted underneath so the renderer survives the handoff.
+  // -------------------------------------------------------------------------
+  if (snap.connection && snap.connection.phase !== 'playing') {
+    return shell(
+      <PreGameLobby
+        conn={snap.connection}
+        onUpdateSettings={(settings) => {
+          s.updateLobbySettings(settings);
+        }}
+        onStartGame={(settings) => {
+          s.startMultiplayerGame(settings);
+        }}
+        onSendChat={(text, kind) => {
+          s.sendLobbyChat(text, kind);
+        }}
+        onUpdateCard={(card) => {
+          s.updatePlayerCard(card);
+        }}
+        onExit={() => {
+          void s.quitToMenu(false);
+        }}
+      />,
     );
   }
 

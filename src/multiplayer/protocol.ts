@@ -1,32 +1,158 @@
 // Wire protocol shared by the browser client and the authoritative server.
-// Every gameplay mutation crosses the boundary as a serialisable PlayerAction.
+// Every gameplay mutation crosses the boundary as a serialisable PlayerAction;
+// pre-game lobby messages configure the room, exchange player cards and chat.
 
 import { normalizeRules } from '../sim/rules';
 import type { GameRules, SerializedSim, SimEvent, SimStatus } from '../sim/types';
 import { sanitizeAction, type ActionResult, type PlayerAction } from './actions';
 
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 export const DEFAULT_SERVER_PORT = 8787;
 export const DEFAULT_SERVER_URL = 'ws://localhost:8787';
+
+export type LobbyPhase = 'lobby' | 'playing';
+
+export const PRESET_AVATARS = ['default', 'pilot', 'vanguard', 'ranger', 'sentinel', 'medic', 'tech', 'raider'] as const;
+export type PresetAvatarId = (typeof PRESET_AVATARS)[number];
+
+export const AVATAR_PRESET_META: Record<PresetAvatarId, { label: string; glyph: string }> = {
+  default: { label: 'Recruit', glyph: '◆' },
+  pilot: { label: 'Pilot', glyph: '✈' },
+  vanguard: { label: 'Vanguard', glyph: '⛨' },
+  ranger: { label: 'Ranger', glyph: '◎' },
+  sentinel: { label: 'Sentinel', glyph: '★' },
+  medic: { label: 'Medic', glyph: '✚' },
+  tech: { label: 'Technician', glyph: '⚙' },
+  raider: { label: 'Raider', glyph: '⚡' },
+};
+
+export const PRESET_CHAT_MESSAGES: readonly string[] = [
+  'Ready!',
+  'Start when you are ready',
+  'Give me a moment',
+  'I will build the defences',
+  'Please cover the left flank',
+  'Good luck!',
+  'GG',
+];
+
+export const LOBBY_LIMITS = {
+  nameMax: 40,
+  usernameMax: 24,
+  taglineMax: 60,
+  chatMax: 240,
+  chatHistory: 100,
+  modsMax: 32,
+  modIdMax: 120,
+  minLevelMax: 999,
+  maxPlayersMin: 1,
+  maxPlayersMax: 8,
+  avatarDataUrlMax: 60_000,
+} as const;
+
+export interface PlayerCardStats {
+  level: number;
+  experience: number;
+  experienceToNextLevel: number;
+  totalExperienceEarned: number;
+  researchPoints: number;
+  wavesCleared: number;
+  maxWave: number;
+  totalKills: number;
+  bossKills: number;
+  victories: number;
+  defeats: number;
+  playTimeSec: number;
+  achievements: number;
+}
+
+export interface PlayerCardInfo {
+  username: string;
+  /** Preset id (e.g. `pilot`) or a bounded `data:image/...;base64,...` thumbnail. */
+  avatar: string;
+  /** Hex accent color used on chat names and player cards. */
+  accent: string;
+  tagline: string;
+  stats: PlayerCardStats;
+}
 
 export interface PlayerInfo {
   id: string;
   name: string;
   host?: boolean;
+  card: PlayerCardInfo;
+}
+
+export interface LobbyChatMessage {
+  id: string;
+  /** Null for system notices. */
+  playerId: string | null;
+  name: string;
+  accent: string;
+  text: string;
+  kind: 'text' | 'preset' | 'system';
+  ts: number;
+}
+
+export interface LobbySettings {
+  name: string;
+  rules: GameRules;
+  enabledMods: string[];
+  /** Minimum player-card level allowed to join; 0 disables level gating. */
+  minLevel: number;
+  maxPlayers: number;
+  /** Incremented by the server whenever settings change. */
+  revision: number;
+}
+
+export interface LobbySettingsInput {
+  name?: string;
+  rules?: Partial<GameRules>;
+  enabledMods?: string[];
+  minLevel?: number;
+  maxPlayers?: number;
+}
+
+export interface LobbyState {
+  id: string;
+  name: string;
+  hostId: string | null;
+  phase: LobbyPhase;
+  settings: LobbySettings;
+  players: PlayerInfo[];
+  chat: LobbyChatMessage[];
+  createdAt: number;
 }
 
 export interface RoomCreateSpec {
   rules: GameRules;
   name?: string;
+  settings?: LobbySettingsInput;
 }
 
 export type ClientMessage =
-  | { type: 'join'; version: number; roomId?: string; create?: RoomCreateSpec; player?: { id?: string; name?: string } }
+  | { type: 'join'; version: number; roomId?: string; create?: RoomCreateSpec; player?: { id?: string; name?: string; card?: PlayerCardInfo } }
   | { type: 'action'; seq: number; action: PlayerAction }
+  | { type: 'updateLobby'; settings: LobbySettingsInput }
+  | { type: 'lobbyChat'; text: string; kind?: 'text' | 'preset' }
+  | { type: 'updateCard'; card: PlayerCardInfo }
+  | { type: 'startGame' }
   | { type: 'ping'; t: number };
 
 export type ServerMessage =
-  | { type: 'welcome'; version: number; roomId: string; playerId: string; rules: GameRules; players: PlayerInfo[]; snapshotRateHz: number }
+  | {
+      type: 'welcome';
+      version: number;
+      roomId: string;
+      playerId: string;
+      phase: LobbyPhase;
+      rules: GameRules;
+      players: PlayerInfo[];
+      lobby: LobbyState;
+      snapshotRateHz: number;
+    }
+  | { type: 'lobby'; lobby: LobbyState }
+  | { type: 'gameStart'; rules: GameRules; lobby: LobbyState }
   | { type: 'state'; tick: number; time: number; status: SimStatus; snapshot: SerializedSim; events: SimEvent[] }
   | { type: 'players'; players: PlayerInfo[] }
   | { type: 'actionResult'; seq: number; action: string; result: ActionResult }
@@ -40,12 +166,15 @@ export interface NetworkOptions {
   roomId?: string;
   /** Rules for hosting a new room. */
   createRules?: GameRules;
+  /** Initial lobby configuration when hosting. */
+  createSettings?: LobbySettingsInput;
   playerName?: string;
+  playerCard?: PlayerCardInfo;
 }
 
 export type ConnectionStatus = 'connecting' | 'connected' | 'disconnected' | 'error';
 
-/** Snapshot of the network session, exposed to the HUD. */
+/** Snapshot of the network session, exposed to the HUD and pre-game lobby. */
 export interface ConnectionInfo {
   url: string;
   roomId: string | null;
@@ -53,10 +182,196 @@ export interface ConnectionInfo {
   status: ConnectionStatus;
   error?: string;
   players: PlayerInfo[];
+  /** Null until the server welcomes the client; lobby before start, playing afterwards. */
+  phase: LobbyPhase | null;
+  lobby: LobbyState | null;
+}
+
+// ---------------------------------------------------------------------------
+// Sanitizers / helpers (shared by client, server and tests)
+// ---------------------------------------------------------------------------
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+function nonNegInt(v: unknown, fallback = 0, max = 1_000_000_000): number {
+  if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) return fallback;
+  return Math.min(max, Math.floor(v));
+}
+
+function finiteInt(v: unknown, fallback: number, min: number, max: number): number {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(v)));
+}
+
+function cleanText(v: unknown, max: number): string {
+  if (typeof v !== 'string') return '';
+  return v.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+}
+
+export function sanitizeEnabledMods(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const value of raw) {
+    if (out.length >= LOBBY_LIMITS.modsMax) break;
+    if (typeof value !== 'string') continue;
+    const id = value.trim().slice(0, LOBBY_LIMITS.modIdMax);
+    if (!id || !/^[\w.:/-]+$/.test(id) || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
+export function sanitizeChatText(raw: unknown): string {
+  return cleanText(raw, LOBBY_LIMITS.chatMax);
+}
+
+export function sanitizeAvatar(raw: unknown): string {
+  if (typeof raw !== 'string') return 'default';
+  const value = raw.trim();
+  if ((PRESET_AVATARS as readonly string[]).includes(value)) return value;
+  if (value.startsWith('data:image/')) {
+    if (value.length > LOBBY_LIMITS.avatarDataUrlMax) return 'default';
+    if (!/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(value)) return 'default';
+    return value;
+  }
+  return 'default';
+}
+
+export function sanitizeAccent(raw: unknown): string {
+  return typeof raw === 'string' && /^#[0-9a-fA-F]{6}$/.test(raw.trim()) ? raw.trim().toLowerCase() : '#6fe7ff';
+}
+
+export function createDefaultPlayerCard(username = 'DemoPlayer', stats?: Partial<PlayerCardStats>): PlayerCardInfo {
+  const s = stats ?? {};
+  return {
+    username: cleanText(username, LOBBY_LIMITS.usernameMax) || 'Player',
+    avatar: 'default',
+    accent: '#6fe7ff',
+    tagline: '',
+    stats: {
+      level: nonNegInt(s.level, 0, 100_000),
+      experience: nonNegInt(s.experience),
+      experienceToNextLevel: Math.max(1, nonNegInt(s.experienceToNextLevel, 100)),
+      totalExperienceEarned: nonNegInt(s.totalExperienceEarned),
+      researchPoints: nonNegInt(s.researchPoints),
+      wavesCleared: nonNegInt(s.wavesCleared),
+      maxWave: nonNegInt(s.maxWave),
+      totalKills: nonNegInt(s.totalKills),
+      bossKills: nonNegInt(s.bossKills),
+      victories: nonNegInt(s.victories),
+      defeats: nonNegInt(s.defeats),
+      playTimeSec: nonNegInt(s.playTimeSec),
+      achievements: nonNegInt(s.achievements),
+    },
+  };
+}
+
+export const DEFAULT_PLAYER_CARD: PlayerCardInfo = createDefaultPlayerCard('DemoPlayer');
+
+/** Validates and clamps any client-supplied player card. */
+export function sanitizePlayerCard(raw: unknown, fallbackName = 'Player'): PlayerCardInfo {
+  const r = isRecord(raw) ? raw : {};
+  const username = cleanText(r.username, LOBBY_LIMITS.usernameMax) || cleanText(fallbackName, LOBBY_LIMITS.usernameMax) || 'Player';
+  const rawStats = isRecord(r.stats) ? r.stats : {};
+  const base = createDefaultPlayerCard(username, {
+    level: typeof rawStats.level === 'number' ? rawStats.level : 0,
+    experience: typeof rawStats.experience === 'number' ? rawStats.experience : 0,
+    experienceToNextLevel: typeof rawStats.experienceToNextLevel === 'number' ? rawStats.experienceToNextLevel : 100,
+    totalExperienceEarned: typeof rawStats.totalExperienceEarned === 'number' ? rawStats.totalExperienceEarned : 0,
+    researchPoints: typeof rawStats.researchPoints === 'number' ? rawStats.researchPoints : 0,
+    wavesCleared: typeof rawStats.wavesCleared === 'number' ? rawStats.wavesCleared : 0,
+    maxWave: typeof rawStats.maxWave === 'number' ? rawStats.maxWave : 0,
+    totalKills: typeof rawStats.totalKills === 'number' ? rawStats.totalKills : 0,
+    bossKills: typeof rawStats.bossKills === 'number' ? rawStats.bossKills : 0,
+    victories: typeof rawStats.victories === 'number' ? rawStats.victories : 0,
+    defeats: typeof rawStats.defeats === 'number' ? rawStats.defeats : 0,
+    playTimeSec: typeof rawStats.playTimeSec === 'number' ? rawStats.playTimeSec : 0,
+    achievements: typeof rawStats.achievements === 'number' ? rawStats.achievements : 0,
+  });
+  return {
+    ...base,
+    avatar: sanitizeAvatar(r.avatar),
+    accent: sanitizeAccent(r.accent),
+    tagline: cleanText(r.tagline, LOBBY_LIMITS.taglineMax),
+  };
+}
+
+function sanitizeLobbyName(raw: unknown, fallback: string): string {
+  return cleanText(raw, LOBBY_LIMITS.nameMax) || fallback;
+}
+
+export function createLobbySettings(roomId: string, rules: GameRules, input?: unknown): LobbySettings {
+  const baseRules = normalizeRules(rules);
+  const base: LobbySettings = {
+    name: baseRules.presetName || `Lobby ${roomId}`,
+    rules: baseRules,
+    enabledMods: [],
+    minLevel: 0,
+    maxPlayers: 8,
+    revision: 0,
+  };
+  return applyLobbySettingsInput(base, input);
+}
+
+/** Applies a host-supplied settings patch over current lobby settings, clamp-validating every field. */
+export function applyLobbySettingsInput(current: LobbySettings, input: unknown): LobbySettings {
+  const patch = isRecord(input) ? input : {};
+  const rules = isRecord(patch.rules) ? normalizeRules({ ...current.rules, ...(patch.rules as Partial<GameRules>) }) : current.rules;
+  const enabledMods = Array.isArray(patch.enabledMods) ? sanitizeEnabledMods(patch.enabledMods) : current.enabledMods;
+  return {
+    name: sanitizeLobbyName(patch.name, current.name),
+    rules,
+    enabledMods,
+    minLevel: finiteInt(patch.minLevel, current.minLevel, 0, LOBBY_LIMITS.minLevelMax),
+    maxPlayers: finiteInt(patch.maxPlayers, current.maxPlayers, LOBBY_LIMITS.maxPlayersMin, LOBBY_LIMITS.maxPlayersMax),
+    revision: current.revision + 1,
+  };
+}
+
+/** Final game rules at match start: the lobby rules plus enabled mod ids. */
+export function rulesForLobby(settings: LobbySettings): GameRules {
+  const rules = normalizeRules(settings.rules);
+  if (settings.enabledMods.length > 0) rules.enabledMods = [...settings.enabledMods];
+  else delete rules.enabledMods;
+  return rules;
 }
 
 export function isValidServerUrl(url: string): boolean {
-  return /^wss?:\/\/[^\s]+$/i.test(url.trim());
+  return normalizeServerUrl(url) !== null;
+}
+
+/**
+ * Accepts `IP:port`, `host`, `ws://…`, `wss://…`, `http://…` or `https://…` and returns a
+ * canonical WebSocket URL, or null when it cannot be parsed.
+ */
+export function normalizeServerUrl(input: string): string | null {
+  let value = (input ?? '').trim();
+  if (!value || /\s/.test(value)) return null;
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) {
+    if (/^[\w.-]+(?::\d{1,5})?(?:\/.*)?$/.test(value) || /^\[[0-9a-fA-F:]+\](?::\d{1,5})?$/.test(value)) value = `ws://${value}`;
+    else return null;
+  }
+  try {
+    const url = new URL(value);
+    if (url.protocol === 'http:') url.protocol = 'ws:';
+    else if (url.protocol === 'https:') url.protocol = 'wss:';
+    if (url.protocol !== 'ws:' && url.protocol !== 'wss:') return null;
+    if (!url.hostname) return null;
+    if (url.port && (Number(url.port) < 1 || Number(url.port) > 65535)) return null;
+    const path = url.pathname === '/' ? '' : url.pathname;
+    return `${url.protocol}//${url.host}${path}${url.search}`;
+  } catch {
+    return null;
+  }
+}
+
+/** Default server URL for a freshly opened web app (the web app is always served separately). */
+export function defaultServerUrl(): string {
+  return DEFAULT_SERVER_URL;
 }
 
 export function sanitizeRoomCode(code: string | undefined): string | undefined {
@@ -65,8 +380,103 @@ export function sanitizeRoomCode(code: string | undefined): string | undefined {
   return clean.length > 0 ? clean : undefined;
 }
 
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
+// ---------------------------------------------------------------------------
+// Message parsers
+// ---------------------------------------------------------------------------
+
+function parsePlayerInfo(raw: unknown): PlayerInfo | null {
+  if (!isRecord(raw)) return null;
+  const id = typeof raw.id === 'string' && raw.id ? raw.id : '';
+  if (!id) return null;
+  const fallbackName = cleanText(raw.name, LOBBY_LIMITS.usernameMax) || 'Player';
+  const card = raw.card !== undefined ? sanitizePlayerCard(raw.card, fallbackName) : createDefaultPlayerCard(fallbackName);
+  return {
+    id,
+    name: card.username,
+    ...(raw.host ? { host: true } : {}),
+    card,
+  };
+}
+
+function parsePlayerInfos(raw: unknown): PlayerInfo[] {
+  if (!Array.isArray(raw)) return [];
+  const out: PlayerInfo[] = [];
+  for (const item of raw) {
+    const parsed = parsePlayerInfo(item);
+    if (parsed) out.push(parsed);
+  }
+  return out;
+}
+
+function parseChatMessages(raw: unknown): LobbyChatMessage[] {
+  if (!Array.isArray(raw)) return [];
+  const out: LobbyChatMessage[] = [];
+  for (const item of raw) {
+    if (!isRecord(item)) continue;
+    const text = sanitizeChatText(item.text);
+    if (!text) continue;
+    const kind = item.kind === 'system' || item.kind === 'preset' ? item.kind : 'text';
+    out.push({
+      id: typeof item.id === 'string' ? item.id.slice(0, 80) : `c${out.length}`,
+      playerId: typeof item.playerId === 'string' ? item.playerId.slice(0, 80) : null,
+      name: cleanText(item.name, LOBBY_LIMITS.usernameMax),
+      accent: sanitizeAccent(item.accent),
+      text,
+      kind,
+      ts: nonNegInt(item.ts, 0, 10_000_000_000_000),
+    });
+  }
+  return out.slice(-LOBBY_LIMITS.chatHistory);
+}
+
+function parseSettings(raw: unknown, fallbackRules: GameRules): LobbySettings {
+  const base = createLobbySettings('', fallbackRules);
+  if (!isRecord(raw)) return { ...base, revision: 1 };
+  const merged: LobbySettings = {
+    name: sanitizeLobbyName(raw.name, base.name),
+    rules: isRecord(raw.rules) ? normalizeRules(raw.rules as Partial<GameRules>) : base.rules,
+    enabledMods: sanitizeEnabledMods(raw.enabledMods),
+    minLevel: finiteInt(raw.minLevel, 0, 0, LOBBY_LIMITS.minLevelMax),
+    maxPlayers: finiteInt(raw.maxPlayers, 8, LOBBY_LIMITS.maxPlayersMin, LOBBY_LIMITS.maxPlayersMax),
+    revision: Math.max(1, finiteInt(raw.revision, 1, 1, 1_000_000_000)),
+  };
+  return merged;
+}
+
+function parseLobbyState(raw: unknown, fallback?: { roomId: string; rules: GameRules; players: PlayerInfo[]; phase: LobbyPhase }): LobbyState | null {
+  if (!isRecord(raw)) {
+    if (!fallback) return null;
+    const settings = { ...createLobbySettings(fallback.roomId, fallback.rules), revision: 1 };
+    return {
+      id: fallback.roomId,
+      name: settings.name,
+      hostId: fallback.players.find((p) => p.host)?.id ?? fallback.players[0]?.id ?? null,
+      phase: fallback.phase,
+      settings,
+      players: fallback.players,
+      chat: [],
+      createdAt: 0,
+    };
+  }
+  const id = typeof raw.id === 'string' && raw.id ? raw.id : fallback?.roomId ?? '';
+  if (!id) return null;
+  const fallbackRules = fallback?.rules ?? normalizeRules(undefined);
+  const rules = isRecord(raw.settings) && isRecord((raw.settings as Record<string, unknown>).rules)
+    ? normalizeRules((raw.settings as Record<string, unknown>).rules as Partial<GameRules>)
+    : fallbackRules;
+  const settings = parseSettings(raw.settings, rules);
+  const players = parsePlayerInfos(raw.players);
+  const phase: LobbyPhase = raw.phase === 'playing' ? 'playing' : raw.phase === 'lobby' ? 'lobby' : fallback?.phase ?? 'lobby';
+  return {
+    id,
+    name: sanitizeLobbyName(raw.name, settings.name),
+    hostId: typeof raw.hostId === 'string' ? raw.hostId : players.find((p) => p.host)?.id ?? players[0]?.id ?? null,
+    phase,
+    settings,
+    players,
+    chat: parseChatMessages(raw.chat),
+    createdAt: nonNegInt(raw.createdAt, 0, 10_000_000_000_000),
+  };
 }
 
 /** Parses and validates a client→server message. */
@@ -76,24 +486,47 @@ export function parseClientMessage(raw: unknown): ClientMessage | null {
     const version = typeof raw.version === 'number' && Number.isFinite(raw.version) ? Math.floor(raw.version) : 0;
     const roomId = sanitizeRoomCode(typeof raw.roomId === 'string' ? raw.roomId : undefined);
     let create: RoomCreateSpec | undefined;
-    if (isRecord(raw.create) && isRecord(raw.create.rules)) {
-      const rules = normalizeRules(raw.create.rules as Partial<GameRules>);
-      create = { rules, name: typeof raw.create.name === 'string' ? raw.create.name.slice(0, 80) : undefined };
+    if (isRecord(raw.create)) {
+      const rules = isRecord(raw.create.rules) ? normalizeRules(raw.create.rules as Partial<GameRules>) : normalizeRules(undefined);
+      const name = typeof raw.create.name === 'string' ? cleanText(raw.create.name, LOBBY_LIMITS.nameMax) : undefined;
+      const settings = isRecord(raw.create.settings) ? (raw.create.settings as LobbySettingsInput) : undefined;
+      create = { rules, ...(name ? { name } : {}), ...(settings ? { settings } : {}) };
     }
-    let player: { id?: string; name?: string } | undefined;
+    let player: { id?: string; name?: string; card?: PlayerCardInfo } | undefined;
     if (isRecord(raw.player)) {
+      const rawName = cleanText(raw.player.name, LOBBY_LIMITS.usernameMax);
+      const card = raw.player.card !== undefined
+        ? sanitizePlayerCard(raw.player.card, rawName || 'Player')
+        : createDefaultPlayerCard(rawName || 'Player');
       player = {
-        id: typeof raw.player.id === 'string' ? raw.player.id.slice(0, 80) : undefined,
-        name: typeof raw.player.name === 'string' ? raw.player.name.trim().slice(0, 32) : undefined,
+        ...(typeof raw.player.id === 'string' ? { id: raw.player.id.slice(0, 80) } : {}),
+        name: card.username,
+        card,
       };
     }
-    return { type: 'join', version, roomId, create, player };
+    return { type: 'join', version, ...(roomId ? { roomId } : {}), ...(create ? { create } : {}), ...(player ? { player } : {}) };
   }
   if (raw.type === 'action') {
     const seq = typeof raw.seq === 'number' && Number.isFinite(raw.seq) ? Math.floor(raw.seq) : -1;
     if (seq < 0) return null;
     const action = sanitizeAction(raw.action);
     return action ? { type: 'action', seq, action } : null;
+  }
+  if (raw.type === 'updateLobby') {
+    if (!isRecord(raw.settings)) return null;
+    return { type: 'updateLobby', settings: raw.settings as LobbySettingsInput };
+  }
+  if (raw.type === 'lobbyChat') {
+    const text = sanitizeChatText(raw.text);
+    if (!text) return null;
+    return { type: 'lobbyChat', text, kind: raw.kind === 'preset' ? 'preset' : 'text' };
+  }
+  if (raw.type === 'updateCard') {
+    if (!isRecord(raw.card)) return null;
+    return { type: 'updateCard', card: sanitizePlayerCard(raw.card) };
+  }
+  if (raw.type === 'startGame') {
+    return { type: 'startGame' };
   }
   if (raw.type === 'ping') {
     const t = typeof raw.t === 'number' && Number.isFinite(raw.t) ? raw.t : 0;
@@ -107,18 +540,33 @@ export function parseServerMessage(raw: unknown): ServerMessage | null {
   if (!isRecord(raw) || typeof raw.type !== 'string') return null;
   if (raw.type === 'welcome') {
     if (typeof raw.roomId !== 'string' || typeof raw.playerId !== 'string' || !isRecord(raw.rules)) return null;
-    const players: PlayerInfo[] = Array.isArray(raw.players)
-      ? raw.players.filter(isRecord).map((p) => ({ id: String(p.id ?? ''), name: String(p.name ?? 'Player'), ...(p.host ? { host: true } : {}) }))
-      : [];
+    const rules = normalizeRules(raw.rules as Partial<GameRules>);
+    const players = parsePlayerInfos(raw.players);
+    const phase: LobbyPhase = raw.phase === 'playing' ? 'playing' : 'lobby';
+    const lobby = parseLobbyState(raw.lobby, { roomId: raw.roomId, rules, players, phase });
+    if (!lobby) return null;
     return {
       type: 'welcome',
       version: typeof raw.version === 'number' ? raw.version : 0,
       roomId: raw.roomId,
       playerId: raw.playerId,
-      rules: normalizeRules(raw.rules as Partial<GameRules>),
+      phase,
+      rules,
       players,
+      lobby,
       snapshotRateHz: typeof raw.snapshotRateHz === 'number' && raw.snapshotRateHz > 0 ? raw.snapshotRateHz : 20,
     };
+  }
+  if (raw.type === 'lobby') {
+    const lobby = parseLobbyState(raw.lobby);
+    return lobby ? { type: 'lobby', lobby } : null;
+  }
+  if (raw.type === 'gameStart') {
+    if (!isRecord(raw.lobby)) return null;
+    const lobby = parseLobbyState(raw.lobby);
+    if (!lobby) return null;
+    const rules = isRecord(raw.rules) ? normalizeRules(raw.rules as Partial<GameRules>) : lobby.settings.rules;
+    return { type: 'gameStart', rules, lobby: { ...lobby, phase: 'playing' } };
   }
   if (raw.type === 'state') {
     if (!isRecord(raw.snapshot)) return null;
@@ -145,10 +593,7 @@ export function parseServerMessage(raw: unknown): ServerMessage | null {
     };
   }
   if (raw.type === 'players') {
-    const players: PlayerInfo[] = Array.isArray(raw.players)
-      ? raw.players.filter(isRecord).map((p) => ({ id: String(p.id ?? ''), name: String(p.name ?? 'Player'), ...(p.host ? { host: true } : {}) }))
-      : [];
-    return { type: 'players', players };
+    return { type: 'players', players: parsePlayerInfos(raw.players) };
   }
   if (raw.type === 'error') {
     return {

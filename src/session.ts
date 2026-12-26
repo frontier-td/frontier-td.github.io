@@ -82,7 +82,7 @@ import { researchManager } from './Game/Progression/ResearchService';
 import { syncProgressionAchievements } from './Game/Progression/achievementsBridge';
 import { createLocalController, createRemoteController, type GameController } from './multiplayer/controller';
 import type { ActionResult, PlayerAction } from './multiplayer/actions';
-import type { ConnectionInfo, NetworkOptions } from './multiplayer/protocol';
+import type { ConnectionInfo, LobbySettingsInput, NetworkOptions, PlayerCardInfo } from './multiplayer/protocol';
 import {
   AMMUNITION,
   DEFENSE_DEFS,
@@ -2611,6 +2611,27 @@ export class GameSession {
       // e.g. transient state prevented the launch — try again shortly
       this.autoWaveIn = 1;
     }
+  }
+
+  // -------------------------------------------------------------------------
+  // Multiplayer pre-game lobby controls
+  // -------------------------------------------------------------------------
+
+  updateLobbySettings(settings: LobbySettingsInput): boolean {
+    return this.controller.updateLobbySettings(settings);
+  }
+
+  sendLobbyChat(text: string, kind: 'text' | 'preset' = 'text'): boolean {
+    return this.controller.sendLobbyChat(text, kind);
+  }
+
+  updatePlayerCard(card: PlayerCardInfo): boolean {
+    return this.controller.updatePlayerCard(card);
+  }
+
+  /** Host-only: optionally apply the latest draft settings, then start the shared match. */
+  startMultiplayerGame(settings?: LobbySettingsInput): boolean {
+    return this.controller.startGame(settings);
   }
 
   /** Toggles autoplay (auto-starting waves) and persists the preference. */

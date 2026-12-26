@@ -1,14 +1,30 @@
 // Authoritative room runtime shared by the Node server and tests.
 // Pure TypeScript: no Node-only imports, transport-free (peers just have send()).
+//
+// A room starts in the pre-game lobby. The host configures rules/generation/mods/level gate,
+// everyone can chat and edit their player card, then the host starts the match (even solo).
 
 import { FIXED_DT, Simulation } from '../sim/simulation';
 import type { GameRules, SimEvent } from '../sim/types';
 import { applyAction, type ActionResult } from './actions';
 import {
+  LOBBY_LIMITS,
+  PRESET_CHAT_MESSAGES,
   PROTOCOL_VERSION,
+  applyLobbySettingsInput,
+  createLobbySettings,
   parseClientMessage,
+  rulesForLobby,
+  sanitizeChatText,
+  sanitizePlayerCard,
   sanitizeRoomCode,
   type ClientMessage,
+  type LobbyChatMessage,
+  type LobbyPhase,
+  type LobbySettings,
+  type LobbySettingsInput,
+  type LobbyState,
+  type PlayerCardInfo,
   type PlayerInfo,
   type RoomCreateSpec,
   type ServerMessage,
@@ -18,22 +34,39 @@ export interface RoomPeer {
   id: string;
   name: string;
   host?: boolean;
+  card?: PlayerCardInfo;
   send(message: ServerMessage): void;
+}
+
+export interface RoomMember extends RoomPeer {
+  host: boolean;
+  name: string;
+  card: PlayerCardInfo;
 }
 
 export interface GameRoomOptions {
   snapshotRateHz?: number;
   emptyRoomTtlMs?: number;
   now?: () => number;
+  /** Initial lobby configuration provided when hosting. */
+  lobbySettings?: unknown;
+  /** Optional lobby display name provided when hosting. */
+  name?: string;
 }
 
 export interface RoomStats {
   id: string;
+  name: string;
+  phase: LobbyPhase;
   players: number;
+  maxPlayers: number;
+  minLevel: number;
+  host: string | null;
   tick: number;
   wave: number;
   status: string;
   createdAt: number;
+  enabledMods: string[];
 }
 
 const DEFAULT_SNAPSHOT_RATE_HZ = 20;
@@ -42,11 +75,15 @@ const MAX_STEPS_PER_TICK = 20;
 
 export class GameRoom {
   readonly id: string;
-  readonly rules: GameRules;
-  readonly sim: Simulation;
-  readonly players = new Map<string, RoomPeer>();
+  /** Reactive rules for the room (lobby settings before start; final match rules once started). */
+  rules: GameRules;
+  settings: LobbySettings;
+  phase: LobbyPhase = 'lobby';
+  sim: Simulation;
+  readonly players = new Map<string, RoomMember>();
   readonly snapshotRateHz: number;
   readonly createdAt: number;
+  chat: LobbyChatMessage[] = [];
   private readonly emptyRoomTtlMs: number;
   private readonly now: () => number;
   private accumulatorMs = 0;
@@ -55,15 +92,21 @@ export class GameRoom {
   private dirtyBroadcast = false;
   private hostId: string | null = null;
   private emptySince: number | null = null;
+  private chatSeq = 0;
 
   constructor(id: string, rules: GameRules, options: GameRoomOptions = {}) {
     this.id = id;
-    this.rules = rules;
-    this.sim = new Simulation(rules);
-    this.snapshotRateHz = Math.max(1, Math.min(60, options.snapshotRateHz ?? DEFAULT_SNAPSHOT_RATE_HZ));
-    this.emptyRoomTtlMs = options.emptyRoomTtlMs ?? 120_000;
+    this.createdAt = options.now ? options.now() : Date.now();
     this.now = options.now ?? Date.now;
-    this.createdAt = this.now();
+    this.emptyRoomTtlMs = options.emptyRoomTtlMs ?? 120_000;
+    this.rules = rules;
+    this.settings = createLobbySettings(id, rules, {
+      ...(options.name ? { name: options.name } : {}),
+      ...(options.lobbySettings && typeof options.lobbySettings === 'object' ? (options.lobbySettings as Record<string, unknown>) : {}),
+    });
+    this.rules = this.settings.rules;
+    this.sim = new Simulation(this.settings.rules);
+    this.snapshotRateHz = Math.max(1, Math.min(60, options.snapshotRateHz ?? DEFAULT_SNAPSHOT_RATE_HZ));
   }
 
   get isEmpty(): boolean {
@@ -77,41 +120,78 @@ export class GameRoom {
   playerInfos(): PlayerInfo[] {
     return Array.from(this.players.values()).map((p) => ({
       id: p.id,
-      name: p.name,
+      name: p.card.username,
       ...(p.id === this.hostId ? { host: true } : {}),
+      card: p.card,
     }));
+  }
+
+  lobbyState(): LobbyState {
+    return {
+      id: this.id,
+      name: this.settings.name,
+      hostId: this.hostId,
+      phase: this.phase,
+      settings: {
+        ...this.settings,
+        rules: { ...this.settings.rules },
+        enabledMods: [...this.settings.enabledMods],
+      },
+      players: this.playerInfos(),
+      chat: this.chat.map((m) => ({ ...m })),
+      createdAt: this.createdAt,
+    };
+  }
+
+  private pushChat(entry: Omit<LobbyChatMessage, 'id' | 'ts'>, ts = this.now()): void {
+    this.chat.push({ ...entry, id: `c${++this.chatSeq}`, ts });
+    if (this.chat.length > LOBBY_LIMITS.chatHistory) this.chat.splice(0, this.chat.length - LOBBY_LIMITS.chatHistory);
+  }
+
+  private systemChat(text: string): void {
+    this.pushChat({ playerId: null, name: '', accent: '#9fb3c8', text: text.slice(0, LOBBY_LIMITS.chatMax), kind: 'system' });
   }
 
   addPlayer(peer: RoomPeer): void {
     this.emptySince = null;
     const isHost = this.hostId === null;
     if (isHost) this.hostId = peer.id;
-    const member: RoomPeer = { ...peer, host: isHost };
+    const card = sanitizePlayerCard(peer.card ?? { username: peer.name }, peer.name);
+    const member: RoomMember = { ...peer, name: card.username, card, host: isHost };
     this.players.set(peer.id, member);
+    if (this.phase === 'lobby') this.systemChat(`${card.username} joined the lobby`);
     const welcome: ServerMessage = {
       type: 'welcome',
       version: PROTOCOL_VERSION,
       roomId: this.id,
       playerId: peer.id,
-      rules: this.sim.rules,
+      phase: this.phase,
+      rules: this.rules,
       players: this.playerInfos(),
+      lobby: this.lobbyState(),
       snapshotRateHz: this.snapshotRateHz,
     };
     this.sendTo(peer.id, welcome);
-    // A joiner receives the current authoritative state immediately, without replaying old events.
-    this.sendStateTo(peer.id, []);
-    this.broadcastPlayers();
+    // A joiner to a running match receives the current authoritative state immediately.
+    if (this.phase === 'playing') this.sendStateTo(peer.id, []);
+    this.broadcastLobby();
   }
 
   removePlayer(playerId: string): void {
-    if (!this.players.delete(playerId)) return;
+    const leaving = this.players.get(playerId);
+    if (!leaving) return;
+    this.players.delete(playerId);
     if (this.hostId === playerId) {
-      const next = this.players.values().next().value as RoomPeer | undefined;
+      const next = this.players.values().next().value as RoomMember | undefined;
       this.hostId = next ? next.id : null;
-      if (next) next.host = true;
+      if (next) {
+        next.host = true;
+        if (this.phase === 'lobby') this.systemChat(`${next.card.username} is now the host`);
+      }
     }
-    this.broadcastPlayers();
+    if (this.phase === 'lobby' && leaving) this.systemChat(`${leaving.card.username} left the lobby`);
     if (this.players.size === 0) this.emptySince = this.now();
+    this.broadcastLobby();
   }
 
   sendError(playerId: string, code: string, message: string, fatal = false): void {
@@ -138,8 +218,13 @@ export class GameRoom {
     }
   }
 
-  private broadcastPlayers(): void {
+  broadcastPlayers(): void {
     this.broadcast({ type: 'players', players: this.playerInfos() });
+  }
+
+  broadcastLobby(): void {
+    const lobby = this.lobbyState();
+    this.broadcast({ type: 'lobby', lobby });
   }
 
   private flushEvents(): void {
@@ -168,6 +253,7 @@ export class GameRoom {
 
   /** Builds the state once and sends it to every connected peer; used by timers and post-action sync. */
   broadcastState(): void {
+    if (this.phase !== 'playing') return;
     const events = this.pendingEvents;
     this.pendingEvents = [];
     const message = this.stateMessage(events);
@@ -176,10 +262,99 @@ export class GameRoom {
     this.broadcastAccumulatorMs = 0;
   }
 
+  // -------------------------------------------------------------------------
+  // Lobby operations
+  // -------------------------------------------------------------------------
+
+  /** Host-only lobby settings/rules/generation/mods/level-gate update. */
+  updateLobbyFrom(playerId: string, patch: LobbySettingsInput): boolean {
+    if (this.phase !== 'lobby') {
+      this.sendError(playerId, 'lobby_closed', 'The match has already started');
+      return false;
+    }
+    if (playerId !== this.hostId) {
+      this.sendError(playerId, 'not_host', 'Only the host can change lobby settings');
+      return false;
+    }
+    const next = applyLobbySettingsInput(this.settings, patch);
+    this.settings = next;
+    this.rules = next.rules;
+    this.systemChat('Host updated the lobby settings');
+    this.broadcastLobby();
+    return true;
+  }
+
+  chatFrom(playerId: string, text: string, kind: 'text' | 'preset' = 'text'): void {
+    if (this.phase !== 'lobby') {
+      this.sendError(playerId, 'lobby_closed', 'The match has already started');
+      return;
+    }
+    const member = this.players.get(playerId);
+    if (!member) return;
+    const clean = sanitizeChatText(text);
+    if (!clean) return;
+    const preset = kind === 'preset' && PRESET_CHAT_MESSAGES.includes(clean);
+    this.pushChat({
+      playerId,
+      name: member.card.username,
+      accent: member.card.accent,
+      text: clean,
+      kind: preset ? 'preset' : 'text',
+    });
+    this.broadcastLobby();
+  }
+
+  updateCardFrom(playerId: string, card: PlayerCardInfo): void {
+    if (this.phase !== 'lobby') {
+      this.sendError(playerId, 'lobby_closed', 'The match has already started');
+      return;
+    }
+    const member = this.players.get(playerId);
+    if (!member) return;
+    const previousName = member.card.username;
+    const clean = sanitizePlayerCard(card, member.card.username);
+    member.card = clean;
+    member.name = clean.username;
+    if (clean.username !== previousName) this.systemChat(`${previousName} is now ${clean.username}`);
+    this.broadcastLobby();
+  }
+
+  /** Host starts the match with the current lobby settings (works with only the host connected). */
+  startGameFrom(playerId: string): boolean {
+    if (this.phase !== 'lobby') {
+      this.sendError(playerId, 'already_started', 'The match has already started');
+      return false;
+    }
+    if (playerId !== this.hostId) {
+      this.sendError(playerId, 'not_host', 'Only the host can start the match');
+      return false;
+    }
+    const rules = rulesForLobby(this.settings);
+    this.settings = { ...this.settings, rules, revision: this.settings.revision + 1 };
+    this.rules = rules;
+    this.sim = new Simulation(rules);
+    this.phase = 'playing';
+    this.accumulatorMs = 0;
+    this.broadcastAccumulatorMs = 0;
+    this.pendingEvents = [];
+    this.dirtyBroadcast = false;
+    this.systemChat('Host started the match');
+    const lobby = this.lobbyState();
+    this.broadcastLobby();
+    this.broadcast({ type: 'gameStart', rules, lobby });
+    this.broadcastState();
+    return true;
+  }
+
   /** Applies one authoritative player action. Returns the ActionResult sent back to the caller. */
   applyActionFrom(playerId: string, seq: number, action: Extract<ClientMessage, { type: 'action' }>['action']): ActionResult {
     const peer = this.players.get(playerId);
     if (!peer) return { ok: false, reason: 'Not in this room' };
+    if (this.phase !== 'playing') {
+      const result: ActionResult = { ok: false, reason: 'Waiting in the lobby — the host must start the match first' };
+      this.sendTo(playerId, { type: 'actionResult', seq, action: action.type, result });
+      return result;
+    }
     const result = applyAction(this.sim, action);
     this.flushEvents();
     this.sendTo(playerId, { type: 'actionResult', seq, action: action.type, result });
@@ -194,17 +369,32 @@ export class GameRoom {
   }
 
   handleClientMessage(playerId: string, message: ClientMessage): void {
-    if (message.type === 'action') {
-      this.applyActionFrom(playerId, message.seq, message.action);
-      return;
-    }
-    if (message.type === 'ping') {
-      this.sendTo(playerId, { type: 'pong', t: message.t });
+    switch (message.type) {
+      case 'action':
+        this.applyActionFrom(playerId, message.seq, message.action);
+        return;
+      case 'updateLobby':
+        this.updateLobbyFrom(playerId, message.settings);
+        return;
+      case 'lobbyChat':
+        this.chatFrom(playerId, message.text, message.kind ?? 'text');
+        return;
+      case 'updateCard':
+        this.updateCardFrom(playerId, message.card);
+        return;
+      case 'startGame':
+        this.startGameFrom(playerId);
+        return;
+      case 'ping':
+        this.sendTo(playerId, { type: 'pong', t: message.t });
+        return;
+      default:
+        return;
     }
   }
 
   tick(dtMs: number): void {
-    if (this.players.size === 0) return;
+    if (this.players.size === 0 || this.phase !== 'playing') return;
     const dt = Math.max(0, Math.min(250, Number.isFinite(dtMs) ? dtMs : 0));
     this.accumulatorMs += dt;
     const stepMs = FIXED_DT * 1000;
@@ -225,13 +415,28 @@ export class GameRoom {
   }
 
   stats(): RoomStats {
-    return { id: this.id, players: this.players.size, tick: this.sim.tick, wave: this.sim.wave, status: this.sim.status, createdAt: this.createdAt };
+    const host = this.hostId ? this.players.get(this.hostId) : undefined;
+    return {
+      id: this.id,
+      name: this.settings.name,
+      phase: this.phase,
+      players: this.players.size,
+      maxPlayers: this.settings.maxPlayers,
+      minLevel: this.settings.minLevel,
+      host: host ? host.card.username : null,
+      tick: this.sim.tick,
+      wave: this.sim.wave,
+      status: this.phase === 'lobby' ? 'lobby' : this.sim.status,
+      createdAt: this.createdAt,
+      enabledMods: [...this.settings.enabledMods],
+    };
   }
 }
 
 export interface ManagerPeer {
   id: string;
   name?: string;
+  card?: PlayerCardInfo;
   send(message: ServerMessage): void;
 }
 
@@ -274,31 +479,74 @@ export class RoomManager {
     return `ROOM${Math.floor(Math.random() * 1e6)}`;
   }
 
-  /** Handles a validated join message: creates a room or attaches the peer to an existing one. */
+  /** Why a card cannot join a room, or null when allowed. */
+  private joinBlock(room: GameRoom, card: PlayerCardInfo): ConnectResult | null {
+    if (room.phase !== 'lobby') {
+      return { ok: false, code: 'in_progress', reason: 'This match is already in progress — wait for the host to open a new lobby' };
+    }
+    if (room.players.size >= room.settings.maxPlayers) {
+      return { ok: false, code: 'room_full', reason: `Room is full (${room.players.size}/${room.settings.maxPlayers})` };
+    }
+    if (card.stats.level < room.settings.minLevel) {
+      return {
+        ok: false,
+        code: 'level_gate',
+        reason: `Level gate: this server requires level ${room.settings.minLevel}+ (your card is level ${card.stats.level})`,
+      };
+    }
+    return null;
+  }
+
+  /** Handles a validated join message: creates a lobby, joins a room by code, or auto-joins the first open lobby. */
   connect(peer: ManagerPeer, join: Extract<ClientMessage, { type: 'join' }>): ConnectResult {
     if (join.version !== PROTOCOL_VERSION) {
       return { ok: false, code: 'version_mismatch', reason: `Protocol mismatch: server v${PROTOCOL_VERSION}, client v${join.version}` };
     }
     if (this.peerRooms.has(peer.id)) return { ok: false, code: 'already_joined', reason: 'Already in a room' };
-    let room: GameRoom | undefined;
+    const card = sanitizePlayerCard(join.player?.card ?? { username: join.player?.name ?? peer.name ?? 'Player' }, join.player?.name ?? peer.name ?? 'Player');
+
     if (join.roomId) {
-      room = this.rooms.get(join.roomId);
+      const room = this.rooms.get(join.roomId);
       if (!room) return { ok: false, code: 'room_not_found', reason: `No room with code ${join.roomId}` };
-    } else if (join.create) {
+      const blocked = this.joinBlock(room, card);
+      if (blocked) return blocked;
+      return this.attach(peer, room, card);
+    }
+
+    if (join.create) {
       const create: RoomCreateSpec = join.create;
       const id = this.newRoomId();
-      room = new GameRoom(id, create.rules, {
+      const rawSettings = create.settings && typeof create.settings === 'object' ? create.settings : {};
+      const lobbySettings: LobbySettingsInput = { ...rawSettings, ...(create.name ? { name: create.name } : {}) };
+      const room = new GameRoom(id, create.rules, {
         snapshotRateHz: this.options.snapshotRateHz,
         emptyRoomTtlMs: this.options.emptyRoomTtlMs,
         now: this.options.now,
+        lobbySettings: { maxPlayers: 8, minLevel: 0, enabledMods: [], ...lobbySettings },
       });
       this.rooms.set(id, room);
-    } else {
-      return { ok: false, code: 'bad_join', reason: 'Specify a room code to join or rules to host a new room' };
+      return this.attach(peer, room, card);
     }
+
+    // No room code and no create request: join the first joinable live lobby.
+    // Empty rooms are kept briefly for reconnect/TTL and must not trap IP:port-only joins.
+    let gateFailure: ConnectResult | null = null;
+    for (const room of this.rooms.values()) {
+      if (room.players.size === 0) continue;
+      const blocked = this.joinBlock(room, card);
+      if (blocked) {
+        if (blocked.code === 'level_gate' && !gateFailure) gateFailure = blocked;
+        continue;
+      }
+      return this.attach(peer, room, card);
+    }
+    if (gateFailure) return gateFailure;
+    return { ok: false, code: 'no_open_lobby', reason: 'No open lobby found — ask the host for their IP:port and room code, or host a match' };
+  }
+
+  private attach(peer: ManagerPeer, room: GameRoom, card: PlayerCardInfo): ConnectResult {
     this.peerRooms.set(peer.id, room.id);
-    const name = (join.player?.name ?? peer.name ?? 'Player').trim().slice(0, 32) || 'Player';
-    room.addPlayer({ id: peer.id, name, send: (message) => peer.send(message) });
+    room.addPlayer({ id: peer.id, name: card.username, card, send: (message) => peer.send(message) });
     return { ok: true, room };
   }
 
@@ -363,5 +611,10 @@ export class RoomManager {
 
   stats(): RoomStats[] {
     return Array.from(this.rooms.values()).map((room) => room.stats());
+  }
+
+  /** Open pre-game lobbies, used by the HTTP /rooms discovery endpoint. */
+  openRooms(): RoomStats[] {
+    return this.stats().filter((r) => r.phase === 'lobby' && r.players > 0);
   }
 }

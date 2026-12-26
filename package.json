@@ -12,7 +12,8 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "server:build": "node scripts/build-server.mjs",
-    "server": "node scripts/build-server.mjs && node server/dist/server.mjs"
+    "server": "node scripts/build-server.mjs && node server/dist/server.mjs",
+    "server:start": "node server/dist/server.mjs"
   },
   "dependencies": {
     "react": "^19.3.1",

@@ -19,18 +19,22 @@ import { LOBBY_ART } from '../common/lobbyArt';
 import { dismissProgressionNotice } from '../../Game/Progression/profileService';
 import { useProgression } from '../../Game/Progression/useProgression';
 import { ModePopout } from '../ModePopout/ModePopout';
-import { DEFAULT_SERVER_URL, isValidServerUrl, sanitizeRoomCode, type NetworkOptions } from '../../multiplayer/protocol';
+import { defaultServerUrl, isValidServerUrl, normalizeServerUrl, sanitizeRoomCode, type NetworkOptions } from '../../multiplayer/protocol';
+import { getLocalPlayerCard } from '../../multiplayer/playerCard';
 import { IconCheck, IconChevronDown, IconGlobe, IconLock, IconPlay, IconTrash, IconUsers } from '../common/icons';
 
 const MP_URL_STORAGE_KEY = 'frontier-mp-server-v1';
 
 function loadServerUrl(): string {
   try {
-    if (typeof localStorage !== 'undefined') return localStorage.getItem(MP_URL_STORAGE_KEY) || DEFAULT_SERVER_URL;
+    if (typeof localStorage !== 'undefined') {
+      const stored = localStorage.getItem(MP_URL_STORAGE_KEY);
+      if (stored) return stored;
+    }
   } catch {
     // storage unavailable
   }
-  return DEFAULT_SERVER_URL;
+  return defaultServerUrl();
 }
 
 interface LobbyPlayProps {
@@ -85,32 +89,41 @@ export function LobbyPlay({ state, save, saveLoading, onChange, onContinue, onDi
   };
   const hostMultiplayerRoom = (): void => {
     if (!multiplayer || state.multiplayerServerType !== 'community') return;
-    if (!mpServerOk) {
-      setMpConnectError('Enter a valid WebSocket server address (ws:// or wss://).');
+    const url = normalizeServerUrl(mpServerUrl);
+    if (!url) {
+      setMpConnectError('Enter the host IP:port (for example 192.168.1.20:8787) or a ws:// / wss:// address.');
       return;
     }
     setMpConnectError(null);
+    setMpServerUrl(url);
     persistServerUrl();
     const rules = buildMultiplayerRules(state.multiplayerMode);
-    onConnectMultiplayer(rules, { url: mpServerUrl.trim(), createRules: rules, playerName: profile.username || 'DemoPlayer' });
+    const card = getLocalPlayerCard();
+    onConnectMultiplayer(rules, {
+      url,
+      createRules: rules,
+      createSettings: { name: `${card.username}'s lobby`, maxPlayers: 8, minLevel: 0, enabledMods: [] },
+      playerName: card.username,
+      playerCard: card,
+    });
   };
   const joinMultiplayerRoom = (): void => {
     if (!multiplayer || state.multiplayerServerType !== 'community') return;
-    if (!mpServerOk) {
-      setMpConnectError('Enter a valid WebSocket server address (ws:// or wss://).');
-      return;
-    }
-    const roomId = sanitizeRoomCode(mpRoomCode);
-    if (!roomId) {
-      setMpConnectError('Enter the room code shared by the host.');
+    const url = normalizeServerUrl(mpServerUrl);
+    if (!url) {
+      setMpConnectError('Enter the host IP:port (for example 192.168.1.20:8787) or a ws:// / wss:// address.');
       return;
     }
     setMpConnectError(null);
     persistServerUrl();
+    const roomId = sanitizeRoomCode(mpRoomCode);
+    const card = getLocalPlayerCard();
+    // No room code means "join the first open lobby on this server".
     onConnectMultiplayer(buildMultiplayerRules(state.multiplayerMode), {
-      url: mpServerUrl.trim(),
-      roomId,
-      playerName: profile.username || 'DemoPlayer',
+      url,
+      ...(roomId ? { roomId } : {}),
+      playerName: card.username,
+      playerCard: card,
     });
   };
 
@@ -119,8 +132,8 @@ export function LobbyPlay({ state, save, saveLoading, onChange, onContinue, onDi
     if (state.multiplayerServerType === 'community') {
       actionLabel = 'Host Match';
       actionNote = mpServerOk
-        ? `Host a new ${multiMode.name} shared-command room at ${mpServerUrl.trim()} — you'll get a room code to share.`
-        : 'Enter a valid WebSocket server address (ws:// or wss://) to host a room.';
+        ? `Open a pre-game lobby on ${normalizeServerUrl(mpServerUrl) ?? mpServerUrl.trim()} — set rules, generation, mods and level gating, chat, then start with friends or solo.`
+        : 'Enter the server IP:port (e.g. 192.168.1.20:8787) or a ws:// / wss:// address to host.';
       actionDisabled = !mpServerOk;
       actionUnavailable = false;
       action = hostMultiplayerRoom;
@@ -275,19 +288,19 @@ export function LobbyPlay({ state, save, saveLoading, onChange, onContinue, onDi
               <div className="mp-connect" aria-label="Direct connect">
                 <div className="mp-connect-head">
                   <IconGlobe size={15} aria-hidden="true" />
-                  <span>Direct connect</span>
-                  <em>Authoritative server · shared base, credits and defences</em>
+                  <span>Direct connect · pre-game lobby</span>
+                  <em>IP:port or ws:// URL · room code optional when one lobby is open</em>
                 </div>
                 <div className="mp-connect-fields">
                   <label className="mp-connect-field mp-connect-url">
-                    <span>Server address</span>
+                    <span>Server IP:port / WebSocket URL</span>
                     <input
-                      type="url"
+                      type="text"
                       inputMode="url"
                       spellCheck={false}
                       autoComplete="off"
                       value={mpServerUrl}
-                      placeholder="ws://localhost:8787"
+                      placeholder="192.168.1.20:8787"
                       onChange={(e) => {
                         setMpServerUrl(e.target.value);
                         setMpConnectError(null);
@@ -296,14 +309,14 @@ export function LobbyPlay({ state, save, saveLoading, onChange, onContinue, onDi
                     />
                   </label>
                   <label className="mp-connect-field mp-connect-room">
-                    <span>Room code</span>
+                    <span>Room code (optional)</span>
                     <input
                       type="text"
                       spellCheck={false}
                       autoComplete="off"
-                      maxLength={8}
+                      maxLength={24}
                       value={mpRoomCode}
-                      placeholder="e.g. K7M2Q"
+                      placeholder="Leave blank for open lobby"
                       onChange={(e) => {
                         setMpRoomCode(e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, ''));
                         setMpConnectError(null);
@@ -313,13 +326,13 @@ export function LobbyPlay({ state, save, saveLoading, onChange, onContinue, onDi
                       }}
                     />
                   </label>
-                  <button type="button" className="mp-connect-join" onClick={joinMultiplayerRoom} disabled={!mpServerOk || !sanitizeRoomCode(mpRoomCode)}>
-                    Join room
+                  <button type="button" className="mp-connect-join" onClick={joinMultiplayerRoom} disabled={!mpServerOk}>
+                    Join lobby
                   </button>
                 </div>
                 <p className={`mp-connect-note ${mpConnectError ? 'error' : ''}`} role={mpConnectError ? 'alert' : 'status'}>
                   {mpConnectError ??
-                    'Host Match below opens a new room on this server. To join an existing room, enter its code and choose Join room. Run the bundled server with `npm run server`.'}
+                    'Host Match opens a pre-game lobby where the host sets rules, world generation seed, enabled mods and level gating, and everyone can chat and edit their player card. Run `npm run server` on the host computer, then join from this page with its server address. On this HTTPS site browsers require a `wss://` address (built-in TLS or a TLS tunnel/reverse proxy).'}
                 </p>
               </div>
             ) : (

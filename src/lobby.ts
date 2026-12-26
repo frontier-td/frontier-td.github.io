@@ -142,10 +142,10 @@ export const SERVER_TYPES: readonly ServerTypeOption[] = [
     id: 'community',
     name: 'Community Servers',
     kicker: 'Direct connect available',
-    blurb: 'Player-hosted shared-command battles. Host a room or join with a room code. No premium account required.',
+    blurb: 'Player-hosted shared-command battles. Host a pre-game lobby or join by IP:port. No premium account required.',
     detail:
-      'Community servers are hosted by players over WebSocket. Host a new shared-command room or join one with a room code: the server is authoritative, and every player controls the shared base, credits and defences together. Server browsing, modpack sync and matchmaking are not implemented yet.',
-    availability: 'Direct connect is available — host a room or join with a room code below.',
+      'Community servers are self-hosted over WebSocket. Host Match opens a pre-game lobby with chat, player cards, level gating, host rules/generation/mods and a solo-or-co-op start. Join a lobby by IP:port with an optional room code: the server is authoritative, and every player controls the shared base, credits and defences together. Third-party server browsing and official matchmaking are not implemented yet.',
+    availability: 'Direct connect is available — host a pre-game lobby or join by IP:port below.',
   },
   {
     id: 'official',

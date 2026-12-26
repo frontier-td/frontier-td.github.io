@@ -1,8 +1,18 @@
 // FRONTIER authoritative multiplayer server.
-// Run with: npm run server   (bundles this file to server/dist/server.mjs and starts it)
-// Environment: PORT (default 8787), HOST (default 0.0.0.0).
+// Standalone process: the web app always runs from https://frontier-td.github.io/ (or the local Vite dev server)
+// and connects here over WebSocket. This server has no static hosting responsibilities.
+//
+// Run with: npm run server        (bundles this file to server/dist/server.mjs and starts it)
+// Environment:
+//   PORT      listening port (default 8787)
+//   HOST      bind address (default 0.0.0.0)
+//   TLS_CERT  optional PEM certificate path to serve wss:// directly
+//   TLS_KEY   optional PEM private key path (required with TLS_CERT)
 
 import http from 'node:http';
+import https from 'node:https';
+import fs from 'node:fs';
+import os from 'node:os';
 import { attachWebSocketServer, type WsConnection } from './ws';
 import { RoomManager } from '../src/multiplayer/authority';
 import {
@@ -17,6 +27,9 @@ const PORT = Number(process.env.PORT || DEFAULT_SERVER_PORT);
 const HOST = process.env.HOST || '0.0.0.0';
 const TICK_MS = 16;
 const startedAt = Date.now();
+const TLS_CERT = process.env.TLS_CERT?.trim();
+const TLS_KEY = process.env.TLS_KEY?.trim();
+const USE_TLS = Boolean(TLS_CERT && TLS_KEY);
 
 const manager = new RoomManager({ snapshotRateHz: 20 });
 
@@ -31,8 +44,12 @@ function jsonResponse(res: http.ServerResponse, status: number, body: unknown): 
   res.end(text);
 }
 
-const server = http.createServer((req, res) => {
+function requestHandler(req: http.IncomingMessage, res: http.ServerResponse): void {
   const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    jsonResponse(res, 405, { ok: false, error: 'Method not allowed' });
+    return;
+  }
   if (url.pathname === '/health') {
     jsonResponse(res, 200, {
       ok: true,
@@ -43,33 +60,49 @@ const server = http.createServer((req, res) => {
     });
     return;
   }
+  if (url.pathname === '/rooms') {
+    jsonResponse(res, 200, { ok: true, rooms: manager.openRooms() });
+    return;
+  }
   if (url.pathname === '/' || url.pathname === '/ws') {
     jsonResponse(res, 200, {
+      ok: true,
       service: 'FRONTIER multiplayer server',
       protocol: PROTOCOL_VERSION,
       websocket: '/ws',
       health: '/health',
-      hint: 'Open FRONTIER, choose Multiplayer -> Community, then host or join a room.',
+      rooms: '/rooms',
+      webApp: 'https://frontier-td.github.io/',
+      hint: 'Open the FRONTIER web app, choose Multiplayer -> Community, and connect with this server address.',
     });
     return;
   }
   jsonResponse(res, 404, { ok: false, error: 'Not found' });
-});
+}
+
+let server: http.Server | https.Server;
+if (USE_TLS) {
+  try {
+    const cert = fs.readFileSync(TLS_CERT as string);
+    const key = fs.readFileSync(TLS_KEY as string);
+    server = https.createServer({ cert, key }, requestHandler);
+  } catch (error) {
+    console.error(`[server] Could not read TLS_CERT / TLS_KEY: ${error instanceof Error ? error.message : String(error)}`);
+    process.exit(1);
+  }
+} else {
+  server = http.createServer(requestHandler);
+}
 
 let peerSeq = 0;
 
-attachWebSocketServer(server, (conn: WsConnection) => {
+attachWebSocketServer(server as unknown as http.Server, (conn: WsConnection) => {
   const peerId = `p${++peerSeq}`;
   let joined = false;
   const send = (message: ServerMessage): void => {
     conn.send(JSON.stringify(message));
   };
   manager.registerPeer({ id: peerId, send });
-  send({
-    type: 'error',
-    code: 'hello',
-    message: `FRONTIER multiplayer v${PROTOCOL_VERSION} — send join with roomId or create rules`,
-  });
 
   conn.onMessage = (text: string) => {
     let raw: unknown;
@@ -96,24 +129,53 @@ attachWebSocketServer(server, (conn: WsConnection) => {
         return;
       }
       joined = true;
-      console.log(`[room ${result.room!.id}] ${peerId} joined (${result.room!.players.size} players)`);
+      console.log(`[room ${result.room!.id}] ${peerId} joined lobby (${result.room!.players.size} players)`);
       return;
     }
     manager.handleClientMessage(peerId, message);
   };
 
   conn.onClose = () => {
-    manager.disconnect(peerId);
-    if (joined) console.log(`[server] ${peerId} disconnected`);
+    if (joined) {
+      const room = manager.roomOf(peerId);
+      manager.disconnect(peerId);
+      if (room) console.log(`[room ${room.id}] ${peerId} left (${room.players.size} players)`);
+    } else {
+      manager.disconnect(peerId);
+    }
   };
 });
 
 const tickTimer = setInterval(() => manager.tickAll(TICK_MS), TICK_MS);
-// Do not keep the process alive solely for the timer when the HTTP server has shut down.
+// Do not keep the process alive solely for the timer when the server has shut down.
 tickTimer.unref?.();
 
+function lanAddresses(): string[] {
+  const out: string[] = [];
+  try {
+    for (const list of Object.values(os.networkInterfaces())) {
+      for (const ni of list ?? []) {
+        if (ni.family === 'IPv4' && !ni.internal) out.push(ni.address);
+      }
+    }
+  } catch {
+    // ignore interface enumeration failures
+  }
+  return out;
+}
+
 server.listen(PORT, HOST, () => {
-  console.log(`FRONTIER multiplayer server listening on ws://localhost:${PORT}/ws (health: http://localhost:${PORT}/health)`);
+  const scheme = USE_TLS ? 'wss' : 'ws';
+  console.log(`FRONTIER multiplayer server listening on ${HOST}:${PORT} (${scheme})`);
+  console.log(`  WebSocket endpoint:  ${scheme}://localhost:${PORT}/ws`);
+  for (const ip of lanAddresses()) {
+    console.log(`  LAN endpoint:        ${scheme}://${ip}:${PORT}/ws   (address to enter: ${ip}:${PORT} or ${scheme}://${ip}:${PORT}/ws)`);
+  }
+  console.log(`  Health / open rooms: http://localhost:${PORT}/health  ·  http://localhost:${PORT}/rooms`);
+  console.log('  Web app:             https://frontier-td.github.io/  (Multiplayer -> Community)');
+  if (!USE_TLS) {
+    console.log('  Note: HTTPS pages require wss://. For direct TLS set TLS_CERT and TLS_KEY, or run a TLS tunnel/reverse proxy in front of this server.');
+  }
 });
 
 function shutdown(): void {

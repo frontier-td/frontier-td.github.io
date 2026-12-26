@@ -10,8 +10,8 @@ function makeRules(over: Partial<GameRules> = {}): GameRules {
   return {
     presetId: 'mp-test',
     presetName: 'MP Test',
-    startingCredits: 100000,
-    baseHealth: 50000,
+    startingCredits: 5000,
+    baseHealth: 10000,
     totalWaves: 0,
     aircraftEnabled: false,
     enemyScaling: 1,
@@ -129,17 +129,26 @@ describe('authoritative rooms and remote client mode', () => {
     expect(room.id).toMatch(/^[A-Z0-9]{5}$/);
     expect(room.players.get('peer1')).toMatchObject({ name: 'Host', host: true });
     expect(messages.some((m) => (m as { type: string }).type === 'welcome')).toBe(true);
-    expect(messages.some((m) => (m as { type: string }).type === 'state')).toBe(true);
+    // Rooms open in the pre-game lobby: no simulation state is streamed until the host starts.
+    expect(messages.some((m) => (m as { type: string }).type === 'lobby')).toBe(true);
+    expect(messages.some((m) => (m as { type: string }).type === 'state')).toBe(false);
+    expect(room.phase).toBe('lobby');
     // Duplicate join on same peer is refused.
     expect(manager.connect(peer, { type: 'join', version: PROTOCOL_VERSION, roomId: room.id }).ok).toBe(false);
-    // Second peer joins the same room and receives host/player info.
+    // Second peer joins the same lobby and receives host/player info.
     const secondMessages: unknown[] = [];
     const second = manager.connect({ id: 'peer2', send: (m) => secondMessages.push(m) }, { type: 'join', version: PROTOCOL_VERSION, roomId: room.id, player: { name: 'Wingman' } });
     expect(second.ok).toBe(true);
     expect(room.players.size).toBe(2);
-    const welcome2 = secondMessages.find((m) => (m as { type: string }).type === 'welcome') as { players: Array<{ name: string; host?: boolean }> };
+    const welcome2 = secondMessages.find((m) => (m as { type: string }).type === 'welcome') as { players: Array<{ name: string; host?: boolean }>; phase: string };
+    expect(welcome2.phase).toBe('lobby');
     expect(welcome2.players.map((p) => p.name)).toEqual(expect.arrayContaining(['Host', 'Wingman']));
     expect(manager.roomOf('peer2')).toBe(room);
+    // A late join after the host starts is refused because the shared match is in progress.
+    room.handleClientMessage('peer1', { type: 'startGame' });
+    expect(room.phase).toBe('playing');
+    expect(messages.some((m) => (m as { type: string }).type === 'state')).toBe(true);
+    expect(manager.connect({ id: 'peer3', send: () => undefined }, { type: 'join', version: PROTOCOL_VERSION, roomId: room.id }).ok).toBe(false);
     // Disconnect removes the peer; empty rooms expire after their TTL.
     manager.disconnect('peer2');
     expect(room.players.size).toBe(1);
@@ -176,6 +185,14 @@ describe('authoritative rooms and remote client mode', () => {
     expect(guest.connection()?.roomId).toBe(roomId);
     expect(guest.connection()?.players).toHaveLength(2);
     expect(guest.sim.deploying).toBe(true);
+    expect(host.connection()?.phase).toBe('lobby');
+    expect(guest.connection()?.phase).toBe('lobby');
+
+    // Host starts the match from the lobby; both sides transition to the authoritative simulation.
+    expect(host.startGame()).toBe(true);
+    await flush();
+    expect(host.connection()?.phase).toBe('playing');
+    expect(guest.connection()?.phase).toBe('playing');
 
     // Client time never advances locally.
     const timeBefore = guest.sim.time;
@@ -254,12 +271,14 @@ describe('authoritative rooms and remote client mode', () => {
     const rules = makeRules();
     const host = attachController(manager, 'p9', { rules, network: { url: 'memory://test', createRules: rules, playerName: 'Host' } });
     await flush();
-    expect(host.dispatch({ type: 'foundBase', x: -2, y: -2 }).ok).toBe(true);
-    await flush();
     const roomId = host.connection()!.roomId!;
     const guest = attachController(manager, 'p10', { rules, network: { url: 'memory://test', roomId, playerName: 'Guest' } });
     await flush();
     expect(guest.connection()?.status).toBe('connected');
+    expect(host.startGame()).toBe(true);
+    await flush();
+    expect(host.dispatch({ type: 'foundBase', x: -2, y: -2 }).ok).toBe(true);
+    await flush();
     const sim = host.sim;
 
     // Miner on an explored deposit cell (force the origin chunks so starter deposits are registered).
@@ -380,6 +399,11 @@ describe('GameRoom runtime', () => {
     const messages: unknown[] = [];
     const peer = { id: 'a', name: 'A', send: (m: unknown) => messages.push(m) };
     room.addPlayer(peer);
+    // A lobby room does not tick the simulation; the host starts the match explicitly.
+    room.tick(100);
+    expect(room.sim.time).toBe(0);
+    room.handleClientMessage('a', { type: 'startGame' });
+    expect(room.phase).toBe('playing');
     // Before base deployment time does not advance.
     room.tick(100);
     expect(room.sim.time).toBe(0);

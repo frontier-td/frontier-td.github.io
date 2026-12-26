@@ -115,7 +115,8 @@ function clampInt(v: number, min: number, max: number): number {
 function clampStep(v: number, min: number, max: number, step: number): number {
   if (!Number.isFinite(v)) return min;
   const clamped = Math.max(min, Math.min(max, v));
-  return Math.round(clamped / step) * step;
+  // Avoid floating-point noise such as 1.2000000000000002 from step rounding.
+  return Number((Math.round(clamped / step) * step).toFixed(4));
 }
 
 /** Validates rules loaded from storage or a save file. */
@@ -128,10 +129,24 @@ export function normalizeRules(input: Partial<GameRules> | null | undefined): Ga
     aircraftEnabled: Boolean(input?.aircraftEnabled),
     enemyScaling: Number(input?.enemyScaling ?? fallback.draft.enemyScaling),
   });
-  return buildRules(
+  const rules = buildRules(
     typeof input?.presetId === 'string' ? input.presetId : 'custom',
     typeof input?.presetName === 'string' ? input.presetName : 'Custom Rules',
     draft,
     Number.isFinite(input?.seed) ? Number(input?.seed) : makeSeed(),
   );
+  if (Array.isArray(input?.enabledMods)) {
+    const mods: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of input.enabledMods) {
+      if (mods.length >= 32) break;
+      if (typeof raw !== 'string') continue;
+      const id = raw.trim().slice(0, 120);
+      if (!id || !/^[\w.:/-]+$/.test(id) || seen.has(id)) continue;
+      seen.add(id);
+      mods.push(id);
+    }
+    if (mods.length > 0) rules.enabledMods = mods;
+  }
+  return rules;
 }
