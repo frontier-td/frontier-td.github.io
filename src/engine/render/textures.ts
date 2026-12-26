@@ -1,5 +1,8 @@
 import * as THREE from 'three';
 import type { EnemyType, FrameId, WeaponId } from '../../sim/types';
+import type { DefenseType } from '../../sim/arsenal';
+import { drawTurretBase, drawTurretHead, drawWallMount } from './towerArt';
+import { drawDefenseBase, drawDefenseHead, drawDefenseOverlay, drawBladeArm } from './defenseArt';
 
 // All battlefield artwork is generated procedurally into canvases at startup.
 // No external art assets are required and every sprite is a crisp top-down 2D view.
@@ -457,292 +460,6 @@ function drawGate(ctx: Ctx, s: number): void {
 // ---------------------------------------------------------------------------
 // Player turrets
 // ---------------------------------------------------------------------------
-
-function drawTurretBase(frame: FrameId, ctx: Ctx, s: number): void {
-  const c = s / 2;
-  const accent = frame === 'bastion' ? '#ffb648' : frame === 'aegis' ? '#9f8cff' : '#5fe3ff';
-  const radius = frame === 'bastion' ? s * 0.43 : frame === 'aegis' ? s * 0.4 : s * 0.38;
-  ctx.save();
-  ctx.shadowColor = 'rgba(0,0,0,0.65)';
-  ctx.shadowBlur = 10;
-  if (frame === 'bastion') {
-    fillRR(ctx, c - radius, c - radius, radius * 2, radius * 2, s * 0.12, '#1e2c36', '#6b889a', s * 0.035);
-    ctx.restore();
-    fillRR(ctx, c - radius * 0.8, c - radius * 0.8, radius * 1.6, radius * 1.6, s * 0.09, '#2a3c48', '#8a6a3e', s * 0.02);
-  } else {
-    const sides = frame === 'aegis' ? 8 : 8;
-    const pts: number[][] = [];
-    for (let i = 0; i < sides; i++) {
-      const a = (i / sides) * Math.PI * 2 + Math.PI / 8;
-      pts.push([c + Math.cos(a) * radius, c + Math.sin(a) * radius]);
-    }
-    const g = ctx.createLinearGradient(c - radius, c - radius, c + radius, c + radius);
-    g.addColorStop(0, frame === 'aegis' ? '#31435e' : '#2d4252');
-    g.addColorStop(1, '#0d161e');
-    poly(ctx, pts, g, frame === 'aegis' ? '#8796c8' : '#6f93a8', s * 0.035);
-    ctx.restore();
-    const inner: number[][] = pts.map(([x, y]) => [c + (x - c) * 0.72, c + (y - c) * 0.72]);
-    poly(ctx, inner, '#162530', 'rgba(0,0,0,0.5)', s * 0.02);
-  }
-  // Rotating collar ring
-  ctx.strokeStyle = accent;
-  ctx.globalAlpha = 0.75;
-  ctx.lineWidth = s * 0.025;
-  ctx.beginPath();
-  ctx.arc(c, c, s * 0.27, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.globalAlpha = 1;
-  // Accent lights
-  for (let i = 0; i < 4; i++) {
-    const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
-    glowDot(ctx, c + Math.cos(a) * radius * 0.8, c + Math.sin(a) * radius * 0.8, s * 0.032, accent);
-  }
-  circle(ctx, c, c, s * 0.19, '#111d26', '#3b586b', s * 0.02);
-}
-
-function drawTurretHead(weapon: WeaponId, ctx: Ctx, s: number): void {
-  // Everything is drawn pointing right (+X) and rotates around the canvas centre.
-  const cx = s * 0.47;
-  const cy = s / 2;
-  ctx.save();
-  ctx.translate(cx, cy);
-  const metal = ctx.createLinearGradient(-s * 0.16, -s * 0.2, s * 0.16, s * 0.2);
-  metal.addColorStop(0, '#587a8f');
-  metal.addColorStop(0.4, '#263c4c');
-  metal.addColorStop(1, '#0f1a23');
-  const steel = '#7ea3b8';
-
-  if (weapon === 'autocannon') {
-    // Twin barrels
-    for (const y of [-0.11, 0.11]) {
-      fillRR(ctx, s * 0.1, cy + y * s - s * 0.045, s * 0.4, s * 0.09, s * 0.02, '#1c2c38', steel, s * 0.02);
-      fillRR(ctx, s * 0.42, cy + y * s - s * 0.05, s * 0.09, s * 0.1, s * 0.02, '#31495a', '#9ab5c5', s * 0.018);
-    }
-    fillRR(ctx, -s * 0.17, -s * 0.16, s * 0.36, s * 0.32, s * 0.08, metal, '#7ea3b8', s * 0.028);
-    fillRR(ctx, -s * 0.08, -s * 0.1, s * 0.22, s * 0.2, s * 0.05, '#1c303f', 'rgba(0,0,0,0.4)', s * 0.02);
-    glowDot(ctx, s * 0.45, cy - s * 0.11, s * 0.035, '#ffd166');
-    glowDot(ctx, s * 0.45, cy + s * 0.11, s * 0.035, '#ffd166');
-  } else if (weapon === 'railcannon') {
-    // Long twin rails with glowing accel coils
-    fillRR(ctx, s * 0.05, cy - s * 0.1, s * 0.48, s * 0.055, s * 0.02, '#2a3d4c', '#94b3c5', s * 0.018);
-    fillRR(ctx, s * 0.05, cy + s * 0.045, s * 0.48, s * 0.055, s * 0.02, '#2a3d4c', '#94b3c5', s * 0.018);
-    ctx.save();
-    ctx.shadowColor = '#ffb347';
-    ctx.shadowBlur = s * 0.06;
-    ctx.fillStyle = '#ffcf7a';
-    ctx.fillRect(s * 0.12, cy - s * 0.018, s * 0.44, s * 0.036);
-    ctx.restore();
-    for (const x of [0.18, 0.27, 0.36, 0.45]) {
-      circle(ctx, s * x, cy - s * 0.072, s * 0.028, '#ffb347', '#fff0c9', s * 0.012);
-      circle(ctx, s * x, cy + s * 0.072, s * 0.028, '#ffb347', '#fff0c9', s * 0.012);
-    }
-    fillRR(ctx, -s * 0.19, -s * 0.13, s * 0.36, s * 0.26, s * 0.06, metal, '#7ea3b8', s * 0.028);
-    fillRR(ctx, -s * 0.1, -s * 0.075, s * 0.2, s * 0.15, s * 0.035, '#1c303f', undefined);
-    glowDot(ctx, -s * 0.02, 0, s * 0.045, '#ffb347');
-  } else if (weapon === 'pulse_laser') {
-    // Emitter housing and focusing lens
-    fillRR(ctx, -s * 0.17, -s * 0.17, s * 0.37, s * 0.34, s * 0.09, metal, '#7ea3b8', s * 0.028);
-    fillRR(ctx, s * 0.08, -s * 0.085, s * 0.17, s * 0.17, s * 0.04, '#1a2c3a', '#5f93ab', s * 0.02);
-    poly(ctx, [[-s * 0.02, -s * 0.15], [-s * 0.02, s * 0.15], [-s * 0.15, s * 0.1], [-s * 0.15, -s * 0.1]], '#213849', '#6f9ab0', s * 0.02);
-    glowDot(ctx, s * 0.235, 0, s * 0.085, '#5fe3ff', '#e8fdff');
-    circle(ctx, s * 0.235, 0, s * 0.11, undefined, 'rgba(160,240,255,0.65)', s * 0.022);
-    ctx.strokeStyle = 'rgba(95,227,255,0.8)';
-    ctx.lineWidth = s * 0.016;
-    for (const y of [-s * 0.13, s * 0.13]) {
-      ctx.beginPath();
-      ctx.moveTo(-s * 0.12, y);
-      ctx.lineTo(s * 0.06, y);
-      ctx.stroke();
-    }
-    glowDot(ctx, -s * 0.06, 0, s * 0.04, '#5fe3ff');
-  } else if (weapon === 'flamethrower') {
-    // Pressurised fuel tanks behind a wide burner nozzle.
-    circle(ctx, -s * 0.14, -s * 0.17, s * 0.1, '#5e2415', '#ff9b4a', s * 0.026);
-    circle(ctx, -s * 0.14, s * 0.17, s * 0.1, '#5e2415', '#ff9b4a', s * 0.026);
-    fillRR(ctx, -s * 0.2, -s * 0.17, s * 0.28, s * 0.34, s * 0.09, metal, '#7ea3b8', s * 0.028);
-    fillRR(ctx, -s * 0.02, -s * 0.1, s * 0.34, s * 0.2, s * 0.055, '#2a3238', '#b88a5c', s * 0.026);
-    fillRR(ctx, s * 0.28, -s * 0.13, s * 0.08, s * 0.26, s * 0.03, '#3a3a35', '#d7c19d', s * 0.022);
-    ctx.save();
-    ctx.shadowColor = '#ff7a2f';
-    ctx.shadowBlur = s * 0.09;
-    poly(ctx, [[s * 0.34, -s * 0.09], [s * 0.46, -s * 0.12], [s * 0.43, 0], [s * 0.46, s * 0.12], [s * 0.34, s * 0.09]], '#ff7a2f', '#ffd59a', s * 0.02);
-    ctx.restore();
-    glowDot(ctx, s * 0.32, 0, s * 0.06, '#ff7a2f', '#fff3d6');
-  } else if (weapon === 'cryo_emitter') {
-    // Cryogenic projector: three focusing prongs around a frost crystal.
-    fillRR(ctx, -s * 0.19, -s * 0.18, s * 0.32, s * 0.36, s * 0.09, metal, '#89b6cf', s * 0.028);
-    for (const y of [-s * 0.14, s * 0.14]) {
-      fillRR(ctx, s * 0.06, y - s * 0.03, s * 0.28, s * 0.06, s * 0.02, '#2b4a5d', '#a8dcf2', s * 0.02);
-    }
-    ctx.save();
-    ctx.shadowColor = '#8fe9ff';
-    ctx.shadowBlur = s * 0.08;
-    poly(ctx, [[s * 0.05, -s * 0.13], [s * 0.27, 0], [s * 0.05, s * 0.13], [s * 0.12, 0]], '#4fb8d8', '#dff8ff', s * 0.022);
-    ctx.restore();
-    glowDot(ctx, s * 0.3, 0, s * 0.083, '#8fe9ff', '#f4fdff');
-    circle(ctx, s * 0.3, 0, s * 0.115, undefined, 'rgba(160,235,255,0.65)', s * 0.022);
-    glowDot(ctx, -s * 0.07, 0, s * 0.04, '#8fe9ff');
-  } else if (weapon === 'saw_blades') {
-    // Launcher cradle holding a spinning toothed blade.
-    fillRR(ctx, -s * 0.19, -s * 0.18, s * 0.34, s * 0.36, s * 0.09, metal, '#8ea8b8', s * 0.028);
-    const bx = s * 0.17;
-    const br = s * 0.23;
-    ctx.save();
-    ctx.translate(bx, 0);
-    ctx.shadowColor = 'rgba(0,0,0,0.6)';
-    ctx.shadowBlur = s * 0.05;
-    const teeth = 12;
-    for (let i = 0; i < teeth; i++) {
-      const a = (i / teeth) * Math.PI * 2;
-      const a2 = a + (Math.PI / teeth) * 0.45;
-      const a3 = a + (Math.PI / teeth) * 0.95;
-      poly(ctx, [[Math.cos(a) * br, Math.sin(a) * br], [Math.cos(a2) * (br + s * 0.075), Math.sin(a2) * (br + s * 0.075)], [Math.cos(a3) * br, Math.sin(a3) * br]], '#cddbe4', '#ffffff', s * 0.016);
-    }
-    circle(ctx, 0, 0, br, '#64798a', '#f1f8fc', s * 0.028);
-    ctx.strokeStyle = 'rgba(190,220,235,0.65)';
-    ctx.lineWidth = s * 0.018;
-    ctx.beginPath();
-    ctx.arc(0, 0, br * 0.68, 0, Math.PI * 2);
-    ctx.stroke();
-    circle(ctx, 0, 0, br * 0.3, '#22303b', '#9db7c7', s * 0.022);
-    ctx.restore();
-    glowDot(ctx, -s * 0.04, 0, s * 0.04, '#e8f1f5');
-  } else if (weapon === 'tesla_coil') {
-    // Copper induction coil topped with a crackling electrode sphere.
-    fillRR(ctx, -s * 0.17, -s * 0.2, s * 0.34, s * 0.4, s * 0.09, metal, '#8fa9bb', s * 0.028);
-    ctx.strokeStyle = '#d9a36a';
-    ctx.lineWidth = s * 0.036;
-    for (const x of [-0.07, 0.02, 0.11]) {
-      ctx.beginPath();
-      ctx.moveTo(s * x, -s * 0.15);
-      ctx.lineTo(s * x, s * 0.15);
-      ctx.stroke();
-    }
-    fillRR(ctx, s * 0.1, -s * 0.045, s * 0.2, s * 0.09, s * 0.03, '#1b3042', '#9fdcff', s * 0.022);
-    ctx.save();
-    ctx.shadowColor = '#7fd0ff';
-    ctx.shadowBlur = s * 0.09;
-    for (const a of [-0.65, 0, 0.65]) {
-      ctx.strokeStyle = '#c8efff';
-      ctx.lineWidth = s * 0.025;
-      ctx.beginPath();
-      ctx.moveTo(s * 0.3, 0);
-      ctx.lineTo(s * 0.36, Math.sin(a) * s * 0.1);
-      ctx.lineTo(s * 0.43, -Math.sin(a) * s * 0.06);
-      ctx.stroke();
-    }
-    ctx.restore();
-    glowDot(ctx, s * 0.29, 0, s * 0.1, '#9fdcff', '#f2fbff');
-    circle(ctx, s * 0.29, 0, s * 0.13, undefined, 'rgba(150,220,255,0.62)', s * 0.02);
-  } else if (weapon === 'rocket_battery') {
-    // Twin-tube rocket pod with orange-tipped warheads.
-    fillRR(ctx, -s * 0.19, -s * 0.2, s * 0.36, s * 0.4, s * 0.08, metal, '#8fa9bb', s * 0.028);
-    for (const y of [-0.12, 0.12]) {
-      fillRR(ctx, -s * 0.08, y * s - s * 0.07, s * 0.4, s * 0.14, s * 0.035, '#26343e', '#c3d2dd', s * 0.024);
-      poly(ctx, [[s * 0.32, y * s - s * 0.055], [s * 0.42, y * s], [s * 0.32, y * s + s * 0.055]], '#ff8e4a', '#ffe1c2', s * 0.02);
-      glowDot(ctx, s * 0.37, y * s, s * 0.05, '#ff9d5c', '#fff1dc');
-    }
-    glowDot(ctx, -s * 0.08, 0, s * 0.035, '#ff9d5c');
-  } else if (weapon === 'ray_gun') {
-    // Retro-futuristic ray gun: ribbed barrel, dish emitter and green energy coil.
-    fillRR(ctx, -s * 0.2, -s * 0.16, s * 0.3, s * 0.32, s * 0.1, metal, '#9ab6c6', s * 0.026);
-    circle(ctx, -s * 0.07, 0, s * 0.1, '#173428', '#7dffb2', s * 0.024);
-    glowDot(ctx, -s * 0.07, 0, s * 0.055, '#7dffb2', '#effff6');
-    fillRR(ctx, 0, -s * 0.055, s * 0.3, s * 0.11, s * 0.04, '#1d332d', '#86e8b6', s * 0.022);
-    for (const x of [0.06, 0.13, 0.2]) {
-      ctx.strokeStyle = '#7dffb2';
-      ctx.lineWidth = s * 0.028;
-      ctx.beginPath();
-      ctx.moveTo(s * x, -s * 0.075);
-      ctx.lineTo(s * x, s * 0.075);
-      ctx.stroke();
-    }
-    poly(ctx, [[s * 0.29, -s * 0.1], [s * 0.42, -s * 0.15], [s * 0.39, 0], [s * 0.42, s * 0.15], [s * 0.29, s * 0.1]], '#183b2f', '#8dffbe', s * 0.022);
-    ctx.save();
-    ctx.shadowColor = '#7dffb2';
-    ctx.shadowBlur = s * 0.09;
-    glowDot(ctx, s * 0.39, 0, s * 0.07, '#7dffb2', '#f2fff8');
-    ctx.restore();
-    // antenna dish
-    ctx.strokeStyle = '#9ab6c6';
-    ctx.lineWidth = s * 0.024;
-    ctx.beginPath();
-    ctx.arc(-s * 0.09, -s * 0.18, s * 0.065, Math.PI * 0.15, Math.PI * 1.2);
-    ctx.stroke();
-  } else if (weapon === 'tornado_tower') {
-    // Storm turbine: three curved vanes around a teal vortex core.
-    fillRR(ctx, -s * 0.2, -s * 0.17, s * 0.36, s * 0.34, s * 0.1, metal, '#8fb8b5', s * 0.026);
-    ctx.save();
-    ctx.shadowColor = '#9ff5e3';
-    ctx.shadowBlur = s * 0.08;
-    for (let i = 0; i < 3; i++) {
-      const a = (i / 3) * Math.PI * 2 - Math.PI / 2;
-      ctx.save();
-      ctx.translate(s * 0.13, 0);
-      ctx.rotate(a);
-      ctx.beginPath();
-      ctx.moveTo(s * 0.05, 0);
-      ctx.quadraticCurveTo(s * 0.17, -s * 0.19, s * 0.29, -s * 0.07);
-      ctx.quadraticCurveTo(s * 0.16, -s * 0.03, s * 0.05, 0);
-      ctx.closePath();
-      ctx.fillStyle = 'rgba(159,245,227,0.75)';
-      ctx.fill();
-      ctx.strokeStyle = '#d9fff8';
-      ctx.lineWidth = s * 0.018;
-      ctx.stroke();
-      ctx.restore();
-    }
-    ctx.restore();
-    glowDot(ctx, s * 0.13, 0, s * 0.095, '#9ff5e3', '#f2fffc');
-    circle(ctx, s * 0.13, 0, s * 0.125, undefined, 'rgba(159,245,227,0.55)', s * 0.02);
-    for (const [x, y] of [[-0.11, -0.09], [-0.11, 0.09]] as const) {
-      circle(ctx, s * x, s * y, s * 0.035, '#1f4a48', '#9ff5e3', s * 0.016);
-    }
-  } else if (weapon === 'lava_coater') {
-    // Armoured crucible on a short, wide spout, brimming with molten rock.
-    fillRR(ctx, -s * 0.2, -s * 0.19, s * 0.36, s * 0.38, s * 0.1, metal, '#9a7a6a', s * 0.028);
-    fillRR(ctx, s * 0.04, -s * 0.135, s * 0.3, s * 0.27, s * 0.08, '#2b1c16', '#ff8a4a', s * 0.03);
-    ctx.save();
-    ctx.shadowColor = '#ff5a1f';
-    ctx.shadowBlur = s * 0.09;
-    circle(ctx, s * 0.12, 0, s * 0.105, '#ff7a2f', '#ffe0a8', s * 0.026);
-    circle(ctx, s * 0.19, -s * 0.03, s * 0.04, '#ffd166', '#fff4d4', s * 0.015);
-    poly(ctx, [[s * 0.34, -s * 0.075], [s * 0.41, 0], [s * 0.34, s * 0.075]], '#ff5a1f', '#ffd9a0', s * 0.02);
-    ctx.restore();
-    for (const y of [-0.16, 0.16]) circle(ctx, -s * 0.12, s * y, s * 0.045, '#3b241b', '#c98b62', s * 0.018);
-    // Drip streaks over the lip.
-    ctx.strokeStyle = 'rgba(255,122,47,0.8)';
-    ctx.lineWidth = s * 0.03;
-    ctx.beginPath();
-    ctx.moveTo(s * 0.2, s * 0.085);
-    ctx.lineTo(s * 0.2, s * 0.15);
-    ctx.stroke();
-  } else {
-    // Plasma mortar: fat barrel with magnetic rings
-    fillRR(ctx, -s * 0.18, -s * 0.19, s * 0.34, s * 0.38, s * 0.1, metal, '#7ea3b8', s * 0.03);
-    const barrel = ctx.createLinearGradient(0, -s * 0.15, 0, s * 0.15);
-    barrel.addColorStop(0, '#3c4a6a');
-    barrel.addColorStop(0.5, '#1c2236');
-    barrel.addColorStop(1, '#0d101b');
-    fillRR(ctx, s * 0.02, -s * 0.14, s * 0.36, s * 0.28, s * 0.06, barrel, '#8c7bd8', s * 0.028);
-    ctx.save();
-    ctx.shadowColor = '#c77dff';
-    ctx.shadowBlur = s * 0.07;
-    for (const x of [0.1, 0.21, 0.32]) {
-      ctx.strokeStyle = '#c77dff';
-      ctx.lineWidth = s * 0.035;
-      ctx.beginPath();
-      ctx.moveTo(s * x, -s * 0.13);
-      ctx.lineTo(s * x, s * 0.13);
-      ctx.stroke();
-    }
-    ctx.restore();
-    glowDot(ctx, s * 0.38, 0, s * 0.09, '#c77dff', '#f6e9ff');
-    circle(ctx, -s * 0.04, 0, s * 0.085, '#171d2e', '#8c7bd8', s * 0.03);
-    glowDot(ctx, -s * 0.04, 0, s * 0.045, '#c77dff');
-  }
-  ctx.restore();
-}
 
 // ---------------------------------------------------------------------------
 // Enemies
@@ -1328,6 +1045,11 @@ export interface SpriteTextures {
   magnetMine: THREE.Texture;
   turretBases: Record<FrameId, THREE.Texture>;
   turretHeads: Record<WeaponId, THREE.Texture>;
+  defenseBases: Record<DefenseType, THREE.Texture>;
+  defenseHeads: Record<DefenseType, THREE.Texture>;
+  defenseOverlays: Partial<Record<DefenseType, THREE.Texture>>;
+  bladeArm: THREE.Texture;
+  wallMount: THREE.Texture;
   enemies: Record<EnemyType, THREE.Texture>;
   playerAircraft: THREE.Texture;
   bossComponents: Record<string, THREE.Texture>;
@@ -1398,6 +1120,22 @@ export function createTextures(): SpriteTextures {
     tornado_tower: canvasTex(256, 256, (c, s) => drawTurretHead('tornado_tower', c, s)),
     lava_coater: canvasTex(256, 256, (c, s) => drawTurretHead('lava_coater', c, s)),
   };
+  const defenseSet = (draw: (type: DefenseType, c: Ctx, s: number) => void): Record<DefenseType, THREE.Texture> => ({
+    radiation: canvasTex(256, 256, (c, s) => draw('radiation', c, s)),
+    blades: canvasTex(256, 256, (c, s) => draw('blades', c, s)),
+    push: canvasTex(256, 256, (c, s) => draw('push', c, s)),
+    gate: canvasTex(256, 256, (c, s) => draw('gate', c, s)),
+    blackhole: canvasTex(256, 256, (c, s) => draw('blackhole', c, s)),
+  });
+  const defenseBases = defenseSet(drawDefenseBase);
+  const defenseHeads = defenseSet(drawDefenseHead);
+  const defenseOverlays: Partial<Record<DefenseType, THREE.Texture>> = {
+    radiation: canvasTex(256, 256, (c, s) => drawDefenseOverlay('radiation', c, s)),
+    gate: canvasTex(256, 256, (c, s) => drawDefenseOverlay('gate', c, s)),
+    blackhole: canvasTex(256, 256, (c, s) => drawDefenseOverlay('blackhole', c, s)),
+  };
+  const bladeArm = canvasTex(256, 64, (c, w, h) => drawBladeArm(c, w, h));
+  const wallMount = canvasTex(128, 128, drawWallMount);
   const enemies: Record<EnemyType, THREE.Texture> = {
     scout: canvasTex(128, 128, drawScout),
     swarm: canvasTex(128, 128, drawSwarm),
@@ -1431,8 +1169,13 @@ export function createTextures(): SpriteTextures {
     playerAircraft,
     ...Object.values(turretBases),
     ...Object.values(turretHeads),
+    ...Object.values(defenseBases),
+    ...Object.values(defenseHeads),
+    ...Object.values(defenseOverlays),
+    bladeArm,
+    wallMount,
     ...Object.values(enemies),
     ...Object.values(bossComponents),
   ];
-  return { rock, crystal, wall, base, airbase, gate, warning, pipFilled, pipEmpty, sawBlade, roadway, tarpit, caltrops, magnetMine, glow, turretBases, turretHeads, enemies, playerAircraft, bossComponents, all };
+  return { rock, crystal, wall, base, airbase, gate, warning, pipFilled, pipEmpty, sawBlade, roadway, tarpit, caltrops, magnetMine, glow, turretBases, turretHeads, defenseBases, defenseHeads, defenseOverlays, bladeArm, wallMount, enemies, playerAircraft, bossComponents, all };
 }

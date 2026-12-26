@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { Enemy, FocusOrder, FrameId, SimEvent, SimStatus, Structure, TrapKind, WeaponId } from '../../sim/types';
 import { ENEMIES, WEAPONS } from '../../sim/content';
-import { AMMUNITION, defenseStats } from '../../sim/arsenal';
+import { AMMUNITION, defenseStats, type DefenseType } from '../../sim/arsenal';
 import { bossComponentWorldPos, type Simulation } from '../../sim/simulation';
 import { CHUNK_SIZE, DEPLOY_REVEAL_RADIUS, RESOURCE_INFO, WORLD_PAN_LIMIT } from '../../sim/world';
 import { createTextures, type SpriteTextures } from './textures';
@@ -64,6 +64,15 @@ interface StructureView {
   coreMesh?: THREE.Mesh;
   coreMat?: THREE.MeshBasicMaterial;
   extraMats?: THREE.MeshBasicMaterial[];
+  /** Static defence extras. */
+  defenseType?: DefenseType;
+  spinMesh?: THREE.Mesh;
+  spinMat?: THREE.MeshBasicMaterial;
+  pulseRing?: THREE.Mesh;
+  pulseRingMat?: THREE.MeshBasicMaterial;
+  pulse?: number;
+  mountBase?: THREE.Mesh;
+  mountBaseMat?: THREE.MeshBasicMaterial;
   /** Animated turret feedback */
   muzzle?: THREE.Mesh;
   muzzleMat?: THREE.MeshBasicMaterial;
@@ -1083,52 +1092,102 @@ export class Renderer {
       return { group, kind: s.kind, head, baseMat, headMat, pipGroup, pips, pipBackingMat, frameId: s.config.frameId, weaponId: s.config.weaponId, halo, haloMat, muzzle, muzzleMat, recoil: 0, flash: 0 };
     }
     if (s.kind === 'defense') {
-      const type = s.defenseType;
-      const palette: Record<string, number> = {
-        radiation: 0xb9ff5c, blades: 0xdbe8f2, push: 0x6fe7ff, gate: 0x8fdcff, blackhole: 0xa06bff,
-      };
-      const color = palette[type] ?? 0xa4bd70;
+      const type = (s.defenseType ?? 'radiation') as DefenseType;
       const extraMats: THREE.MeshBasicMaterial[] = [];
-      const coreMat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.92, depthTest: false, depthWrite: false });
-      const coreMesh = new THREE.Mesh(new THREE.CircleGeometry(type === 'blackhole' ? 0.36 : 0.42, 24), coreMat);
-      coreMesh.position.z = 0.36;
-      coreMesh.renderOrder = 5;
+      // Emplacement base gantry.
+      const baseMat = new THREE.MeshBasicMaterial({
+        map: this.tex.defenseBases[type] ?? this.tex.defenseBases.radiation,
+        transparent: true,
+        depthTest: false,
+        depthWrite: false,
+      });
+      const baseMesh = new THREE.Mesh(this.plane, baseMat);
+      baseMesh.renderOrder = 4;
+      group.add(baseMesh);
+      extraMats.push(baseMat);
+      // Animated overlay: accretion swirl, radiation vanes or gate arcs.
+      const overlayTex = this.tex.defenseOverlays[type];
+      let spinMesh: THREE.Mesh | undefined;
+      let spinMat: THREE.MeshBasicMaterial | undefined;
+      if (overlayTex) {
+        spinMat = new THREE.MeshBasicMaterial({
+          map: overlayTex,
+          transparent: true,
+          opacity: 0.85,
+          blending: type === 'radiation' ? THREE.NormalBlending : THREE.AdditiveBlending,
+          depthTest: false,
+          depthWrite: false,
+        });
+        spinMesh = new THREE.Mesh(this.plane, spinMat);
+        spinMesh.position.z = type === 'blackhole' ? 0.012 : 0.03;
+        spinMesh.renderOrder = type === 'blackhole' ? 5 : 7;
+        group.add(spinMesh);
+        extraMats.push(spinMat);
+      }
+      // Superstructure (reactor drum, turbine hub, emitter cone, pylon caps, event horizon).
+      const coreMat = new THREE.MeshBasicMaterial({
+        map: this.tex.defenseHeads[type] ?? this.tex.defenseHeads.radiation,
+        transparent: true,
+        depthTest: false,
+        depthWrite: false,
+      });
+      const coreMesh = new THREE.Mesh(this.plane, coreMat);
+      coreMesh.position.z = 0.02;
+      coreMesh.renderOrder = 6;
       group.add(coreMesh);
       extraMats.push(coreMat);
-      if (type === 'blackhole') {
-        const coreDarkMat = new THREE.MeshBasicMaterial({ color: 0x08040f, transparent: true, opacity: 0.96, depthTest: false, depthWrite: false });
-        const coreDark = new THREE.Mesh(new THREE.CircleGeometry(0.25, 24), coreDarkMat);
-        coreDark.position.z = 0.37;
-        coreDark.renderOrder = 6;
-        group.add(coreDark);
-        extraMats.push(coreDarkMat);
-      }
-      const fieldMat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.24, blending: THREE.AdditiveBlending, depthTest: false, depthWrite: false, side: THREE.DoubleSide });
-      const fieldRing = new THREE.Mesh(new THREE.RingGeometry(0.94, 1.0, 56), fieldMat);
+      const color = type === 'radiation' ? 0xb9ff5c : type === 'blades' ? 0xf2b84b : type === 'push' ? 0x6fe7ff : type === 'gate' ? 0x8fdcff : 0xa06bff;
+      // Soft range aura showing the active field radius.
+      const fieldMat = new THREE.MeshBasicMaterial({
+        color,
+        transparent: true,
+        opacity: type === 'blackhole' ? 0.2 : 0.11,
+        blending: THREE.AdditiveBlending,
+        depthTest: false,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      const fieldRing = new THREE.Mesh(new THREE.RingGeometry(0.965, 1.0, 72), fieldMat);
       fieldRing.position.z = 0.33;
       fieldRing.renderOrder = 2;
-      fieldRing.scale.set(1, 1, 1);
       group.add(fieldRing);
       extraMats.push(fieldMat);
+      // Emission ripple triggered by pulse events.
+      const pulseRingMat = new THREE.MeshBasicMaterial({
+        color,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthTest: false,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      const pulseRing = new THREE.Mesh(new THREE.RingGeometry(0.86, 1.0, 56), pulseRingMat);
+      pulseRing.position.z = 0.32;
+      pulseRing.renderOrder = 3;
+      pulseRing.visible = false;
+      group.add(pulseRing);
+      extraMats.push(pulseRingMat);
+      // Textured saw arms for the Rotating Blade Tower.
       let bladeGroup: THREE.Group | undefined;
       const blades: THREE.Mesh[] = [];
       if (type === 'blades') {
         bladeGroup = new THREE.Group();
-        bladeGroup.position.z = 0.4;
-        const bladeMat = new THREE.MeshBasicMaterial({ color: 0xf2f8ff, transparent: true, opacity: 0.9, depthTest: false, depthWrite: false, side: THREE.DoubleSide });
+        bladeGroup.position.z = 0.03;
+        const bladeMat = new THREE.MeshBasicMaterial({ map: this.tex.bladeArm, transparent: true, depthTest: false, depthWrite: false, side: THREE.DoubleSide });
         extraMats.push(bladeMat);
-        const bladeGeo = new THREE.PlaneGeometry(1, 0.085);
+        const bladeGeo = new THREE.PlaneGeometry(1, 0.26);
         bladeGeo.translate(0.5, 0, 0);
         for (let i = 0; i < 8; i++) {
           const blade = new THREE.Mesh(bladeGeo, bladeMat);
-          blade.renderOrder = 6;
+          blade.renderOrder = 5;
           bladeGroup.add(blade);
           blades.push(blade);
         }
         group.add(bladeGroup);
       }
       group.position.set(s.x + 0.5, s.y + 0.5, 0.3);
-      return { group, kind: s.kind, coreMesh, coreMat, fieldRing, fieldMat, bladeGroup, blades, extraMats };
+      return { group, kind: s.kind, defenseType: type, coreMesh, coreMat, fieldRing, fieldMat, bladeGroup, blades, spinMesh, spinMat, pulseRing, pulseRingMat, pulse: 0, extraMats };
     }
     // Every Structure kind is handled above; this satisfies the return type.
     return { group, kind: 'wall' };
@@ -1315,11 +1374,19 @@ export class Renderer {
         view.baseMat.opacity = Math.min(1, 0.82 + lvl * 0.04);
         if (s.mount) {
           if (!view.head) {
+            if (!view.mountBase) {
+              view.mountBaseMat = new THREE.MeshBasicMaterial({ map: this.tex.wallMount, transparent: true, depthTest: false, depthWrite: false });
+              view.mountBase = new THREE.Mesh(this.plane, view.mountBaseMat);
+              view.mountBase.scale.set(0.92, 0.92, 1);
+              view.mountBase.position.z = 0.012;
+              view.mountBase.renderOrder = 4;
+              view.group.add(view.mountBase);
+            }
             const fallbackHead = this.tex.turretHeads[s.mount.config.weaponId] ?? this.tex.turretHeads.autocannon;
             view.headMat = new THREE.MeshBasicMaterial({ map: this.textureFor('turretHead', s.mount.config.weaponId, fallbackHead), transparent: true, depthTest: false, depthWrite: false });
             view.head = new THREE.Mesh(this.plane, view.headMat);
             view.head.scale.set(0.94, 0.94, 1);
-            view.head.position.z = 0.02;
+            view.head.position.z = 0.028;
             view.head.renderOrder = 5;
             view.group.add(view.head);
             if (!view.muzzle) {
@@ -1334,25 +1401,56 @@ export class Renderer {
           this.animateTurretView(view, s.mount.angle, dt, time, 0x74e39a, mountLevels);
         }
       }
-      if (s.kind === 'defense' && view.fieldRing && view.fieldMat) {
-        const type = s.defenseType;
-        const st = defenseStats(type as 'radiation' | 'blades' | 'push' | 'gate' | 'blackhole', s.upgrades ?? {});
-        const wear = s.maxHp > 0 ? Math.max(0.2, Math.min(1, s.hp / s.maxHp)) : 1;
-        view.fieldRing.scale.set(st.radius, st.radius, 1);
-        view.fieldRing.rotation.z = time * (type === 'blackhole' ? 0.22 : type === 'radiation' ? 0.4 : 0.12);
-        view.fieldMat.opacity = (type === 'blackhole' ? 0.3 : 0.16) + 0.08 * Math.sin(time * 3 + s.id) * wear;
-        if (view.bladeGroup && view.blades) {
+      if (s.kind === 'defense') {
+        const type = (s.defenseType ?? 'radiation') as DefenseType;
+        const st = defenseStats(type, (s.upgrades ?? {}) as Record<string, number>);
+        const wear = s.maxHp > 0 ? Math.max(0.25, Math.min(1, s.hp / s.maxHp)) : 1;
+        const pulse = (view.pulse = Math.max(0, (view.pulse ?? 0) - dt * 2.4));
+        if (view.fieldRing && view.fieldMat) {
+          view.fieldRing.visible = type !== 'blades';
+          view.fieldRing.scale.set(st.radius, st.radius, 1);
+          view.fieldRing.rotation.z = time * (type === 'radiation' ? 0.12 : type === 'blackhole' ? -0.08 : 0.05);
+          const baseOp = type === 'blackhole' ? 0.2 : 0.11;
+          view.fieldMat.opacity = (baseOp + 0.045 * Math.sin(time * 2.4 + s.id)) * wear + pulse * 0.18;
+        }
+        if (view.pulseRing && view.pulseRingMat) {
+          if (pulse > 0.01) {
+            const sc = 0.5 + Math.max(0, st.radius - 0.5) * Math.min(1, (1 - pulse) * 1.35);
+            view.pulseRing.visible = true;
+            view.pulseRing.scale.set(sc, sc, 1);
+            view.pulseRingMat.opacity = (type === 'blades' ? 0.3 : 0.55) * pulse * wear;
+          } else {
+            view.pulseRing.visible = false;
+          }
+        }
+        if (type === 'blackhole' && view.spinMesh && view.spinMat) {
+          view.spinMesh.rotation.z = -time * 0.75;
+          view.spinMat.opacity = 0.78 + 0.14 * Math.sin(time * 2.3 + s.id);
+          const ss = 1 + 0.025 * Math.sin(time * 1.9);
+          view.spinMesh.scale.set(ss, ss, 1);
+        } else if (type === 'radiation' && view.spinMesh && view.spinMat) {
+          view.spinMesh.rotation.z = time * 0.5;
+          view.spinMat.opacity = 0.62 + 0.26 * Math.sin(time * 3 + s.id);
+        } else if (type === 'gate' && view.spinMesh && view.spinMat) {
+          view.spinMat.opacity = 0.5 + 0.32 * Math.abs(Math.sin(time * 9 + s.id)) + pulse * 0.3;
+          view.spinMesh.scale.set(1 + 0.015 * Math.sin(time * 17), 1, 1);
+        }
+        if (view.coreMat && view.coreMesh) {
+          view.coreMat.opacity = 0.93 + 0.07 * Math.sin(time * 2.2 + s.id);
+          if (type !== 'blades') {
+            const cs = 1 + 0.015 * Math.sin(time * 2.8 + s.id) + pulse * 0.03;
+            view.coreMesh.scale.set(cs, cs, 1);
+          }
+        }
+        if (type === 'blades' && view.bladeGroup && view.blades) {
           view.bladeGroup.rotation.z = s.spin ?? 0;
           for (let i = 0; i < view.blades.length; i++) {
             const blade = view.blades[i];
             blade.visible = i < st.bladeCount;
-            const angle = (i * Math.PI * 2) / st.bladeCount;
-            blade.rotation.z = angle;
+            blade.rotation.z = (i * Math.PI * 2) / st.bladeCount;
             blade.scale.set(st.radius, 1, 1);
           }
-          if (view.fieldRing) view.fieldRing.visible = false;
         }
-        if (view.coreMat) view.coreMat.opacity = 0.72 + 0.2 * Math.sin(time * 2.4 + s.id);
       }
       if (s.kind === 'turret') {
         const accentNum = s.config.frameId === 'bastion' ? 0xffb648 : s.config.frameId === 'aegis' ? 0x9f8cff : 0x5fe3ff;
@@ -1401,14 +1499,15 @@ export class Renderer {
         this.scene.remove(view.group);
         view.baseMat?.dispose();
         view.headMat?.dispose();
+        view.mountBaseMat?.dispose();
         if (view.pips) for (const pip of view.pips) pip.mat.dispose();
         view.pipBackingMat?.dispose();
         view.muzzleMat?.dispose();
         view.haloMat?.dispose();
         if (view.halo) view.halo.geometry.dispose();
         if (view.extraMats) for (const m of view.extraMats) m.dispose();
-        if (view.coreMesh) view.coreMesh.geometry.dispose();
         if (view.fieldRing) view.fieldRing.geometry.dispose();
+        if (view.pulseRing) view.pulseRing.geometry.dispose();
         if (view.blades && view.blades.length > 0) view.blades[0].geometry.dispose();
         if (view.warning) {
           this.scene.remove(view.warning);
@@ -1681,13 +1780,18 @@ export class Renderer {
           this.ghostPreviewBase.position.set(ghost.cx, ghost.cy, 0.8);
           this.ghostPreviewBase.scale.set(0.96, 0.96, 1);
         } else if (ghost.tool === 'defense') {
-          setTex(this.ghostPreviewBaseMat, this.tex.wall);
+          const defType = (ghost.defenseType ?? 'radiation') as DefenseType;
+          setTex(this.ghostPreviewBaseMat, this.tex.defenseBases[defType] ?? this.tex.defenseBases.radiation);
+          setTex(this.ghostPreviewHeadMat, this.tex.defenseHeads[defType] ?? this.tex.defenseHeads.radiation);
           this.ghostPreviewBase.visible = true;
           this.ghostPreviewBase.position.set(ghost.cx, ghost.cy, 0.8);
-          this.ghostPreviewHead.visible = false;
-          this.ghostPreviewBase.scale.set(0.9, 0.9, 1);
-          const defColor = ghost.defenseType === 'radiation' ? 0xb9ff5c : ghost.defenseType === 'blades' ? 0xdbe8f2 : ghost.defenseType === 'push' ? 0x6fe7ff : ghost.defenseType === 'gate' ? 0x8fdcff : 0xa06bff;
+          this.ghostPreviewBase.scale.set(0.98, 0.98, 1);
+          this.ghostPreviewHead.visible = true;
+          this.ghostPreviewHead.position.set(ghost.cx, ghost.cy, 0.81);
+          this.ghostPreviewHead.scale.set(0.98, 0.98, 1);
+          const defColor = defType === 'radiation' ? 0xb9ff5c : defType === 'blades' ? 0xdbe8f2 : defType === 'push' ? 0x6fe7ff : defType === 'gate' ? 0x8fdcff : 0xa06bff;
           this.ghostPreviewBaseMat.color.setHex(ghost.valid ? defColor : 0xff7b8a);
+          this.ghostPreviewHeadMat.color.setHex(ghost.valid ? defColor : 0xff7b8a);
         } else if (ghost.tool === 'terrain') {
           this.ghostPreviewBase.visible = false;
           this.ghostPreviewHead.visible = false;
@@ -2121,6 +2225,17 @@ export class Renderer {
         this.spawnParticle(ev.toX, ev.toY, new THREE.Color(ev.color), 0, 0, 0.16, 0.26, 0.06, 2);
         break;
       case 'pulse': {
+        if (ev.kind === 'radiation' || ev.kind === 'blades' || ev.kind === 'push' || ev.kind === 'gate' || ev.kind === 'blackhole') {
+          for (const v of this.structureViews.values()) {
+            if (v.kind !== 'defense' || v.defenseType !== ev.kind) continue;
+            const dx = v.group.position.x - ev.x;
+            const dy = v.group.position.y - ev.y;
+            if (dx * dx + dy * dy < 0.16) {
+              v.pulse = 1;
+              break;
+            }
+          }
+        }
         const colorMap: Record<string, number> = {
           radiation: 0xc8ff6a, push: 0x7fe7ff, blackhole: 0x9b6bff, void: 0xb388ff, frost: 0xa9ecff,
           fracture: 0xd07bff, singularity: 0xc39bff, blades: 0xe8f4ff, gate: 0x8fdcff, annihilation: 0xffe08a,
@@ -2325,6 +2440,8 @@ export class Renderer {
       this.scene.remove(v.group);
       v.baseMat?.dispose();
       v.headMat?.dispose();
+      v.mountBaseMat?.dispose();
+      if (v.extraMats) for (const m of v.extraMats) m.dispose();
       if (v.warning) {
         this.scene.remove(v.warning);
         v.warningMat?.dispose();
