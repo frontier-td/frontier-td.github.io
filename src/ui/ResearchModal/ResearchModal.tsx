@@ -57,7 +57,13 @@ export function ResearchModal({ snap, onClose, onUnlockPermanent, onUnlockField,
   );
   const permanentSelectedId = selectedPermanentId && permanentData.nodes.some((n) => n.id === selectedPermanentId)
     ? selectedPermanentId
-    : (permanentData.nodes.find((n) => n.state === 'available') ?? permanentData.nodes[0])?.id ?? null;
+    : (() => {
+        const roots = permanentData.nodes.filter((n) => (n.branchId ?? n.id) === n.id);
+        return (roots.find((n) => n.state === 'available')
+          ?? roots.find((n) => n.state === 'unlocked')
+          ?? permanentData.nodes.find((n) => n.state === 'available')
+          ?? permanentData.nodes[0])?.id ?? null;
+      })();
   const selectedPermanent = permanentSelectedId ? permanentData.nodes.find((n) => n.id === permanentSelectedId) ?? null : null;
 
   const fieldAction: ResearchTreeAction | null = selectedField && selectedField.state !== 'unlocked'
@@ -141,10 +147,10 @@ export function ResearchModal({ snap, onClose, onUnlockPermanent, onUnlockField,
             key="battle-field"
             treeKey="battle-field"
             title="Field Research"
-            subtitle="This game only — spend Field Research Points earned by clearing boss waves (1 per boss wave). Every upgrade costs at least 2 Field RP, and the whole field tree resets when you start a new game."
+            subtitle="This game only — spend Field Research Points earned by clearing boss waves (1 per boss wave; boss waves arrive every 5th wave, with multi-boss milestones every 25th). Every upgrade costs at least 2 Field RP, and the whole field tree resets when you start a new game."
             points={snap.fieldResearch.points}
             pointsLabel="Field RP"
-            pointsHint="Earned only from boss waves: +1 Field Research Point per boss wave cleared"
+            pointsHint="Earned only from boss waves: +1 Field Research Point per boss wave cleared (every 5th wave; 25th-wave milestones are multi-boss)"
             nodes={fieldData.nodes}
             edges={fieldData.edges}
             selectedId={fieldSelectedId}
@@ -157,17 +163,17 @@ export function ResearchModal({ snap, onClose, onUnlockPermanent, onUnlockField,
             tabs={tabs}
             onClose={onClose}
             banner={<p className="rtv-banner"><b>Temporary run upgrades.</b> Field Research resets every game. Permanent unlocks are on the other tab and use profile Research Points.</p>}
-            footerExtra={<span className="rtv-footer-note">Boss waves cleared award +1 Field RP each · 2+ Field RP per upgrade</span>}
+            footerExtra={<span className="rtv-footer-note">Boss waves (every 5th wave; 25-wave multi-boss milestones) award +1 Field RP each · 2+ Field RP per upgrade</span>}
           />
         ) : (
           <ResearchTreeView
             key="battle-permanent"
             treeKey="battle-permanent"
             title="Permanent Unlocks"
-            subtitle="Spend Research Points earned from levelling (1 per level, +2 bonus at every 10th level). Unlocks made here or in the menu are saved to your profile forever."
+            subtitle="Spend Research Points earned from levelling (1 per level, +2 bonus at every 10th level). Unlocks made here or in the menu are saved to your profile forever. Field RP from boss waves is spent on the Field Research tab."
             points={profile.researchPoints}
             pointsLabel="Research Points"
-            pointsHint="Earn 1 Research Point per level and +2 bonus at every 10th level"
+            pointsHint="Research Points: 1 per level and +2 bonus every 10th level. Boss waves award 1 Field Research Point each for temporary in-game upgrades."
             nodes={permanentNodes}
             edges={permanentData.edges}
             selectedId={permanentSelectedId}

@@ -26,10 +26,15 @@ export function ResearchScreen({ onBackToPlay }: ResearchScreenProps) {
     [data.nodes, iconUrls],
   );
 
-  // Keep a valid selection; prefer the first available node initially.
+  // Keep a valid selection; prefer an available node on the initial research ring.
   useEffect(() => {
     if (selectedId && data.nodes.some((n) => n.id === selectedId)) return;
-    const preferred = data.nodes.find((n) => n.state === 'available') ?? data.nodes.find((n) => n.state === 'unlocked') ?? data.nodes[0];
+    const roots = data.nodes.filter((n) => (n.branchId ?? n.id) === n.id);
+    const preferred = roots.find((n) => n.state === 'available')
+      ?? roots.find((n) => n.state === 'unlocked')
+      ?? data.nodes.find((n) => n.state === 'available')
+      ?? data.nodes.find((n) => n.state === 'unlocked')
+      ?? data.nodes[0];
     setSelectedId(preferred?.id ?? null);
   }, [data, selectedId]);
 
@@ -57,10 +62,10 @@ export function ResearchScreen({ onBackToPlay }: ResearchScreenProps) {
       <ResearchTreeView
         treeKey="menu-permanent"
         title="Research"
-        subtitle="Permanent unlocks — spend Research Points earned from levelling. Every 10th level grants +2 bonus Research Points, and unlocks here persist across every session."
+        subtitle="Permanent unlocks — spend Research Points from levelling (1 per level, +2 bonus every 10th level). Boss waves (every 5th wave; multi-boss milestones every 25th) award 1 Field RP each for temporary in-game Field Research."
         points={profile.researchPoints}
         pointsLabel="Research Points"
-        pointsHint="Earn 1 Research Point per level and +2 bonus at every 10th level"
+        pointsHint="Research Points: 1 per level and +2 bonus every 10th level. Boss waves award 1 Field Research Point each for temporary in-game Field Research."
         nodes={nodes}
         edges={data.edges}
         selectedId={selectedId}
@@ -73,7 +78,6 @@ export function ResearchScreen({ onBackToPlay }: ResearchScreenProps) {
         level={profile.level}
         xp={profile.experience}
         xpNext={profile.experienceToNextLevel}
-        onClose={onBackToPlay}
         footerExtra={(
           <button type="button" className="rtv-back-btn" onClick={onBackToPlay}>
             ← Return to Play

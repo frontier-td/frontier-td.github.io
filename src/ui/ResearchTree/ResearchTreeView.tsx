@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { getModManager } from '../../Game/bootstrap';
 import { coreRegistry } from '../../Game/Content/coreContent';
 import { HUB_ID } from '../../Game/Progression/researchLayout';
@@ -323,6 +323,7 @@ export function ResearchTreeView({
   const [category, setCategory] = useState<string>('all');
   const [view, setView] = useState({ zoom: 1, panX: 0, panY: 0 });
   const [canvasSize, setCanvasSize] = useState({ w: 960, h: 620 });
+  const [canvasMeasured, setCanvasMeasured] = useState(false);
   const [dragging, setDragging] = useState(false);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef(view);
@@ -331,6 +332,8 @@ export function ResearchTreeView({
   const dragRef = useRef<{ id: number; startX: number; startY: number; panX: number; panY: number; moved: boolean } | null>(null);
   const pointersRef = useRef(new Map<number, { x: number; y: number }>());
   const pinchRef = useRef<{ dist: number; zoom: number; midX: number; midY: number; panX: number; panY: number } | null>(null);
+  const lastTapRef = useRef<{ x: number; y: number; time: number } | null>(null);
+  const lastPointerTypeRef = useRef<string>('mouse');
 
   const palette = useMemo(() => buildBranchPalette(nodes), [nodes]);
   const nodeById = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
@@ -366,8 +369,7 @@ export function ResearchTreeView({
   const selected = selectedId ? nodeById.get(selectedId) ?? null : null;
   const selectedColor = selected ? palette.get(selected.branchId ?? selected.id) ?? fallbackColor : fallbackColor;
 
-  const contentRect = useMemo<Rect>(() => {
-    const list = visibleNodes.length > 0 ? visibleNodes : nodes;
+  const boundsFor = (list: ResearchTreeNodeView[]): Rect => {
     let x0 = -128;
     let x1 = 128;
     let y0 = -122;
@@ -382,7 +384,30 @@ export function ResearchTreeView({
       return { x0: -320, y0: -280, x1: 320, y1: 300 };
     }
     return { x0, y0, x1, y1 };
-  }, [visibleNodes, nodes]);
+  };
+
+  const contentRect = useMemo<Rect>(() => boundsFor(visibleNodes.length > 0 ? visibleNodes : nodes), [visibleNodes, nodes]);
+  const fullContentRect = useMemo<Rect>(() => boundsFor(nodes), [nodes]);
+  // Default "All paths" view frames the hub and the initial ring of research areas rather than
+  // zooming all the way out to the furthest leaf, so branches start large and readable.
+  const coreFocusZoom = useMemo(() => {
+    const roots = nodes.filter((n) => (n.branchId ?? n.id) === n.id);
+    const list = roots.length > 0 ? roots : nodes;
+    let x0 = -128;
+    let x1 = 128;
+    let y0 = -126;
+    let y1 = 148;
+    for (const n of list) {
+      x0 = Math.min(x0, n.x - 84);
+      x1 = Math.max(x1, n.x + 84);
+      y0 = Math.min(y0, n.y - 76);
+      y1 = Math.max(y1, n.y + 92);
+    }
+    if (canvasSize.w <= 0 || canvasSize.h <= 0) return 1;
+    const fullFit = viewportFitScale(fullContentRect, canvasSize.w, canvasSize.h);
+    const rootFit = Math.min(canvasSize.w / Math.max(1, x1 - x0), canvasSize.h / Math.max(1, y1 - y0)) * 0.86;
+    return clamp(rootFit / Math.max(0.0001, fullFit), 1, MAX_ZOOM);
+  }, [nodes, fullContentRect, canvasSize.w, canvasSize.h]);
 
   const contentCenter = useMemo(
     () => ({ x: (contentRect.x0 + contentRect.x1) / 2, y: (contentRect.y0 + contentRect.y1) / 2 }),
@@ -397,22 +422,16 @@ export function ResearchTreeView({
   const centerY = contentCenter.y + view.panY;
   const viewBox = `${(centerX - visW / 2).toFixed(2)} ${(centerY - visH / 2).toFixed(2)} ${visW.toFixed(2)} ${visH.toFixed(2)}`;
 
-  // Keep the viewport in bounds when the category, tree tab or canvas size changes.
-  useEffect(() => {
-    setView((current) => clampView(current, contentRect, canvasSize.w, canvasSize.h));
-  }, [contentRect, canvasSize.w, canvasSize.h]);
-
-  useEffect(() => {
-    // Tree tab changes are remounted with a key; category changes reset to fit.
-    setView({ zoom: 1, panX: 0, panY: 0 });
-  }, [category, treeKey]);
-
-  useEffect(() => {
+  // Measure the canvas before applying the initial framing so the default focus matches the real viewport.
+  useLayoutEffect(() => {
     const el = wrapRef.current;
     if (!el) return;
     const measure = (): void => {
       const rect = el.getBoundingClientRect();
-      setCanvasSize({ w: Math.max(240, Math.round(rect.width)), h: Math.max(220, Math.round(rect.height)) });
+      const w = Math.max(240, Math.round(rect.width));
+      const h = Math.max(220, Math.round(rect.height));
+      setCanvasSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+      if (rect.width > 0 && rect.height > 0) setCanvasMeasured(true);
     };
     measure();
     const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
@@ -423,6 +442,26 @@ export function ResearchTreeView({
       window.removeEventListener('resize', measure);
     };
   }, []);
+
+  // Keep the viewport in bounds when the category, tree tab or canvas size changes.
+  useEffect(() => {
+    setView((current) => clampView(current, contentRect, canvasSize.w, canvasSize.h));
+  }, [contentRect, canvasSize.w, canvasSize.h]);
+
+  useEffect(() => {
+    if (!canvasMeasured) return;
+    if (category === 'all') {
+      setView(clampView(
+        { zoom: coreFocusZoom, panX: -contentCenter.x, panY: -contentCenter.y },
+        contentRect,
+        canvasSize.w,
+        canvasSize.h,
+      ));
+    } else {
+      setView({ zoom: 1, panX: 0, panY: 0 });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [category, treeKey, canvasMeasured]);
 
   const visibleEdges = useMemo(
     () => edges.filter((e) => (e.from === HUB_ID || visibleSet.has(e.from)) && visibleSet.has(e.to)),
@@ -507,8 +546,17 @@ export function ResearchTreeView({
 
   const selectCategory = (id: string): void => {
     setCategory(id);
-    setView({ zoom: 1, panX: 0, panY: 0 });
-    const list = id === 'all' ? nodes : nodes.filter((n) => n.category === id);
+    if (id === 'all') {
+      const current = selectedId ? nodeById.get(selectedId) : null;
+      const currentOnInitialRing = Boolean(current && (current.branchId ?? current.id) === current.id);
+      if (!currentOnInitialRing) {
+        const roots = nodes.filter((n) => (n.branchId ?? n.id) === n.id);
+        const preferred = roots.find((n) => n.state === 'available') ?? roots.find((n) => n.state === 'unlocked') ?? roots[0] ?? nodes[0];
+        if (preferred) onSelect(preferred.id);
+      }
+      return;
+    }
+    const list = nodes.filter((n) => n.category === id);
     if (!selectedId || !list.some((n) => n.id === selectedId)) {
       const preferred = list.find((n) => n.state === 'available') ?? list.find((n) => n.state === 'unlocked') ?? list[0];
       if (preferred) onSelect(preferred.id);
@@ -517,6 +565,7 @@ export function ResearchTreeView({
 
   const handlePointerDown = (event: ReactPointerEvent<SVGSVGElement>): void => {
     if (event.pointerType === 'mouse' && event.button !== 0) return;
+    lastPointerTypeRef.current = event.pointerType;
     const el = event.currentTarget;
     pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
     suppressClickRef.current = false;
@@ -599,13 +648,34 @@ export function ResearchTreeView({
     } catch { /* ignore */ }
     if (pointersRef.current.size < 2) pinchRef.current = null;
     const drag = dragRef.current;
+    let wasTap = false;
     if (drag && drag.id === event.pointerId) {
       if (drag.moved) {
         suppressClickRef.current = true;
         window.setTimeout(() => { suppressClickRef.current = false; }, 0);
+      } else {
+        wasTap = true;
       }
       dragRef.current = null;
       setDragging(false);
+    }
+    // Mobile double-tap on empty canvas: zoom in at the tap point, or fit again when already zoomed.
+    if (wasTap && event.pointerType === 'touch') {
+      const hit = typeof document !== 'undefined' ? document.elementFromPoint(event.clientX, event.clientY) : null;
+      const onNode = Boolean(hit && typeof hit.closest === 'function' && hit.closest('.rtv-node'));
+      if (!onNode) {
+        const now = performance.now();
+        const last = lastTapRef.current;
+        if (last && now - last.time < 330 && Math.hypot(event.clientX - last.x, event.clientY - last.y) < 30) {
+          lastTapRef.current = null;
+          if (viewRef.current.zoom > 1.05) resetFit();
+          else zoomAt(event.clientX, event.clientY, 2.3);
+        } else {
+          lastTapRef.current = { x: event.clientX, y: event.clientY, time: now };
+        }
+      } else {
+        lastTapRef.current = null;
+      }
     }
     if (pointersRef.current.size === 1) {
       const [id, point] = Array.from(pointersRef.current.entries())[0];
@@ -733,6 +803,8 @@ export function ResearchTreeView({
                 onPointerUp={endPointer}
                 onPointerCancel={endPointer}
                 onDoubleClick={(event) => {
+                  // Touch double-taps are handled in endPointer (zoom in / fit); ignore the synthetic dblclick.
+                  if (lastPointerTypeRef.current === 'touch') return;
                   if ((event.target as Element).closest('.rtv-node')) return;
                   resetFit();
                 }}
@@ -861,6 +933,26 @@ export function ResearchTreeView({
                 <span className="owned"><i />Owned</span>
                 <span className="available"><i />Available</span>
                 <span className="locked"><i />Locked</span>
+              </div>
+              <div className="rtv-canvas-zoom" role="group" aria-label="Tree zoom controls">
+                <button
+                  type="button"
+                  onClick={() => zoomBy(1 / ZOOM_STEP)}
+                  disabled={view.zoom <= MIN_ZOOM + 0.001}
+                  aria-label="Zoom out"
+                >
+                  −
+                </button>
+                <span>{Math.round(view.zoom * 100)}%</span>
+                <button
+                  type="button"
+                  onClick={() => zoomBy(ZOOM_STEP)}
+                  disabled={view.zoom >= MAX_ZOOM - 0.001}
+                  aria-label="Zoom in"
+                >
+                  +
+                </button>
+                <button type="button" className="rtv-fit-btn" onClick={resetFit} aria-label="Fit tree to canvas">Fit</button>
               </div>
               {selectedCallout && selected && (
                 <div
