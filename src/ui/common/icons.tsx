@@ -299,3 +299,31 @@ export const IconChat = (p: IconProps) => (
     <path d="M7 9.5h10M7 12.5h7" />
   </Svg>
 );
+
+export const IconSearch = (p: IconProps) => (
+  <Svg {...p}>
+    <circle cx="10.8" cy="10.8" r="6.3" />
+    <path d="M15.5 15.5L21 21" />
+  </Svg>
+);
+
+export const IconRefresh = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M20 7v5h-5" />
+    <path d="M18.2 16.5a7.5 7.5 0 11.6-8.1L20 12" />
+  </Svg>
+);
+
+export const IconServer = (p: IconProps) => (
+  <Svg {...p}>
+    <rect x="3.5" y="4" width="17" height="6.5" rx="1.6" />
+    <rect x="3.5" y="13.5" width="17" height="6.5" rx="1.6" />
+    <path d="M7 7.3h.01M7 16.8h.01M11 7.3h6M11 16.8h6" />
+  </Svg>
+);
+
+export const IconSwitch = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M4 8h14M14 4l4 4-4 4M20 16H6M10 12l-4 4 4 4" />
+  </Svg>
+);

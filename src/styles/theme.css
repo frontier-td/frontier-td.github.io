@@ -14,18 +14,20 @@
   flex: 0 0 auto;
   display: flex;
   align-items: center;
-  gap: clamp(18px, 3vw, 46px);
-  height: 74px;
-  padding: 0 clamp(20px, 3.2vw, 46px);
-  border-bottom: 1px solid rgba(160, 170, 150, 0.14);
-  background: linear-gradient(180deg, rgba(8, 10, 8, 0.94) 0%, rgba(8, 10, 8, 0.72) 70%, rgba(8, 10, 8, 0.42) 100%);
+  gap: clamp(14px, 2.4vw, 30px);
+  height: 56px;
+  padding: 0 clamp(16px, 2.6vw, 36px);
+  border-bottom: 1px solid rgba(160, 170, 150, 0.12);
+  background: linear-gradient(180deg, rgba(8, 10, 8, 0.94) 0%, rgba(8, 10, 8, 0.68) 72%, rgba(8, 10, 8, 0.34) 100%);
+  backdrop-filter: blur(10px);
 }
 .lobby-header-brand {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex: 0 0 auto;
-  padding: 4px 2px;
+  min-height: 40px;
+  padding: 2px;
   border: 0;
   border-radius: 8px;
   background: transparent;
@@ -40,10 +42,10 @@
 }
 .lobby-brand-word {
   font-family: var(--font-display);
-  font-size: 25px;
+  font-size: 22px;
   font-weight: 700;
   line-height: 1;
-  letter-spacing: 0.1em;
+  letter-spacing: 0.09em;
   color: var(--text);
 }
 .lobby-header .lobby-nav {
@@ -51,7 +53,7 @@
   flex-direction: row;
   align-items: stretch;
   align-self: stretch;
-  gap: clamp(8px, 2.2vw, 34px);
+  gap: clamp(4px, 1.7vw, 24px);
   width: auto;
 }
 .lobby-header .lobby-nav-item {
@@ -60,15 +62,15 @@
   flex-direction: row;
   align-items: center;
   justify-content: center;
-  gap: 7px;
+  gap: 6px;
   width: auto;
   min-height: 0;
   height: 100%;
-  padding: 2px 2px 0;
+  padding: 2px 3px 0;
   border: 0;
   border-radius: 0;
   background: transparent;
-  color: var(--text-2);
+  color: rgba(170, 180, 164, 0.82);
   transition: color var(--transition), background var(--transition);
 }
 .lobby-header .lobby-nav-item:hover {
@@ -76,9 +78,9 @@
   background: transparent;
 }
 .lobby-header .lobby-nav-item.active {
-  color: var(--green-highlight);
+  color: #dbe8bf;
   border: 0;
-  background: linear-gradient(180deg, transparent 55%, rgba(135, 157, 85, 0.1) 100%);
+  background: linear-gradient(180deg, transparent 55%, rgba(135, 157, 85, 0.12) 100%);
 }
 .lobby-header .lobby-nav-item.active::before {
   content: '';
@@ -88,37 +90,56 @@
   bottom: 0;
   left: 0;
   width: auto;
-  height: 3px;
+  height: 2.5px;
   border-radius: 3px 3px 0 0;
-  background: var(--green-highlight);
+  background: #a4bd70;
 }
 .lobby-header .lobby-nav-icon svg {
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 14px;
 }
 .lobby-header .lobby-nav-label {
-  font-size: 11.5px;
+  font-size: 10.5px;
   font-weight: 700;
-  letter-spacing: 0.13em;
+  letter-spacing: 0.11em;
   text-transform: uppercase;
   line-height: 1;
 }
 .lobby-header-right {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   margin-left: auto;
   flex: 0 0 auto;
 }
+.lobby-header .player-badge {
+  min-height: 40px;
+  gap: 8px;
+  padding: 4px 10px 4px 5px;
+  background: rgba(10, 13, 10, 0.58);
+}
+.lobby-header .player-avatar {
+  width: 30px;
+  height: 30px;
+  border-color: rgba(164, 189, 112, 0.38);
+}
+.lobby-header .player-name {
+  font-size: 13.5px;
+  letter-spacing: 0.04em;
+}
+.lobby-header .player-status {
+  font-size: 8.5px;
+  letter-spacing: 0.12em;
+}
 .player-level {
   margin-left: 2px;
-  padding: 4px 8px;
+  padding: 3px 6px;
   border: 1px solid rgba(135, 157, 85, 0.42);
   border-radius: 5px;
   background: rgba(135, 157, 85, 0.14);
   color: #c9dba8;
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 9.5px;
   font-weight: 700;
   letter-spacing: 0.04em;
   white-space: nowrap;
@@ -182,84 +203,121 @@
 .record-dialog {
   border-color: rgba(160, 170, 150, 0.16);
 }
-@media (max-width: 900px) {.lobby-header {
+@media (max-width: 900px) {
+  .lobby-header {
     flex-wrap: wrap;
     gap: 0 10px;
     height: auto;
-    min-height: 60px;
-    padding: calc(8px + var(--safe-top)) 14px 0;
-  }.lobby-brand-word {
-    font-size: 20px;
-  }.lobby-header-right {
+    min-height: 52px;
+    padding: calc(6px + var(--safe-top)) 14px 0;
+  }
+  .lobby-brand-word {
+    font-size: 19px;
+  }
+  .lobby-header-right {
     margin-left: auto;
-  }.lobby-header .lobby-nav {
+  }
+  .lobby-header .lobby-nav {
     order: 3;
     flex: 1 1 100%;
     align-self: auto;
-    justify-content: space-between;
-    gap: 2px;
-    height: 44px;
-    margin-top: 4px;
-    overflow-x: auto;
-  }.lobby-header .lobby-nav-item {
-    flex: 1 1 0;
-    height: 44px;
-    gap: 5px;
-    padding: 0 4px;
-    white-space: nowrap;
-  }.lobby-header .lobby-nav-label {
-    font-size: 10.5px;
-    letter-spacing: 0.08em;
-  }.lobby-header .lobby-nav-item.active::before {
-    right: 16%;
-    left: 16%;
-    height: 2.5px;
-  }.player-badge {
-    gap: 7px;
-    padding: 4px 7px 4px 4px;
-  }.player-level {
-    padding: 3px 6px;
-    font-size: 9.5px;
-  }.lobby-root .lobby-main {
-    padding-bottom: 0;
-  }.lobby-root .lobby-stage {
-    padding: 0 14px 18px;
-  }
-}
-@media (max-width: 480px) {.player-copy .player-status {
-    display: none;
-  }.player-badge .player-avatar {
-    width: 28px;
-    height: 28px;
-  }.lobby-header .lobby-nav {
-    overflow-x: visible;
-  }.lobby-header .lobby-nav-item {
-    gap: 4px;
-    padding: 0 1px;
-  }.lobby-header .lobby-nav-icon svg {
-    width: 14px;
-    height: 14px;
-  }.lobby-header .lobby-nav-label {
-    font-size: 9.5px;
-    letter-spacing: 0.05em;
-  }
-}
-
-/* Keep all destinations reachable on narrow screens: compact scrollable nav strip instead of squeezed/clipped items */
-@media (max-width: 480px) {
-  .lobby-header .lobby-nav {
     justify-content: flex-start;
-    gap: 6px;
-    padding: 0 2px;
+    gap: 2px;
+    height: 40px;
+    margin-top: 3px;
+    padding: 0 1px;
     overflow-x: auto;
     overflow-y: hidden;
     -webkit-overflow-scrolling: touch;
     scrollbar-width: none;
-    mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 18px), transparent 100%);
+    mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 20px), transparent 100%);
   }
-  .lobby-header .lobby-nav::-webkit-scrollbar { display: none; }
-  .lobby-header .lobby-nav-item { flex: 0 0 auto; gap: 4px; padding: 0 5px; }
-  .lobby-header .lobby-nav-icon svg { width: 14px; height: 14px; }
-  .lobby-header .lobby-nav-label { font-size: 9.5px; letter-spacing: 0.05em; }
-  .lobby-header .lobby-nav-item.active::before { right: 4px; left: 4px; }
+  .lobby-header .lobby-nav::-webkit-scrollbar {
+    display: none;
+  }
+  .lobby-header .lobby-nav-item {
+    flex: 0 0 auto;
+    height: 40px;
+    gap: 5px;
+    padding: 0 8px;
+    white-space: nowrap;
+  }
+  .lobby-header .lobby-nav-label {
+    font-size: 10px;
+    letter-spacing: 0.07em;
+  }
+  .lobby-header .lobby-nav-item.active::before {
+    right: 18%;
+    left: 18%;
+    height: 2.5px;
+  }
+  .lobby-header .player-badge {
+    gap: 7px;
+    padding: 4px 8px 4px 4px;
+  }
+  .lobby-header .player-level {
+    padding: 3px 6px;
+    font-size: 9px;
+  }
+  .lobby-root .lobby-main {
+    padding-bottom: 0;
+  }
+  .lobby-root .lobby-stage {
+    padding: 0 14px 18px;
+  }
+}
+@media (max-width: 480px) {
+  .lobby-header {
+    min-height: 48px;
+    padding-right: 12px;
+    padding-left: 12px;
+  }
+  .lobby-header-brand svg {
+    width: 27px;
+    height: 27px;
+  }
+  .lobby-brand-word {
+    font-size: 17px;
+  }
+  .lobby-header .player-copy .player-status {
+    display: none;
+  }
+  .lobby-header .player-badge {
+    gap: 6px;
+    padding: 3px 7px 3px 4px;
+  }
+  .lobby-header .player-avatar {
+    width: 28px;
+    height: 28px;
+  }
+  .lobby-header .player-name {
+    max-width: 86px;
+    overflow: hidden;
+    font-size: 12.5px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .lobby-header .player-level {
+    display: none;
+  }
+  .lobby-header .lobby-nav {
+    gap: 0;
+    height: 38px;
+  }
+  .lobby-header .lobby-nav-item {
+    height: 38px;
+    gap: 4px;
+    padding: 0 7px;
+  }
+  .lobby-header .lobby-nav-icon svg {
+    width: 13px;
+    height: 13px;
+  }
+  .lobby-header .lobby-nav-label {
+    font-size: 9px;
+    letter-spacing: 0.045em;
+  }
+  .lobby-root .lobby-stage {
+    padding: 0 10px 16px;
+  }
 }

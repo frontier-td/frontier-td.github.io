@@ -1,18 +1,18 @@
-import { lazy, Suspense, useCallback, useState } from 'react';
+import { lazy, Suspense, useCallback, useState, type CSSProperties } from 'react';
 import type { GameRules, SaveGame } from '../../sim/types';
 import type { NetworkOptions } from '../../multiplayer/protocol';
+import { getLocalPlayerCard } from '../../multiplayer/playerCard';
 import {
   DEFAULT_LOBBY_STATE,
-  DEFAULT_PLAYER_IDENTITY,
   NAV_ITEMS,
   lobbyScene,
   type LobbySection,
   type LobbyState,
-  type PlayerIdentity,
 } from '../../lobby';
 import { useSettings } from '../../settings';
 import { useProgression } from '../../Game/Progression/useProgression';
 import { LOBBY_ART } from '../common/lobbyArt';
+import { PlayerAvatar } from '../common/PlayerAvatar';
 import { LobbyPlay } from '../LobbyPlay/LobbyPlay';
 import { ServiceRecordDialog } from '../ServiceRecordDialog/ServiceRecordDialog';
 import {
@@ -22,7 +22,6 @@ import {
   IconResearch,
   IconSettings,
   IconTrophy,
-  IconUser,
 } from '../common/icons';
 
 // Secondary destinations load on demand so the lobby shell stays lightweight.
@@ -63,22 +62,16 @@ function BrandMark({ size = 38 }: { size?: number }) {
   );
 }
 
-function PlayerAvatar({ identity }: { identity: PlayerIdentity }) {
-  if (identity.avatar === 'default') {
-    return <IconUser size={19} />;
-  }
-  return <img src={identity.avatar} alt="" />;
-}
-
 export function MainMenu({ save, saveLoading, onDeploy, onConnectMultiplayer, onContinue, onDiscardSave }: MainMenuProps) {
   const settings = useSettings();
   const progression = useProgression();
   const [lobby, setLobby] = useState<LobbyState>({ ...DEFAULT_LOBBY_STATE });
-  // Central player identity for the lobby; replace this state with account/profile data later.
-  const [identity] = useState<PlayerIdentity>({ ...DEFAULT_PLAYER_IDENTITY });
   const [studioOpen, setStudioOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
 
+  // The trading card and header badge both represent the current local player,
+  // online or offline. Card preferences are stored locally and sent when joining.
+  const playerCard = getLocalPlayerCard();
   const scene = lobbyScene(lobby);
   const art = LOBBY_ART[scene];
   const animateBackground = settings.backgroundEffects && !settings.reducedMotion;
@@ -120,7 +113,7 @@ export function MainMenu({ save, saveLoading, onDeploy, onConnectMultiplayer, on
       <div className="lobby-shell">
         <header className="lobby-header">
           <button type="button" className="lobby-header-brand" onClick={() => go('play')} aria-label="FRONTIER — go to Play" title="FRONTIER">
-            <BrandMark size={36} />
+            <BrandMark size={32} />
             <span className="lobby-brand-word">FRONTIER</span>
           </button>
 
@@ -138,7 +131,7 @@ export function MainMenu({ save, saveLoading, onDeploy, onConnectMultiplayer, on
                   onClick={() => go(item.id)}
                 >
                   <span className="lobby-nav-icon" aria-hidden="true">
-                    <Icon size={16} />
+                    <Icon size={15} />
                   </span>
                   <span className="lobby-nav-label">{item.label}</span>
                 </button>
@@ -150,17 +143,17 @@ export function MainMenu({ save, saveLoading, onDeploy, onConnectMultiplayer, on
             <button
               type="button"
               className="player-badge"
-              aria-label={`${identity.displayName}, level ${progression.profile.level} — open service record`}
+              aria-label={`${playerCard.username}, level ${progression.profile.level} — open service record`}
               aria-haspopup="dialog"
               aria-expanded={profileOpen}
               title="Open service record"
               onClick={() => setProfileOpen(true)}
             >
-              <span className="player-avatar" aria-hidden="true">
-                <PlayerAvatar identity={identity} />
+              <span className="player-avatar" aria-hidden="true" style={{ '--player-accent': playerCard.accent } as CSSProperties}>
+                <PlayerAvatar avatar={playerCard.avatar} name={playerCard.username} />
               </span>
               <span className="player-copy">
-                <span className="player-name">{identity.displayName}</span>
+                <span className="player-name">{playerCard.username}</span>
                 <span className="player-status">Local profile</span>
               </span>
               <span className="player-level" aria-label={`Level ${progression.profile.level}`}>
@@ -175,6 +168,7 @@ export function MainMenu({ save, saveLoading, onDeploy, onConnectMultiplayer, on
             {lobby.activeSection === 'play' && (
               <LobbyPlay
                 state={lobby}
+                card={playerCard}
                 save={save}
                 saveLoading={saveLoading}
                 onChange={patchLobby}
@@ -183,6 +177,7 @@ export function MainMenu({ save, saveLoading, onDeploy, onConnectMultiplayer, on
                 onDeployArcade={deployArcade}
                 onConnectMultiplayer={onConnectMultiplayer}
                 onOpenResearch={() => go('research')}
+                onOpenProfile={() => setProfileOpen(true)}
               />
             )}
             {lobby.activeSection === 'challenges' && (
@@ -244,7 +239,7 @@ export function MainMenu({ save, saveLoading, onDeploy, onConnectMultiplayer, on
         </main>
       </div>
 
-      {profileOpen && <ServiceRecordDialog displayName={identity.displayName} onClose={() => setProfileOpen(false)} />}
+      {profileOpen && <ServiceRecordDialog displayName={playerCard.username} onClose={() => setProfileOpen(false)} />}
 
       {studioOpen && (
         <Suspense

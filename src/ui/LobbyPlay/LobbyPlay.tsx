@@ -1,27 +1,40 @@
-import { useCallback, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from 'react';
+import { createPortal } from 'react-dom';
 import type { GameRules, SaveGame } from '../../sim/types';
 import {
   ARCADE_TYPES,
   MULTIPLAYER_MODES,
-  SERVER_TYPES,
   UPCOMING_ARCADE,
   arcadeType,
   buildArcadeRules,
   buildMultiplayerRules,
-  lobbyScene,
-  lobbySelectionSummary,
   multiplayerMode,
-  serverType,
   type LobbyState,
 } from '../../lobby';
 import { formatCredits, formatNumber } from '../../engine/format';
-import { LOBBY_ART } from '../common/lobbyArt';
 import { dismissProgressionNotice } from '../../Game/Progression/profileService';
 import { useProgression } from '../../Game/Progression/useProgression';
-import { ModePopout } from '../ModePopout/ModePopout';
-import { defaultServerUrl, isValidServerUrl, normalizeServerUrl, sanitizeRoomCode, type NetworkOptions } from '../../multiplayer/protocol';
-import { getLocalPlayerCard } from '../../multiplayer/playerCard';
-import { IconCheck, IconChevronDown, IconClose, IconGlobe, IconLock, IconPlay, IconTrash, IconUsers } from '../common/icons';
+import { defaultServerUrl, normalizeServerUrl, type NetworkOptions, type PlayerCardInfo } from '../../multiplayer/protocol';
+import { scanOpenRooms, RoomScanError, type OpenRoom } from '../../multiplayer/roomBrowser';
+import { PlayerAvatar } from '../common/PlayerAvatar';
+import { useDialog } from '../common/useDialog';
+import {
+  IconCheck,
+  IconChevronRight,
+  IconClose,
+  IconGlobe,
+  IconLock,
+  IconPlay,
+  IconRefresh,
+  IconSave,
+  IconSearch,
+  IconServer,
+  IconSettings,
+  IconSwitch,
+  IconTrash,
+  IconUsers,
+  IconWarning,
+} from '../common/icons';
 
 const MP_URL_STORAGE_KEY = 'frontier-mp-server-v1';
 
@@ -37,8 +50,30 @@ function loadServerUrl(): string {
   return defaultServerUrl();
 }
 
+function rememberServerUrl(url: string): void {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(MP_URL_STORAGE_KEY, url);
+  } catch {
+    // storage unavailable
+  }
+}
+
+function compactServerLabel(url: string): string {
+  try {
+    const parsed = new URL(url);
+    const path = parsed.pathname && parsed.pathname !== '/' ? parsed.pathname : '';
+    return `${parsed.host}${path}`;
+  } catch {
+    return url;
+  }
+}
+
+type PlayMode = 'local' | 'direct' | 'official';
+type DirectStage = 'idle' | 'address' | 'scanning' | 'results' | 'error';
+
 interface LobbyPlayProps {
   state: LobbyState;
+  card: PlayerCardInfo;
   save: SaveGame | null;
   saveLoading: boolean;
   onChange: (patch: Partial<LobbyState>) => void;
@@ -47,62 +82,303 @@ interface LobbyPlayProps {
   onDeployArcade: (rules: GameRules) => void;
   onConnectMultiplayer: (rules: GameRules, network: NetworkOptions) => void;
   onOpenResearch: () => void;
+  onOpenProfile: () => void;
 }
 
-export function LobbyPlay({ state, save, saveLoading, onChange, onContinue, onDiscardSave, onDeployArcade, onConnectMultiplayer, onOpenResearch }: LobbyPlayProps) {
+function playModeOf(state: LobbyState): PlayMode {
+  if (state.mode === 'solo') return 'local';
+  return state.multiplayerServerType === 'official' ? 'official' : 'direct';
+}
+
+function modeButtonLabel(mode: PlayMode): string {
+  if (mode === 'local') return 'Offline';
+  return mode === 'direct' ? 'Multiplayer: Direct Connect' : 'Multiplayer: Official Servers';
+}
+
+function nextPlayMode(mode: PlayMode): PlayMode {
+  if (mode === 'local') return 'direct';
+  return mode === 'direct' ? 'official' : 'local';
+}
+
+function LocalSetupPopout({ state, onChange, onClose }: { state: LobbyState; onChange: (patch: Partial<LobbyState>) => void; onClose: () => void }) {
+  const dialogRef = useDialog<HTMLDivElement>(true, onClose);
+  const selected = arcadeType(state.arcadeType);
+
+  return createPortal(
+    <div className="mp-layer local-setup-layer" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+      <section className="mp-panel local-setup-panel" role="dialog" aria-modal="true" aria-labelledby="local-setup-title" ref={dialogRef} tabIndex={-1}>
+        <header className="mp-head">
+          <div>
+            <p className="overline">Local Play</p>
+            <h2 id="local-setup-title">Configure game</h2>
+            <p className="local-setup-sub">Pick a short-session format. Your choice stays set while you browse the other tabs.</p>
+          </div>
+          <button type="button" className="mp-close" onClick={onClose} aria-label="Close local game setup" data-autofocus>
+            <IconClose size={20} />
+          </button>
+        </header>
+
+        <div className="mp-body local-setup-body">
+          <div className="local-format-grid" role="radiogroup" aria-label="Arcade format">
+            {ARCADE_TYPES.map((type) => {
+              const active = state.arcadeType === type.id;
+              return (
+                <button
+                  key={type.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  className={`local-format-card ${active ? 'selected' : ''}`}
+                  onClick={() => onChange({ arcadeType: type.id, mode: 'solo', soloMode: 'arcade' })}
+                >
+                  <span className="local-format-radio" aria-hidden="true">{active && <IconCheck size={13} />}</span>
+                  <span className="local-format-copy">
+                    <span className="local-format-top"><b>{type.name}</b><em>{type.meta}</em></span>
+                    <span className="local-format-blurb">{type.blurb}</span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="local-format-detail">
+            <div className="local-format-detail-copy">
+              <h3>{selected.name}</h3>
+              <p>{selected.detail}</p>
+            </div>
+            <dl className="local-facts" aria-label={`${selected.name} facts`}>
+              <div><dt>Waves</dt><dd>{selected.draft.totalWaves === 0 ? 'Endless' : selected.draft.totalWaves}</dd></div>
+              <div><dt>Base HP</dt><dd>{formatNumber(selected.draft.baseHealth)}</dd></div>
+              <div><dt>Credits</dt><dd>{formatCredits(selected.draft.startingCredits)}</dd></div>
+              <div><dt>Aircraft</dt><dd>{selected.draft.aircraftEnabled ? 'On' : 'Off'}</dd></div>
+            </dl>
+          </div>
+
+          <div className="local-upcoming" aria-label="Formats in development">
+            <span>In development</span>
+            {UPCOMING_ARCADE.map((item) => (
+              <em key={item.name} title={item.note}>{item.name}</em>
+            ))}
+          </div>
+        </div>
+
+        <footer className="mp-foot">
+          <p>Local Play runs on this device. Progress saves automatically after each cleared wave.</p>
+          <button type="button" className="btn primary local-setup-done" onClick={onClose}>Done</button>
+        </footer>
+      </section>
+    </div>,
+    document.body,
+  );
+}
+
+interface TradingCardProps {
+  card: PlayerCardInfo;
+  level: number;
+  experience: number;
+  experienceToNextLevel: number;
+  researchPoints: number;
+  playMode: PlayMode;
+  onOpenProfile: () => void;
+}
+
+function TradingCard({ card, level, experience, experienceToNextLevel, researchPoints, playMode, onOpenProfile }: TradingCardProps) {
+  const xpPercent = Math.max(0, Math.min(100, Math.round((experience / Math.max(1, experienceToNextLevel)) * 100)));
+  const statusLabel = playMode === 'local' ? 'Offline · Local profile' : playMode === 'direct' ? 'Online · Direct Connection' : 'Online · Official Servers';
+
+  return (
+    <aside className="player-card-stage" aria-label="Player profile trading card">
+      <div className={`trading-card trading-card-${playMode}`} style={{ '--card-accent': card.accent } as CSSProperties}>
+        <div className="trading-card-frame" aria-hidden="true" />
+        <header className="trading-card-top">
+          <span className="trading-card-brand">FRONTIER</span>
+          <span className="trading-card-edition">Command Card</span>
+        </header>
+
+        <div className="trading-card-portrait">
+          <span className="trading-card-halo" aria-hidden="true" />
+          <span className="trading-card-hex" aria-hidden="true" />
+          <PlayerAvatar avatar={card.avatar} name={card.username} className="trading-card-avatar" />
+          <span className="trading-card-level" aria-label={`Level ${level}`}>
+            <em>LVL</em>
+            <b>{level}</b>
+          </span>
+        </div>
+
+        <div className="trading-card-identity">
+          <p className="trading-card-overline">Frontier Commander</p>
+          <h2>{card.username}</h2>
+          <p className="trading-card-tagline">{card.tagline || 'Hold the line. Build the future.'}</p>
+        </div>
+
+        <div className="trading-card-xp" aria-label={`Level progress: ${formatNumber(experience)} of ${formatNumber(experienceToNextLevel)} XP`}>
+          <div className="trading-card-xp-row">
+            <span>Level progress</span>
+            <b>{formatNumber(experience)} / {formatNumber(experienceToNextLevel)} XP</b>
+          </div>
+          <span className="trading-card-xp-bar" aria-hidden="true"><i style={{ width: `${xpPercent}%` }} /></span>
+        </div>
+
+        <dl className="trading-card-stats">
+          <div><dt>Waves cleared</dt><dd>{formatNumber(card.stats.wavesCleared)}</dd></div>
+          <div><dt>Best wave</dt><dd>{formatNumber(card.stats.maxWave)}</dd></div>
+          <div><dt>Victories</dt><dd>{formatNumber(card.stats.victories)}</dd></div>
+          <div><dt>Research</dt><dd>{formatNumber(researchPoints)} RP</dd></div>
+        </dl>
+
+        <footer className="trading-card-foot">
+          <span className={`trading-card-status status-${playMode}`}>
+            <i aria-hidden="true" />
+            {statusLabel}
+          </span>
+          <button type="button" className="trading-card-record" onClick={onOpenProfile}>
+            Service record
+            <IconChevronRight size={13} />
+          </button>
+        </footer>
+      </div>
+      <p className="player-card-caption">Local profile · <span>same card used when you connect online</span></p>
+    </aside>
+  );
+}
+
+export function LobbyPlay({
+  state,
+  card,
+  save,
+  saveLoading,
+  onChange,
+  onContinue,
+  onDiscardSave,
+  onDeployArcade,
+  onConnectMultiplayer,
+  onOpenResearch,
+  onOpenProfile,
+}: LobbyPlayProps) {
   const progression = useProgression();
   const profile = progression.profile;
   const latestLevelUp = progression.notices[progression.notices.length - 1];
-  const xpRatio = Math.min(1, profile.experience / Math.max(1, profile.experienceToNextLevel));
-  const [modeOpen, setModeOpen] = useState(false);
+
+  const [localSetupOpen, setLocalSetupOpen] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
-  const [mpServerUrl, setMpServerUrl] = useState(loadServerUrl);
-  const [mpRoomCode, setMpRoomCode] = useState('');
-  const [mpConnectError, setMpConnectError] = useState<string | null>(null);
-  const [directOpen, setDirectOpen] = useState(false);
-  const [djServer, setDjServer] = useState('');
-  const [djRoom, setDjRoom] = useState('');
-  const [djError, setDjError] = useState<string | null>(null);
-  const closeMode = useCallback(() => setModeOpen(false), []);
+  const [officialHint, setOfficialHint] = useState(false);
 
-  const summary = lobbySelectionSummary(state, Boolean(save));
-  const art = LOBBY_ART[lobbyScene(state)];
+  const [directStage, setDirectStage] = useState<DirectStage>('idle');
+  const [serverInput, setServerInput] = useState(loadServerUrl);
+  const [scannedUrl, setScannedUrl] = useState<string | null>(null);
+  const [rooms, setRooms] = useState<OpenRoom[]>([]);
+  const [scanError, setScanError] = useState<string | null>(null);
+  const scanAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => () => scanAbortRef.current?.abort(), []);
+
+  const playMode = playModeOf(state);
   const arcade = arcadeType(state.arcadeType);
-  const server = serverType(state.multiplayerServerType);
   const multiMode = multiplayerMode(state.multiplayerMode);
-
-  const multiplayer = state.mode === 'multiplayer';
+  const normalizedInput = normalizeServerUrl(serverInput);
+  const nextMode = nextPlayMode(playMode);
 
   const savedBase = save?.sim.structures.find((structure) => structure.kind === 'base');
   const savedBaseHp = savedBase?.hp ?? save?.rules.baseHealth ?? 0;
+  const waveTotal = save && save.rules.totalWaves > 0 ? ` of ${save.rules.totalWaves}` : save ? ' · Endless' : '';
 
-  let actionLabel = 'Play Arcade';
-  let actionNote = `${arcade.meta} · Starts immediately with ${arcade.name} rules.`;
-  let actionDisabled = false;
-  let actionUnavailable = false;
-  let action: () => void = () => onDeployArcade(buildArcadeRules(state.arcadeType));
-  let ActionIcon = IconPlay;
-
-  const mpServerOk = isValidServerUrl(mpServerUrl);
-  const persistServerUrl = (): void => {
-    try {
-      if (typeof localStorage !== 'undefined') localStorage.setItem(MP_URL_STORAGE_KEY, mpServerUrl.trim());
-    } catch {
-      // ignore storage failures
-    }
-  };
-  const hostMultiplayerRoom = (): void => {
-    if (!multiplayer || state.multiplayerServerType !== 'community') return;
-    const url = normalizeServerUrl(mpServerUrl);
-    if (!url) {
-      setMpConnectError('Enter the host IP:port (for example 192.168.1.20:8787) or a ws:// / wss:// address.');
+  const selectTab = (tab: 'local' | 'online'): void => {
+    if (tab === 'local') {
+      if (playMode !== 'local') onChange({ mode: 'solo', soloMode: 'arcade' });
       return;
     }
-    setMpConnectError(null);
-    setMpServerUrl(url);
-    persistServerUrl();
+    if (playMode === 'local') onChange({ mode: 'multiplayer', multiplayerServerType: 'community' });
+  };
+
+  const handleMainTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>): void => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight' && event.key !== 'Home' && event.key !== 'End') return;
+    event.preventDefault();
+    const target: 'local' | 'online' = event.key === 'Home'
+      ? 'local'
+      : event.key === 'End'
+        ? 'online'
+        : playMode === 'local'
+          ? 'online'
+          : 'local';
+    selectTab(target);
+    requestAnimationFrame(() => document.getElementById(target === 'local' ? 'play-tab-local' : 'play-tab-online')?.focus());
+  };
+
+  const cycleMode = (): void => {
+    if (nextMode === 'local') {
+      onChange({ mode: 'solo', soloMode: 'arcade' });
+    } else if (nextMode === 'direct') {
+      setOfficialHint(false);
+      onChange({ mode: 'multiplayer', multiplayerServerType: 'community' });
+    } else {
+      onChange({ mode: 'multiplayer', multiplayerServerType: 'official' });
+    }
+  };
+
+  const runScan = useCallback(async (rawAddress: string): Promise<void> => {
+    const url = normalizeServerUrl(rawAddress);
+    if (!url) {
+      setScanError('Enter a valid server address, for example 192.168.1.20:8787 or wss://your-server.trycloudflare.com.');
+      setDirectStage('error');
+      return;
+    }
+    scanAbortRef.current?.abort();
+    const controller = new AbortController();
+    scanAbortRef.current = controller;
+    setOfficialHint(false);
+    setServerInput(url);
+    setScanError(null);
+    setDirectStage('scanning');
+    try {
+      const result = await scanOpenRooms(url, { signal: controller.signal });
+      if (controller.signal.aborted) return;
+      setRooms(result.rooms);
+      setScannedUrl(url);
+      rememberServerUrl(url);
+      setDirectStage('results');
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      setScanError(error instanceof RoomScanError ? error.message : 'Could not scan that server. Check the address and try again.');
+      setDirectStage('error');
+    }
+  }, []);
+
+  const openAddressForm = (): void => {
+    scanAbortRef.current?.abort();
+    setOfficialHint(false);
+    setScanError(null);
+    setServerInput((current) => current || loadServerUrl());
+    setDirectStage('address');
+  };
+
+  const submitAddress = (event: FormEvent<HTMLFormElement>): void => {
+    event.preventDefault();
+    void runScan(serverInput);
+  };
+
+  const cancelScan = (): void => {
+    scanAbortRef.current?.abort();
+    setScanError(null);
+    setDirectStage(scannedUrl ? 'results' : 'idle');
+  };
+
+  const joinRoom = (room: OpenRoom): void => {
+    const url = normalizeServerUrl(serverInput);
+    if (!url) return;
+    rememberServerUrl(url);
+    onConnectMultiplayer(buildMultiplayerRules(state.multiplayerMode), {
+      url,
+      roomId: room.id,
+      playerName: card.username,
+      playerCard: card,
+    });
+  };
+
+  const startNewLobby = (): void => {
+    const url = normalizeServerUrl(serverInput);
+    if (!url) return;
+    rememberServerUrl(url);
     const rules = buildMultiplayerRules(state.multiplayerMode);
-    const card = getLocalPlayerCard();
     onConnectMultiplayer(rules, {
       url,
       createRules: rules,
@@ -111,414 +387,458 @@ export function LobbyPlay({ state, save, saveLoading, onChange, onContinue, onDi
       playerCard: card,
     });
   };
-  const joinMultiplayerRoom = (): void => {
-    if (!multiplayer || state.multiplayerServerType !== 'community') return;
-    const url = normalizeServerUrl(mpServerUrl);
-    if (!url) {
-      setMpConnectError('Enter the host IP:port (for example 192.168.1.20:8787) or a ws:// / wss:// address.');
-      return;
-    }
-    setMpConnectError(null);
-    persistServerUrl();
-    const roomId = sanitizeRoomCode(mpRoomCode);
-    const card = getLocalPlayerCard();
-    // No room code means "join the first open lobby on this server".
-    onConnectMultiplayer(buildMultiplayerRules(state.multiplayerMode), {
-      url,
-      ...(roomId ? { roomId } : {}),
-      playerName: card.username,
-      playerCard: card,
-    });
-  };
 
-  const directUrlOk = isValidServerUrl(djServer);
-  const openDirectJoin = (): void => {
-    setDjServer(mpServerUrl);
-    setDjRoom(mpRoomCode);
-    setDjError(null);
-    setDirectOpen(true);
-  };
-  const submitDirectJoin = (event: FormEvent): void => {
-    event.preventDefault();
-    const url = normalizeServerUrl(djServer);
-    if (!url) {
-      setDjError('Enter the host IP:port or a ws:// / wss:// address (for example 192.168.1.20:8787 or wss://your-tunnel.trycloudflare.com).');
-      return;
-    }
-    const roomId = sanitizeRoomCode(djRoom);
-    const card = getLocalPlayerCard();
-    try {
-      if (typeof localStorage !== 'undefined') localStorage.setItem(MP_URL_STORAGE_KEY, url);
-    } catch {
-      // storage unavailable
-    }
-    setDirectOpen(false);
-    onConnectMultiplayer(buildMultiplayerRules(state.multiplayerMode), {
-      url,
-      ...(roomId ? { roomId } : {}),
-      playerName: card.username,
-      playerCard: card,
-    });
-  };
-
-  if (multiplayer) {
-    ActionIcon = IconUsers;
-    if (state.multiplayerServerType === 'community') {
-      actionLabel = 'Host Match';
-      actionNote = mpServerOk
-        ? `Open a pre-game lobby on ${normalizeServerUrl(mpServerUrl) ?? mpServerUrl.trim()} — set rules, generation, mods and level gating, chat, then start with friends or solo.`
-        : 'Enter the server IP:port (e.g. 192.168.1.20:8787) or a ws:// / wss:// address to host.';
-      actionDisabled = !mpServerOk;
-      actionUnavailable = false;
-      action = hostMultiplayerRoom;
-    } else {
-      actionLabel = 'Find Match';
-      actionNote = `${server.name}: ${server.availability}`;
-      actionDisabled = true;
-      actionUnavailable = true;
-      action = () => undefined;
-    }
-  }
-
-  const waveTotal = save && save.rules.totalWaves > 0 ? ` of ${save.rules.totalWaves}` : save ? ' · Endless' : '';
-
-  return (
-    <section className="lobby-play" aria-label="Play lobby">
-      <div className="lobby-play-main">
-        {latestLevelUp && (
-          <div className="levelup-banner" role="status" aria-live="polite">
-            <span className="levelup-mark" aria-hidden="true">★</span>
-            <div className="levelup-copy">
-              <b>LEVEL UP!</b>
-              <span>
-                Level {latestLevelUp.fromLevel} → Level {latestLevelUp.toLevel} · +{latestLevelUp.researchPoints} Research Point{latestLevelUp.researchPoints === 1 ? '' : 's'} earned
-              </span>
-            </div>
-            <div className="levelup-actions">
-              <button type="button" className="levelup-open" onClick={onOpenResearch}>Open Research</button>
-              <button type="button" className="levelup-dismiss" onClick={() => dismissProgressionNotice(latestLevelUp.id)}>Dismiss</button>
+  const renderDirectBody = () => {
+    if (directStage === 'idle') {
+      return (
+        <div className="direct-idle">
+          <div className="direct-hero">
+            <span className="direct-icon" aria-hidden="true"><IconServer size={24} /></span>
+            <div>
+              <h2>Scan a server for open lobbies</h2>
+              <p>Paste the server address from your host, scan for open rooms, then join one — or start a new lobby of your own.</p>
             </div>
           </div>
-        )}
-
-        <div className="lobby-progress" aria-label="Player progression">
-          <div className="lp-level">
-            <span>Level</span>
-            <b>{profile.level}</b>
-          </div>
-          <div className="lp-xp">
-            <div className="lp-xp-row">
-              <span>Progress to level {profile.level + 1}</span>
-              <b>{formatNumber(profile.experience)} / {formatNumber(profile.experienceToNextLevel)} XP</b>
-            </div>
-            <span className="lp-bar" aria-hidden="true"><i style={{ width: `${Math.round(xpRatio * 100)}%` }} /></span>
-          </div>
-          <button type="button" className="lp-rp" onClick={onOpenResearch} title="Open the research tree">
-            <b>{profile.researchPoints}</b>
-            <span>Research Point{profile.researchPoints === 1 ? '' : 's'}</span>
+          <ol className="direct-steps" aria-label="How Direct Connection works">
+            <li><span>1</span>Connect</li>
+            <li><span>2</span>Paste address</li>
+            <li><span>3</span>Join or host</li>
+          </ol>
+          <button type="button" className="play-primary connect-btn" onClick={openAddressForm}>
+            <IconGlobe size={19} aria-hidden="true" />
+            <span>Connect</span>
           </button>
         </div>
+      );
+    }
 
-        <div className="lobby-mode-block">
-          <p className="lobby-mode-meta">
-            <span className="lobby-mode-pill">{summary.modeLabel}</span>
-            <span className="lobby-mode-context">
-              {multiplayer ? `${server.name} · ${multiMode.name}` : state.soloMode === 'arcade' ? `Arcade · ${arcade.name}` : 'Selected mode'}
-            </span>
+    if (directStage === 'address') {
+      return (
+        <form className="direct-form" onSubmit={submitAddress} noValidate>
+          <label className="direct-label" htmlFor="direct-server-address">Server address</label>
+          <input
+            id="direct-server-address"
+            className="direct-input"
+            type="text"
+            inputMode="url"
+            autoComplete="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            autoFocus
+            value={serverInput}
+            onChange={(event) => {
+              setServerInput(event.target.value);
+              setScanError(null);
+            }}
+            placeholder="192.168.1.20:8787 or wss://your-server.trycloudflare.com"
+            aria-describedby="direct-server-help"
+            aria-invalid={serverInput.trim().length > 0 && !normalizedInput ? true : undefined}
+          />
+          <p id="direct-server-help" className="direct-help">
+            Paste the address printed by <code>npm run server</code>. On this HTTPS site, use the <code>wss://</code> address. No room code needed — you’ll pick from the scanned list.
           </p>
-          <h1 className="lobby-title">
-            <button type="button" className="lobby-title-btn" onClick={() => setModeOpen(true)} aria-haspopup="dialog" aria-expanded={modeOpen}>
-              <span>{summary.title}</span>
-              <span className="lobby-title-change">
-                Change <IconChevronDown size={18} />
-              </span>
+          <div className="direct-actions">
+            <button type="button" className="play-ghost" onClick={cancelScan}>Back</button>
+            <button type="submit" className="play-primary direct-scan-btn" disabled={!normalizedInput}>
+              <IconSearch size={18} aria-hidden="true" />
+              <span>Scan rooms</span>
             </button>
-          </h1>
-          <p className="lobby-mode-kicker">{summary.kicker}</p>
-          <p className="lobby-mode-desc">{summary.description}</p>
+          </div>
+        </form>
+      );
+    }
+
+    if (directStage === 'scanning') {
+      return (
+        <div className="direct-scanning">
+          <div className="direct-status" role="status" aria-live="polite">
+            <span className="play-spinner" aria-hidden="true" />
+            <div>
+              <b>Scanning {compactServerLabel(serverInput)}…</b>
+              <p>Looking for open pre-game lobbies. This usually takes a moment.</p>
+            </div>
+          </div>
+          <div className="direct-actions">
+            <button type="button" className="play-ghost" onClick={cancelScan}>Cancel</button>
+          </div>
+        </div>
+      );
+    }
+
+    if (directStage === 'error') {
+      return (
+        <div className="direct-error-wrap">
+          <div className="direct-error" role="alert">
+            <span className="direct-error-icon" aria-hidden="true"><IconWarning size={20} /></span>
+            <div>
+              <b>Couldn’t scan that server</b>
+              <p>{scanError ?? 'Check the server address and try again.'}</p>
+              {serverInput && <code>{serverInput}</code>}
+            </div>
+          </div>
+          <div className="direct-actions">
+            <button type="button" className="play-ghost" onClick={openAddressForm}>Change address</button>
+            <button type="button" className="play-primary direct-scan-btn" onClick={() => void runScan(serverInput)}>
+              <IconRefresh size={17} aria-hidden="true" />
+              <span>Try again</span>
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    const scannedAddress = scannedUrl ?? serverInput;
+    return (
+      <div className="direct-results">
+        <p className="sr-only" role="status">
+          {rooms.length > 0
+            ? `${rooms.length} open ${rooms.length === 1 ? 'lobby' : 'lobbies'} found on ${compactServerLabel(scannedAddress)}.`
+            : `No open lobbies found on ${compactServerLabel(scannedAddress)}.`}
+        </p>
+        <div className="direct-results-head">
+          <div className="direct-server-id">
+            <span>Scanned server</span>
+            <code title={scannedAddress}>{compactServerLabel(scannedAddress)}</code>
+          </div>
+          <div className="direct-results-actions">
+            <button type="button" className="play-link-btn" onClick={openAddressForm}>Change</button>
+            <button type="button" className="play-link-btn" onClick={() => void runScan(scannedAddress)}>
+              <IconRefresh size={14} aria-hidden="true" />
+              Rescan
+            </button>
+          </div>
         </div>
 
-        {!multiplayer && (
-          <div className="lobby-inline-block lobby-arcade-block" aria-labelledby="lobby-arcade-label">
-            <div className="lobby-inline-head">
-              <span className="lobby-inline-label" id="lobby-arcade-label">
-                Arcade format
-              </span>
-              <span className="lobby-inline-hint">Choose a short-session format</span>
+        {rooms.length > 0 ? (
+          <>
+            <div className="direct-list-head">
+              <b>{rooms.length} open {rooms.length === 1 ? 'lobby' : 'lobbies'}</b>
+              <span>Join a room or start your own</span>
             </div>
-            <div className="lobby-choice-row" role="radiogroup" aria-label="Arcade format">
-              {ARCADE_TYPES.map((type) => {
-                const selected = state.arcadeType === type.id;
+            <ul className="room-list" aria-label={`Open lobbies on ${compactServerLabel(scannedAddress)}`}>
+              {rooms.map((room) => {
+                const full = room.players >= room.maxPlayers;
+                const levelBlocked = room.minLevel > card.stats.level;
+                const canJoin = !full && !levelBlocked;
+                const joinLabel = full ? 'Full' : levelBlocked ? `Lvl ${room.minLevel}` : 'Join';
                 return (
-                  <button
-                    key={type.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={selected}
-                    title={type.blurb}
-                    className={`lobby-choice ${selected ? 'selected' : ''}`}
-                    onClick={() => onChange({ arcadeType: type.id, mode: 'solo', soloMode: 'arcade' })}
-                  >
-                    {selected && <IconCheck size={13} />}
-                    {type.name}
-                  </button>
+                  <li key={room.id} className={`room-card ${!canJoin ? 'is-blocked' : ''}`}>
+                    <div className="room-main">
+                      <div className="room-title-row">
+                        <b>{room.name}</b>
+                        <code className="room-code" title={`Room code ${room.id}`}>{room.id}</code>
+                      </div>
+                      <div className="room-meta">
+                        <span><IconUsers size={13} aria-hidden="true" />{room.players}/{room.maxPlayers} players</span>
+                        {room.host && <span>Host · {room.host}</span>}
+                        <span className={room.minLevel > 0 ? 'room-gate' : ''}>Min level {room.minLevel}</span>
+                        <span>{room.speed}× speed</span>
+                        {room.enabledMods.length > 0 && <span>{room.enabledMods.length} mod{room.enabledMods.length === 1 ? '' : 's'}</span>}
+                      </div>
+                      {levelBlocked && !full && (
+                        <p className="room-block-note">Requires level {room.minLevel} — your card is level {card.stats.level}.</p>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      className="room-join-btn"
+                      disabled={!canJoin}
+                      onClick={() => joinRoom(room)}
+                      aria-label={canJoin ? `Join ${room.name}, room ${room.id}` : `${joinLabel}: ${room.name}`}
+                    >
+                      <span>{joinLabel}</span>
+                      {canJoin && <IconChevronRight size={15} aria-hidden="true" />}
+                    </button>
+                  </li>
                 );
               })}
-            </div>
-            <p className="lobby-inline-note">
-              {arcade.blurb} <span className="lobby-inline-muted">In development: {UPCOMING_ARCADE.map((u) => u.name).join(', ')}.</span>
-            </p>
+            </ul>
+          </>
+        ) : (
+          <div className="direct-empty">
+            <span className="direct-empty-icon" aria-hidden="true"><IconServer size={24} /></span>
+            <b>No open lobbies on this server</b>
+            <p>Start a new lobby below, then share its room code with your squad.</p>
           </div>
         )}
 
-        {multiplayer && (
-          <div className="lobby-inline-block lobby-multi-block" aria-label="Multiplayer options">
-            <div className="lobby-inline-head">
-              <span className="lobby-inline-label">Server category</span>
-              <span className="lobby-inline-hint">Community servers are open to everyone</span>
+        <div className="new-lobby">
+          <div className="new-lobby-head">
+            <div>
+              <span className="new-lobby-kicker">Start fresh</span>
+              <b>Start a new lobby</b>
             </div>
-            <div className="lobby-choice-row" role="radiogroup" aria-label="Server category">
-              {SERVER_TYPES.map((option) => {
-                const selected = state.multiplayerServerType === option.id;
-                return (
-                  <button
-                    key={option.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={selected}
-                    className={`lobby-choice ${selected ? 'selected' : ''}`}
-                    onClick={() => onChange({ multiplayerServerType: option.id, mode: 'multiplayer' })}
-                  >
-                    {selected && <IconCheck size={13} />}
-                    {option.name.replace(' Servers', '')}
-                  </button>
-                );
-              })}
-            </div>
-            <div className="lobby-inline-head lobby-inline-head-second">
-              <span className="lobby-inline-label">Game type</span>
-              <span className="lobby-inline-hint">{multiMode.blurb}</span>
-            </div>
-            <div className="lobby-choice-row" role="radiogroup" aria-label="Multiplayer game type">
-              {MULTIPLAYER_MODES.map((option) => {
-                const selected = state.multiplayerMode === option.id;
-                return (
-                  <button
-                    key={option.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={selected}
-                    title={option.blurb}
-                    className={`lobby-choice ${selected ? 'selected' : ''}`}
-                    onClick={() => onChange({ multiplayerMode: option.id, mode: 'multiplayer' })}
-                  >
-                    {selected && <IconCheck size={13} />}
-                    {option.name}
-                  </button>
-                );
-              })}
-            </div>
-            {state.multiplayerServerType === 'community' ? (
-              <div className="mp-connect" aria-label="Direct connect">
-                <div className="mp-connect-head">
-                  <IconGlobe size={15} aria-hidden="true" />
-                  <span>Direct connect · pre-game lobby</span>
-                  <em>IP:port or ws:// URL · room code optional when one lobby is open</em>
+            <span className="new-lobby-note">You’ll be the host</span>
+          </div>
+          <div className="new-lobby-modes" role="radiogroup" aria-label="Game type for new lobby">
+            {MULTIPLAYER_MODES.map((mode) => {
+              const selected = state.multiplayerMode === mode.id;
+              return (
+                <button
+                  key={mode.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  title={mode.blurb}
+                  className={`mode-chip ${selected ? 'selected' : ''}`}
+                  onClick={() => onChange({ multiplayerMode: mode.id, mode: 'multiplayer', multiplayerServerType: 'community' })}
+                >
+                  {selected && <IconCheck size={12} aria-hidden="true" />}
+                  {mode.name}
+                </button>
+              );
+            })}
+          </div>
+          <button type="button" className="play-secondary new-lobby-btn" onClick={startNewLobby}>
+            <IconUsers size={18} aria-hidden="true" />
+            <span>Start new lobby</span>
+            <em>{multiMode.name}</em>
+          </button>
+          <p className="new-lobby-help">{multiMode.blurb} Share the room code after you enter the pre-game lobby.</p>
+        </div>
+      </div>
+    );
+  };
+
+  const onlineTitle = playMode === 'official' ? 'Official Servers' : 'Direct Connection';
+
+  return (
+    <section className={`lobby-play play-mode-${playMode}`} aria-label="Play lobby">
+      {latestLevelUp && (
+        <div className="levelup-banner" role="status" aria-live="polite">
+          <span className="levelup-mark" aria-hidden="true">★</span>
+          <div className="levelup-copy">
+            <b>LEVEL UP!</b>
+            <span>
+              Level {latestLevelUp.fromLevel} → Level {latestLevelUp.toLevel} · +{latestLevelUp.researchPoints} Research Point{latestLevelUp.researchPoints === 1 ? '' : 's'} earned
+            </span>
+          </div>
+          <div className="levelup-actions">
+            <button type="button" className="levelup-open" onClick={onOpenResearch}>Open Research</button>
+            <button type="button" className="levelup-dismiss" onClick={() => dismissProgressionNotice(latestLevelUp.id)}>Dismiss</button>
+          </div>
+        </div>
+      )}
+
+      <div className="play-layout">
+        <div className="play-panel panel-frame">
+          <div className="play-tabs" role="tablist" aria-label="Play destination">
+            <button
+              type="button"
+              role="tab"
+              id="play-tab-local"
+              aria-selected={playMode === 'local'}
+              aria-controls="play-panel-local"
+              tabIndex={playMode === 'local' ? 0 : -1}
+              className={`play-tab ${playMode === 'local' ? 'is-selected' : ''}`}
+              onClick={() => selectTab('local')}
+              onKeyDown={handleMainTabKeyDown}
+            >
+              Local Play
+            </button>
+            <button
+              type="button"
+              role="tab"
+              id="play-tab-online"
+              aria-selected={playMode !== 'local'}
+              aria-controls="play-panel-online"
+              tabIndex={playMode !== 'local' ? 0 : -1}
+              className={`play-tab ${playMode !== 'local' ? 'is-selected' : ''}`}
+              onClick={() => selectTab('online')}
+              onKeyDown={handleMainTabKeyDown}
+            >
+              Online
+            </button>
+          </div>
+
+          <div className="play-panel-body">
+            {playMode === 'local' ? (
+              <div className="play-local" role="tabpanel" id="play-panel-local" aria-labelledby="play-tab-local">
+                <div className="play-intro">
+                  <p className="play-kicker"><span className="play-live-dot" aria-hidden="true" />Offline · Local profile</p>
+                  <h1 className="play-title">{arcade.name}</h1>
+                  <p className="play-desc">{arcade.blurb}</p>
                 </div>
-                <div className="mp-connect-fields">
-                  <label className="mp-connect-field mp-connect-url">
-                    <span>Server IP:port / WebSocket URL</span>
-                    <input
-                      type="text"
-                      inputMode="url"
-                      spellCheck={false}
-                      autoComplete="off"
-                      value={mpServerUrl}
-                      placeholder="192.168.1.20:8787"
-                      onChange={(e) => {
-                        setMpServerUrl(e.target.value);
-                        setMpConnectError(null);
-                      }}
-                      aria-invalid={!mpServerOk}
-                    />
-                  </label>
-                  <label className="mp-connect-field mp-connect-room">
-                    <span>Room code (optional)</span>
-                    <input
-                      type="text"
-                      spellCheck={false}
-                      autoComplete="off"
-                      maxLength={24}
-                      value={mpRoomCode}
-                      placeholder="Leave blank for open lobby"
-                      onChange={(e) => {
-                        setMpRoomCode(e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, ''));
-                        setMpConnectError(null);
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') joinMultiplayerRoom();
-                      }}
-                    />
-                  </label>
-                  <button type="button" className="mp-connect-join" onClick={joinMultiplayerRoom} disabled={!mpServerOk}>
-                    Join lobby
+
+                <dl className="play-facts" aria-label={`${arcade.name} rules`}>
+                  <div><dt>Waves</dt><dd>{arcade.draft.totalWaves === 0 ? 'Endless' : arcade.draft.totalWaves}</dd></div>
+                  <div><dt>Base HP</dt><dd>{formatNumber(arcade.draft.baseHealth)}</dd></div>
+                  <div><dt>Credits</dt><dd>{formatCredits(arcade.draft.startingCredits)}</dd></div>
+                  <div><dt>Aircraft</dt><dd>{arcade.draft.aircraftEnabled ? 'On' : 'Off'}</dd></div>
+                </dl>
+
+                <button
+                  type="button"
+                  className="play-config-btn"
+                  onClick={() => setLocalSetupOpen(true)}
+                  aria-haspopup="dialog"
+                  aria-expanded={localSetupOpen}
+                >
+                  <span className="play-config-icon" aria-hidden="true"><IconSettings size={18} /></span>
+                  <span className="play-config-copy">
+                    <b>Game setup</b>
+                    <em>{arcade.name} · {arcade.meta}</em>
+                  </span>
+                  <span className="play-config-action">Configure <IconChevronRight size={15} aria-hidden="true" /></span>
+                </button>
+
+                {saveLoading ? (
+                  <div className="session-card session-card-loading" role="status">Checking saved session…</div>
+                ) : save ? (
+                  <div className="session-card">
+                    <span className="session-icon" aria-hidden="true"><IconSave size={18} /></span>
+                    <div className="session-copy">
+                      <span className="session-kicker">Saved session</span>
+                      <b>{save.rules.presetName} · Wave {save.sim.wave}{waveTotal}</b>
+                      <span>{formatNumber(Math.ceil(savedBaseHp))} base HP · {formatCredits(save.sim.credits)}</span>
+                    </div>
+                    <div className="session-actions">
+                      <button type="button" className="play-secondary session-continue" onClick={() => onContinue(save)}>Continue</button>
+                      <button
+                        type="button"
+                        className={`session-discard ${confirmDiscard ? 'confirming' : ''}`}
+                        onClick={() => {
+                          if (confirmDiscard) {
+                            onDiscardSave();
+                            setConfirmDiscard(false);
+                          } else {
+                            setConfirmDiscard(true);
+                          }
+                        }}
+                        onBlur={() => setConfirmDiscard(false)}
+                      >
+                        <IconTrash size={13} aria-hidden="true" />
+                        {confirmDiscard ? 'Confirm' : 'Discard'}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="session-card session-card-empty">
+                    <span className="session-icon" aria-hidden="true"><IconSave size={18} /></span>
+                    <div className="session-copy">
+                      <span className="session-kicker">Saved session</span>
+                      <b>No saved run yet</b>
+                      <span>Your run saves automatically after each cleared wave.</span>
+                    </div>
+                  </div>
+                )}
+
+                <div className="play-actions">
+                  <button type="button" className="play-primary" onClick={() => onDeployArcade(buildArcadeRules(state.arcadeType))}>
+                    <IconPlay size={20} aria-hidden="true" />
+                    <span>Start Game</span>
                   </button>
+                  <p className="play-action-note">
+                    Starts immediately with {arcade.name} rules{arcade.dailySeed ? ' for today’s shared daily seed' : ''}.
+                  </p>
                 </div>
-                <p className={`mp-connect-note ${mpConnectError ? 'error' : ''}`} role={mpConnectError ? 'alert' : 'status'}>
-                  {mpConnectError ??
-                    'Host Match opens a pre-game lobby where the host sets rules, world generation seed, enabled mods and level gating, and everyone can chat and edit their player card. Run `npm run server` on the host computer, then join from this page with its server address. On this HTTPS site browsers require a `wss://` address (built-in TLS or a TLS tunnel/reverse proxy).'}
-                </p>
               </div>
             ) : (
-              <div className="lobby-unavailable" role="status">
-                <IconLock size={15} aria-hidden="true" />
-                <span>
-                  <b>{server.name}</b> — {server.availability}
-                </span>
+              <div className="play-online" role="tabpanel" id="play-panel-online" aria-labelledby="play-tab-online">
+                <div className="play-intro">
+                  <p className="play-kicker"><span className="play-live-dot is-online" aria-hidden="true" />Online · {playMode === 'official' ? 'Official Servers' : 'Direct Connection'}</p>
+                  <h1 className="play-title play-title-sm">{onlineTitle}</h1>
+                  <p className="play-desc">
+                    {playMode === 'official'
+                      ? 'Managed matchmaking for consistent, ranked-ready play.'
+                      : 'Join a self-hosted or community server. Scan its open lobbies, pick a room, or host your own.'}
+                  </p>
+                </div>
+
+                <div className="online-tabs" role="tablist" aria-label="Online server type">
+                  <button
+                    type="button"
+                    role="tab"
+                    id="online-tab-official"
+                    aria-selected={playMode === 'official'}
+                    aria-disabled="true"
+                    aria-controls={playMode === 'official' ? 'online-panel-official' : undefined}
+                    className={`online-tab is-disabled ${playMode === 'official' ? 'is-selected' : ''}`}
+                    title="Official Servers are not available yet"
+                    onClick={() => {
+                      if (playMode !== 'official') setOfficialHint(true);
+                    }}
+                  >
+                    <IconLock size={14} aria-hidden="true" />
+                    <span>Official Servers</span>
+                    <em>Soon</em>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    id="online-tab-direct"
+                    aria-selected={playMode === 'direct'}
+                    aria-controls={playMode === 'direct' ? 'online-panel-direct' : undefined}
+                    className={`online-tab ${playMode === 'direct' ? 'is-selected' : ''}`}
+                    onClick={() => {
+                      setOfficialHint(false);
+                      if (playMode !== 'direct') onChange({ mode: 'multiplayer', multiplayerServerType: 'community' });
+                    }}
+                  >
+                    <IconGlobe size={14} aria-hidden="true" />
+                    <span>Direct Connection</span>
+                  </button>
+                </div>
+
+                {playMode === 'official' ? (
+                  <div className="online-unavailable" id="online-panel-official" role="tabpanel" aria-labelledby="online-tab-official">
+                    <span className="online-unavailable-icon" aria-hidden="true"><IconLock size={24} /></span>
+                    <h2>Official Servers are not live yet</h2>
+                    <p>Managed matchmaking and premium accounts are still in development. Direct Connection is available now for self-hosted and community lobbies.</p>
+                    <button
+                      type="button"
+                      className="play-primary online-switch-btn"
+                      onClick={() => onChange({ mode: 'multiplayer', multiplayerServerType: 'community' })}
+                    >
+                      <IconGlobe size={18} aria-hidden="true" />
+                      <span>Use Direct Connection</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="online-direct" id="online-panel-direct" role="tabpanel" aria-labelledby="online-tab-direct">
+                    {officialHint && (
+                      <p className="online-hint" role="status">Official Servers are coming soon — use Direct Connection to play online today.</p>
+                    )}
+                    {renderDirectBody()}
+                  </div>
+                )}
               </div>
             )}
           </div>
-        )}
 
-        <div className="lobby-action-zone">
-          <div className="lobby-primary-row">
+          <footer className="play-panel-foot">
             <button
               type="button"
-              className={`lobby-primary ${actionUnavailable ? 'is-unavailable' : ''}`}
-              onClick={action}
-              disabled={actionDisabled}
-              aria-describedby="lobby-action-note"
+              className={`mode-switch mode-${playMode}`}
+              onClick={cycleMode}
+              aria-label={`Play mode: ${modeButtonLabel(playMode)}. Click to switch to ${modeButtonLabel(nextMode)}.`}
+              title={`Switch to ${modeButtonLabel(nextMode)}`}
             >
-              <ActionIcon size={20} />
-              <span>{actionLabel}</span>
-              {actionUnavailable && <em>Not yet available</em>}
-            </button>
-            <button
-              type="button"
-              className="lobby-direct-join"
-              onClick={openDirectJoin}
-              title="Join a multiplayer lobby by server address and room number"
-            >
-              <IconGlobe size={19} aria-hidden="true" />
-              <span>
-                <b>Direct Join</b>
-                <em>Address + room number</em>
+              <span className="mode-switch-icon" aria-hidden="true">
+                {playMode === 'local' ? <IconPlay size={14} /> : <IconGlobe size={14} />}
               </span>
+              <span className="mode-switch-copy">
+                <em>Play mode</em>
+                <b>{modeButtonLabel(playMode)}</b>
+              </span>
+              <IconSwitch size={15} aria-hidden="true" />
             </button>
-          </div>
-          <p id="lobby-action-note" className="lobby-action-note" role="status">
-            {actionNote}
-          </p>
-
-          {!multiplayer && save && (
-            <div className="lobby-save-row">
-              <div className="lobby-save-copy">
-                <span className="lobby-save-label">Saved run</span>
-                <b>
-                  {save.rules.presetName} · Wave {save.sim.wave}
-                  {waveTotal} · {formatNumber(Math.ceil(savedBaseHp))} base HP · {formatCredits(save.sim.credits)}
-                </b>
-              </div>
-              <div className="lobby-save-actions">
-                <button type="button" className="lobby-text-btn" onClick={() => onContinue(save)}>
-                  Continue run
-                </button>
-                <span className="lobby-save-divider" aria-hidden="true" />
-                <button
-                  type="button"
-                  className={`lobby-text-btn danger ${confirmDiscard ? 'confirming' : ''}`}
-                  onClick={() => {
-                    if (confirmDiscard) {
-                      onDiscardSave();
-                      setConfirmDiscard(false);
-                    } else {
-                      setConfirmDiscard(true);
-                    }
-                  }}
-                  onBlur={() => setConfirmDiscard(false)}
-                >
-                  <IconTrash size={13} aria-hidden="true" />
-                  {confirmDiscard ? 'Confirm discard' : 'Discard'}
-                </button>
-              </div>
-            </div>
-          )}
+            <span className="mode-switch-hint" aria-hidden="true">Click to switch</span>
+          </footer>
         </div>
+
+        <TradingCard
+          card={card}
+          level={profile.level}
+          experience={profile.experience}
+          experienceToNextLevel={profile.experienceToNextLevel}
+          researchPoints={profile.researchPoints}
+          playMode={playMode}
+          onOpenProfile={onOpenProfile}
+        />
       </div>
 
-      <p className="lobby-scene-caption" aria-hidden="true">
-        <span>{art.sector}</span>
-        <span>{art.caption}</span>
-      </p>
-
-      {directOpen && (
-        <div
-          className="dj-backdrop"
-          role="presentation"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setDirectOpen(false);
-          }}
-        >
-          <form className="dj-modal panel-frame" role="dialog" aria-modal="true" aria-labelledby="dj-title" onSubmit={submitDirectJoin}>
-            <header className="dj-head">
-              <div>
-                <p className="overline">Multiplayer</p>
-                <h2 id="dj-title">Direct Join</h2>
-              </div>
-              <button type="button" className="icon-btn" onClick={() => setDirectOpen(false)} aria-label="Close Direct Join">
-                <IconClose size={18} />
-              </button>
-            </header>
-            <p className="dj-copy">Enter the host's server address and room number to join their pre-game lobby.</p>
-            <label className="dj-field">
-              <span>Server address (IP:port or wss:// URL)</span>
-              <input
-                type="text"
-                inputMode="url"
-                spellCheck={false}
-                autoComplete="off"
-                autoFocus
-                value={djServer}
-                onChange={(e) => {
-                  setDjServer(e.target.value);
-                  setDjError(null);
-                }}
-                placeholder="192.168.1.20:8787 or wss://your-tunnel.trycloudflare.com"
-              />
-            </label>
-            <label className="dj-field">
-              <span>Room number</span>
-              <input
-                type="text"
-                spellCheck={false}
-                autoComplete="off"
-                maxLength={24}
-                value={djRoom}
-                onChange={(e) => {
-                  setDjRoom(e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, ''));
-                  setDjError(null);
-                }}
-                placeholder="e.g. K7M2Q — leave blank for the first open lobby"
-              />
-            </label>
-            {djError && <p className="dj-error" role="alert">{djError}</p>}
-            <p className="dj-note">
-              On this HTTPS site browsers require a <code>wss://</code> server address — <code>npm run server</code> prints one automatically.
-            </p>
-            <div className="dj-actions">
-              <button type="button" className="btn ghost" onClick={() => setDirectOpen(false)}>Cancel</button>
-              <button type="submit" className="lobby-primary dj-submit" disabled={!directUrlOk}>
-                <IconGlobe size={18} aria-hidden="true" />
-                <span>Join lobby</span>
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {modeOpen && (
-        <ModePopout state={state} hasSave={Boolean(save)} saveLoading={saveLoading} onChange={onChange} onClose={closeMode} />
-      )}
+      {localSetupOpen && <LocalSetupPopout state={state} onChange={onChange} onClose={() => setLocalSetupOpen(false)} />}
     </section>
   );
 }

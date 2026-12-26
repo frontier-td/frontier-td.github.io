@@ -31,7 +31,7 @@ npm run server              # bundle the server, start it on :8787, and open a n
 
       wss://random-words-1234.trycloudflare.com
 
-  Web app: https://frontier-td.github.io/  →  Multiplayer → Community
+  Web app: https://frontier-td.github.io/  →  Play → Online → Direct Connection
   The address is temporary and changes every time you restart the server.
 ========================================================================
 ```
@@ -57,7 +57,7 @@ FRONTIER multiplayer server listening on 0.0.0.0:8787 (ws)
   WebSocket endpoint:  ws://localhost:8787/ws
   LAN endpoint:        ws://192.168.1.20:8787/ws   (address to enter: 192.168.1.20:8787 or ws://192.168.1.20:8787/ws)
   Health / open rooms: http://localhost:8787/health  ·  http://localhost:8787/rooms
-  Web app:             https://frontier-td.github.io/  (Multiplayer -> Community)
+  Web app:             https://frontier-td.github.io/  (Play -> Online -> Direct Connection)
   Server settings:     open the web app -> Server -> log in with the admin password
   Admin password:      3F9A2C  (temporary — set ADMIN_PASSWORD to keep it stable)
   Server config file:  .frontier-server-config.json
@@ -116,11 +116,11 @@ For local development only, the Vite dev page runs on `http://localhost:5173` (o
 ## 2. Host a lobby from the web app
 
 1. Open **https://frontier-td.github.io/** (or the local dev page).
-2. Open the mode selector and choose **Multiplayer → Community**.
-3. **Server address**:
-   - Hosting on the same computer as the browser: keep `ws://localhost:8787` and run `npm run server`.
+2. Open the **Online** tab, then choose **Direct Connection**. (**Official Servers** is disabled until managed matchmaking exists; the grey **Play mode** button can also cycle between **Offline**, **Multiplayer: Direct Connect** and **Multiplayer: Official Servers**.)
+3. Press **Connect**, paste the **Server address**, and press **Scan rooms**:
+   - Hosting on the same computer as the browser: use `ws://localhost:8787` (or `localhost:8787`) and run `npm run server`.
    - Hosting on another computer or playing from the HTTPS site: use your **`wss://` address** (TLS tunnel or direct TLS, see above).
-4. Press **Host Match**. The browser enters the simple **Pre-game lobby** as host.
+4. In the scanned room list, press **Join** beside the lobby you want. Below the list, choose a game type (Team Survival, PvP, Team vs Team or PvE / Co-op) and press **Start new lobby** to open a **Pre-game lobby** as host.
 5. Share the **room code** shown in the header (copy button) — or, when only one live lobby is open, players can join with just the server address.
 6. Use the three menu buttons at the bottom to open focused sheets:
    - **Lobby chat** — text chat, preset messages.
@@ -133,15 +133,16 @@ For local development only, the Vite dev page runs on `http://localhost:5173` (o
 ## 3. Join from another device / browser
 
 1. Open **https://frontier-td.github.io/** on the second device (the web app always runs there; nothing needs to be installed or loaded from the game server).
-2. The main Play screen has a **Direct Join** button next to the primary action (no need to change modes first). Press **Direct Join**, enter the **Server address** and **Room number**, and press **Join lobby**. You can also reach the same flow from **Multiplayer → Community**:
-3. Enter the server address:
+2. In the Play panel, open the **Online** tab (or cycle the grey **Play mode** button to **Multiplayer: Direct Connection**) and choose **Direct Connection**.
+3. Press **Connect** and paste the server address, then press **Scan rooms**:
    - `wss://<your-tunnel-or-domain>` for an HTTPS page (recommended/production), or
    - `<host-ip>:<port>` / `ws://<host-ip>:8787` only when the page itself is HTTP (local dev). Browsers block `ws://` from the HTTPS site.
    - Accepted forms: `wss://host/ws`, `wss://host`, `https://host`, `ws://host:8787`, `host:8787` (converted to `ws://host:8787`).
-4. **Room code (optional)**:
-   - Enter the 5-character code from the host's lobby header to join that specific lobby.
-   - Leave blank to auto-join the first live lobby on that server that has space and passes your level gate.
-5. Press **Join lobby**. You enter the same pre-game lobby:
+4. The game requests `GET /rooms` from that server and lists every open lobby with its room code, host, player count, level gate and shared speed:
+   - Press **Join** beside a lobby your card meets the level requirement for.
+   - Lobbies that are full or above your level are shown disabled with the reason.
+   - If no lobby is open, choose a game type and press **Start new lobby** to host one instead.
+5. You enter the same pre-game lobby:
    - **Lobby chat** sheet: text chat + one-tap preset messages.
    - **Your card** sheet: set username, choose a preset avatar or upload an image (cropped to a 96×96 JPEG thumbnail), pick an accent color, add a tagline, and press **Save & send card**. **Refresh stats** re-sends your latest local stats.
    - Wait for the host to press **Start game**. Everyone transitions to the shared deployment screen and commands the same base, credits, defences and waves.
@@ -319,7 +320,9 @@ Dropped connections are handled instead of freezing the battlefield:
 | `src/multiplayer/playerCard.ts` | Local card preferences, stats collection, image thumbnail compression |
 | `src/session.ts` | Game session with lobby control methods |
 | `src/ui/PreGameLobby/` | Simple lobby main screen + chat/card/settings sheets |
-| `src/ui/LobbyPlay/LobbyPlay.tsx` | **Direct Join** button + modal (server address & room number), Community server address/room controls, Host Match / Join lobby |
+| `src/multiplayer/roomBrowser.ts` | Direct Connection scanner: derives HTTP(S) `/rooms` from the WS address, validates open-lobby summaries, timeout/error handling |
+| `src/ui/LobbyPlay/LobbyPlay.tsx` | Trading-card profile, Local Play / Online tabs, local game setup pop-out and saved-session continue, grey mode-cycle button, Direct Connection Connect → scan → Join / Start new lobby |
+| `src/ui/LobbyPlay/LobbyPlay.css` | Responsive Play surface, trading card and mobile bottom-sheet styles |
 | `src/ui/MatchChat/` | In-match room chat drawer with presets and unread badge |
 | `src/ui/GameScreen/` | In-match HUD, reconnect overlay, network pill |
 | `src/ui/ServerSettingsScreen/` | **Server** admin page: login, server defaults, shared-speed default, per-player permissions |
