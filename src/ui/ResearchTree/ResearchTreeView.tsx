@@ -91,6 +91,10 @@ interface BranchColor {
   accent: string;
   bright: string;
   dim: string;
+  /** Desaturated ring for an available-but-unpurchased node. */
+  availableRing: string;
+  /** Even dimmer ring for locked nodes. */
+  lockedRing: string;
   soft: string;
   fillLocked: string;
   fillAvailable: string;
@@ -128,11 +132,13 @@ export function buildBranchPalette(nodes: ReadonlyArray<Pick<ResearchTreeNodeVie
       accent: `hsl(${h}, ${sat}%, ${lum}%)`,
       bright: `hsl(${h}, ${Math.min(70, sat + 10)}%, ${Math.min(70, lum + 10)}%)`,
       dim: `hsl(${h}, ${Math.max(22, sat - 16)}%, 42%)`,
+      availableRing: `hsl(${h}, ${Math.max(18, Math.round(sat * 0.5))}%, 45%)`,
+      lockedRing: `hsl(${h}, ${Math.max(12, Math.round(sat * 0.3))}%, 33%)`,
       soft: `hsla(${h}, ${sat}%, ${lum}%, 0.16)`,
-      fillLocked: `hsla(${h}, ${Math.max(24, sat - 20)}%, 15%, 0.9)`,
-      fillAvailable: `hsla(${h}, ${Math.round(sat * 0.85)}%, 15%, 0.97)`,
+      fillLocked: `hsla(${h}, ${Math.max(18, Math.round(sat * 0.5))}%, 11%, 0.94)`,
+      fillAvailable: `hsla(${h}, ${Math.max(16, Math.round(sat * 0.45))}%, 12%, 0.95)`,
       fillUnlocked: `hsla(${h}, ${Math.round(sat * 0.9)}%, 21%, 0.97)`,
-      pillLocked: `hsla(${h}, ${Math.max(20, sat - 22)}%, 12%, 0.95)`,
+      pillLocked: `hsla(${h}, ${Math.max(16, Math.round(sat * 0.45))}%, 11%, 0.95)`,
     });
   });
   return palette;
@@ -333,9 +339,11 @@ export function ResearchTreeView({
     accent: '#a4bd70',
     bright: '#d7e6b0',
     dim: '#56683e',
+    availableRing: '#6b7a5f',
+    lockedRing: '#465041',
     soft: 'rgba(164, 189, 112, 0.16)',
-    fillLocked: 'rgba(24, 32, 20, 0.92)',
-    fillAvailable: 'rgba(30, 42, 24, 0.97)',
+    fillLocked: 'rgba(18, 25, 16, 0.94)',
+    fillAvailable: 'rgba(20, 28, 18, 0.95)',
     fillUnlocked: 'rgba(38, 54, 28, 0.97)',
     pillLocked: 'rgba(12, 18, 11, 0.95)',
   }), []);
@@ -781,10 +789,21 @@ export function ResearchTreeView({
                     const pillW = Math.max(46, costText.length * 6.3 + 16);
                     const shortName = clampText(n.name, 21);
                     const ringColor = n.state === 'unavailable'
-                      ? '#d27a7a'
-                      : locked ? color.dim : color.accent;
-                    const discFill = n.state === 'unlocked' ? color.fillUnlocked : n.state === 'available' ? color.fillAvailable : locked ? color.fillLocked : color.fillLocked;
-                    const style = { '--rtv-accent': color.accent, '--rtv-accent-bright': color.bright, color: ringColor } as CSSProperties;
+                      ? '#9c6661'
+                      : n.state === 'unlocked'
+                        ? color.accent
+                        : n.state === 'available'
+                          ? color.availableRing
+                          : color.lockedRing;
+                    const glyphColor = n.state === 'unlocked' ? color.bright : color.availableRing;
+                    const discFill = n.state === 'unlocked' ? color.fillUnlocked : n.state === 'available' ? color.fillAvailable : color.fillLocked;
+                    const style = {
+                      '--rtv-accent': color.accent,
+                      '--rtv-accent-bright': color.bright,
+                      '--rtv-node-ring': ringColor,
+                      '--rtv-node-glyph': glyphColor,
+                      color: ringColor,
+                    } as CSSProperties;
                     return (
                       <g
                         key={n.id}
@@ -814,13 +833,18 @@ export function ResearchTreeView({
                         <title>{n.name} — {costText}</title>
                         <circle r={46} className="rtv-node-hit" />
                         {selectedNode && <circle r={NODE_R + 12} className="rtv-node-select-ring" />}
-                        {n.state === 'available' && !selectedNode && <circle r={NODE_R + 4} className="rtv-node-pulse" />}
                         <circle r={NODE_R} className="rtv-node-frame" />
                         <circle r={NODE_R - 5.5} className="rtv-node-disc" style={{ fill: discFill }} />
                         {locked ? <LockGlyph y={1} /> : <NodeGlyph icon={n.icon} iconUrl={n.iconUrl} />}
+                        {n.state === 'unlocked' && (
+                          <g className="rtv-owned-badge" transform="translate(25 -25)" aria-hidden="true">
+                            <circle r={10} />
+                            <path d="M -4.2 0.2 L -1.2 3.2 L 4.4 -3" />
+                          </g>
+                        )}
                         {labelVisible && (
                           <g className="rtv-cost-pill" transform="translate(0 48)">
-                            <rect x={-pillW / 2} y={-10} width={pillW} height={20} rx={10} style={{ fill: locked ? color.pillLocked : 'rgba(5, 13, 20, 0.92)' }} />
+                            <rect x={-pillW / 2} y={-10} width={pillW} height={20} rx={10} style={{ fill: locked ? color.pillLocked : 'rgba(6, 11, 7, 0.95)' }} />
                             <text y={4} textAnchor="middle">{costText}</text>
                           </g>
                         )}
@@ -833,6 +857,11 @@ export function ResearchTreeView({
                 </g>
               </svg>
 
+              <div className="rtv-legend" aria-hidden="true">
+                <span className="owned"><i />Owned</span>
+                <span className="available"><i />Available</span>
+                <span className="locked"><i />Locked</span>
+              </div>
               {selectedCallout && selected && (
                 <div
                   className="rtv-selected-callout"

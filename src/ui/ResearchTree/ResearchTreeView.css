@@ -369,6 +369,31 @@
   text-transform: uppercase;
 }
 .rtv-overview-hint b { color: #e2ecc8; }
+.rtv-legend {
+  position: absolute;
+  top: 10px;
+  left: 14px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(190, 205, 175, 0.16);
+  background: rgba(7, 12, 8, 0.84);
+  color: #a7b39e;
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  pointer-events: none;
+  backdrop-filter: blur(4px);
+}
+.rtv-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.rtv-legend i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.rtv-legend .owned i { background: #c6d79c; box-shadow: 0 0 6px rgba(198, 215, 156, 0.75); }
+.rtv-legend .available i { border: 1.5px dashed #708064; background: transparent; }
+.rtv-legend .locked i { border: 1.5px solid #465042; background: #121912; }
 .rtv-selected-callout {
   position: absolute;
   z-index: 2;
@@ -416,9 +441,9 @@
   transition: opacity 160ms ease, stroke-width 160ms ease;
 }
 .rtv-edge-group.state-available .rtv-edge {
-  opacity: 0.9;
-  stroke-width: 2.6px;
-  filter: drop-shadow(0 0 3px currentColor);
+  opacity: 0.5;
+  stroke-width: 2px;
+  stroke-dasharray: 5 4;
 }
 .rtv-edge-group.state-unlocked .rtv-edge {
   opacity: 1;
@@ -443,82 +468,113 @@
 /* --------------------------------------------------------------------------
    Nodes
    -------------------------------------------------------------------------- */
-.rtv-node { cursor: pointer; outline: none; }
+/* Owned nodes are vivid and glowing; available/locked nodes are clearly dimmed and desaturated
+   so nothing looks already purchased until it actually is. */
+.rtv-node { cursor: pointer; outline: none; transition: opacity 140ms ease; }
+.rtv-node.state-available { opacity: 0.72; }
+.rtv-node.state-locked { opacity: 0.58; }
+.rtv-node.state-unavailable { opacity: 0.5; }
+.rtv-node:hover { opacity: 1; }
+.rtv-node.selected { opacity: 1; }
 .rtv-node-hit { fill: transparent; stroke: none; pointer-events: all; }
 .rtv-node-frame {
-  fill: rgba(5, 12, 19, 0.9);
+  fill: rgba(4, 10, 6, 0.94);
   stroke: currentColor;
-  stroke-width: 2.6px;
+  stroke-width: 2px;
   transition: stroke 140ms ease, filter 140ms ease, stroke-width 140ms ease;
 }
-.rtv-node-disc { stroke: rgba(255, 255, 255, 0.1); stroke-width: 1; }
-.rtv-node.state-available .rtv-node-frame { stroke-width: 3.2px; filter: drop-shadow(0 0 8px currentColor); }
-.rtv-node.state-unlocked .rtv-node-frame { stroke-width: 3.2px; filter: drop-shadow(0 0 6px currentColor); }
-.rtv-node.state-locked .rtv-node-frame { stroke-width: 2.2px; }
-.rtv-node.state-unavailable .rtv-node-frame { stroke-width: 2.2px; }
-.rtv-node:hover .rtv-node-frame { stroke: var(--rtv-accent-bright, #fff); filter: drop-shadow(0 0 10px currentColor); }
-.rtv-node.selected .rtv-node-frame {
+.rtv-node-disc { stroke: rgba(255, 255, 255, 0.07); stroke-width: 1; }
+.rtv-node.state-unlocked .rtv-node-frame { stroke-width: 3.4px; filter: drop-shadow(0 0 8px currentColor); }
+.rtv-node.state-available .rtv-node-frame { stroke-width: 2px; stroke-dasharray: 4 4; }
+.rtv-node.state-locked .rtv-node-frame { stroke-width: 2px; }
+.rtv-node.state-unavailable .rtv-node-frame { stroke-width: 2px; }
+.rtv-node:hover .rtv-node-frame { stroke: var(--rtv-node-glyph, #fff); filter: drop-shadow(0 0 5px currentColor); }
+.rtv-node.selected .rtv-node-frame { stroke: #e8efe0; stroke-width: 2.8px; filter: none; }
+.rtv-node.state-unlocked.selected .rtv-node-frame {
   stroke: #f7fdff;
-  stroke-width: 3.6px;
+  stroke-width: 3.8px;
   filter: drop-shadow(0 0 13px var(--rtv-accent-bright, #fff));
 }
-.rtv-node:focus-visible .rtv-node-frame { stroke: #ffffff; stroke-width: 3.8px; }
+.rtv-node.state-locked:hover .rtv-node-frame,
+.rtv-node.state-unavailable:hover .rtv-node-frame { stroke-width: 2.4px; }
+.rtv-node:focus-visible .rtv-node-frame { stroke: #ffffff; stroke-width: 3.4px; }
 
 .rtv-node-select-ring {
   fill: none;
-  stroke: var(--rtv-accent-bright, #d7e6b0);
-  stroke-width: 2px;
+  stroke: var(--rtv-node-ring, #d7e6b0);
+  stroke-width: 1.8px;
   stroke-dasharray: 5 6;
-  opacity: 0.9;
+  opacity: 0.75;
   animation: rtvSpin 11s linear infinite;
   transform-box: fill-box;
   transform-origin: center;
   pointer-events: none;
+}
+.rtv-node.state-unlocked .rtv-node-select-ring {
+  stroke: var(--rtv-accent-bright, #d7e6b0);
+  stroke-width: 2.2px;
+  opacity: 0.95;
   filter: drop-shadow(0 0 5px var(--rtv-accent-bright, #fff));
 }
-.rtv-node-pulse {
-  fill: none;
-  stroke: var(--rtv-accent-bright, #e2ecc8);
-  stroke-width: 2px;
-  animation: rtvPulse 2.6s ease-out infinite;
-  transform-box: fill-box;
-  transform-origin: center;
+.rtv-glyph-icon {
+  color: var(--rtv-node-glyph, #dcecf4);
+  opacity: 0.86;
   pointer-events: none;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.6));
 }
-.rtv-glyph-icon { color: #dcecf4; pointer-events: none; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.6)); }
-.rtv-node.state-available .rtv-glyph-icon { color: var(--rtv-accent-bright, #e2ecc8); }
-.rtv-node.state-unlocked .rtv-glyph-icon { color: #f4fcff; }
-.rtv-node-glyph-text { fill: #dcecf4; font-size: 23px; font-weight: 700; pointer-events: none; }
-.rtv-lock-glyph rect { fill: #92a7b4; }
-.rtv-lock-glyph path { stroke: #92a7b4; }
-.rtv-node.state-unavailable .rtv-lock-glyph rect { fill: #cf8a8a; }
-.rtv-node.state-unavailable .rtv-lock-glyph path { stroke: #cf8a8a; }
+.rtv-node.state-unlocked .rtv-glyph-icon {
+  opacity: 1;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.6)) drop-shadow(0 0 4px currentColor);
+}
+.rtv-node-glyph-text { fill: var(--rtv-node-glyph, #dcecf4); font-size: 23px; font-weight: 700; pointer-events: none; }
+.rtv-node.state-locked .rtv-node-glyph-text { fill: #758176; }
+.rtv-lock-glyph rect { fill: #6f7b70; }
+.rtv-lock-glyph path { stroke: #6f7b70; }
+.rtv-node.state-unavailable .rtv-lock-glyph rect { fill: #9c6661; }
+.rtv-node.state-unavailable .rtv-lock-glyph path { stroke: #9c6661; }
 
-.rtv-cost-pill rect { fill: rgba(5, 13, 20, 0.92); stroke: currentColor; stroke-width: 1.1; opacity: 0.88; pointer-events: none; }
+.rtv-owned-badge { pointer-events: none; }
+.rtv-owned-badge circle {
+  fill: var(--rtv-accent-bright, #c8d9a1);
+  stroke: rgba(5, 10, 6, 0.92);
+  stroke-width: 2;
+}
+.rtv-owned-badge path {
+  fill: none;
+  stroke: #0c130d;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.rtv-cost-pill rect { fill: rgba(6, 11, 7, 0.95); stroke: rgba(150, 165, 145, 0.3); stroke-width: 1.1; pointer-events: none; }
 .rtv-cost-pill text {
   font-family: var(--font-mono, monospace);
   font-size: 10.5px;
   font-weight: 700;
-  fill: #e2eef4;
+  fill: #aab5a1;
   pointer-events: none;
 }
-.rtv-node.state-locked .rtv-cost-pill rect { stroke: rgba(140, 168, 182, 0.34); }
-.rtv-node.state-locked .rtv-cost-pill text { fill: #8f9b8c; }
-.rtv-node.state-available .rtv-cost-pill text { fill: var(--rtv-accent-bright, #e2ecc8); }
+.rtv-node.state-locked .rtv-cost-pill rect { stroke: rgba(130, 145, 125, 0.26); }
+.rtv-node.state-locked .rtv-cost-pill text { fill: #7e8a7a; }
+.rtv-node.state-available .rtv-cost-pill text { fill: #9aa692; }
+.rtv-node.state-unlocked .rtv-cost-pill rect { stroke: var(--rtv-node-ring, var(--rtv-olive-bright)); stroke-opacity: 0.9; }
 .rtv-node.state-unlocked .rtv-cost-pill text { fill: var(--rtv-accent-bright, #cfe2a8); font-size: 12px; }
 .rtv-node-name {
   font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.01em;
-  fill: #dcebf3;
+  fill: #cbd5c3;
   paint-order: stroke;
-  stroke: rgba(2, 8, 13, 0.82);
+  stroke: rgba(2, 8, 5, 0.82);
   stroke-width: 3px;
   stroke-linejoin: round;
   pointer-events: none;
 }
-.rtv-node.state-locked .rtv-node-name { fill: #8d998c; }
-.rtv-node.state-available .rtv-node-name { fill: #f0f6e3; }
+.rtv-node.state-locked .rtv-node-name { fill: #7e8a7a; }
+.rtv-node.state-available .rtv-node-name { fill: #9ea998; }
+.rtv-node.state-unlocked .rtv-node-name { fill: #eef4e6; }
+.rtv-node:hover .rtv-node-name { fill: #f2f7ec; }
 .rtv-node.selected .rtv-node-name { fill: #ffffff; font-weight: 700; }
 
 @keyframes rtvPulse {
@@ -778,6 +834,9 @@
   .rtv-category-chips::-webkit-scrollbar { display: none; }
   .rtv-zoom { margin-left: auto; }
   .rtv-overview-hint { display: none; }
+}
+@media (max-width: 560px) {
+  .rtv-legend { top: 7px; left: 8px; gap: 7px; padding: 3px 8px; font-size: 8px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .rtv-node-pulse, .rtv-node-select-ring, .rtv-hub-orbit.outer { animation: none; }
