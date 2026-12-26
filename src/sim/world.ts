@@ -1,7 +1,8 @@
-import type { BiomeId, Coord, Deposit, Obstacle, ObstacleKind, ResourceType, SerializedWorld, TerrainKind } from './types';
+import type { BiomeId, Coord, Deposit, Obstacle, ObstacleKind, ResourceType, SerializedWorld, TerrainKind, WorldGenConfig } from './types';
 import { RNG } from '../engine/math/rng';
 import { coreRegistry } from '../Game/Content/coreContent';
 import { localId } from '../Game/Content/ContentIdentifier';
+import { sanitizeWorldGen } from './worldGen';
 
 // ---------------------------------------------------------------------------
 // Chunked, effectively limitless square-grid world
@@ -194,17 +195,23 @@ export function biomeAt(seed: number, x: number, y: number): BiomeId {
   return biome;
 }
 
-function terrainFor(seed: number, x: number, y: number, biome: BiomeId): TerrainKind {
+/** Natural hazard probability threshold: rate 1 keeps base behaviour, 0 removes hazards, higher rates spawn more. */
+function hazardThreshold(base: number, hazardRate: number): number {
+  if (hazardRate === 1) return base;
+  return Math.max(0.05, Math.min(1, 1 - (1 - base) * hazardRate));
+}
+
+function terrainFor(seed: number, x: number, y: number, biome: BiomeId, hazardRate = 1): TerrainKind {
   if (inClearing(x, y)) return 0;
   const n = valueNoise((x + 0.5) * 0.085 + biome * 17.3, (y + 0.5) * 0.085 - biome * 9.1, seed ^ 0x77aa);
   if (biome === 5) {
     const lava = valueNoise((x + 0.5) * 0.1 + 91.2, (y + 0.5) * 0.1 - 44.4, seed ^ 0x5151);
-    if (lava > 0.79) return 2;
+    if (lava > hazardThreshold(0.79, hazardRate)) return 2;
     return n > 0.6 ? 1 : 0;
   }
   if (biome === 6) {
     const pool = valueNoise((x + 0.5) * 0.095 - 77.7, (y + 0.5) * 0.095 + 13.3, seed ^ 0x6161);
-    if (pool > 0.81) return 2;
+    if (pool > hazardThreshold(0.81, hazardRate)) return 2;
     return n > 0.5 ? 1 : 0;
   }
   switch (biome) {
@@ -368,6 +375,8 @@ export interface DamageObstacleResult {
 
 export class ChunkedWorld {
   readonly seed: number;
+  /** Sanitised world-generation feature rates used for every generated chunk. */
+  readonly worldGen: WorldGenConfig;
   readonly chunks = new Map<string, Chunk>();
   readonly obstacles = new Map<string, Obstacle>();
   readonly deposits = new Map<string, Deposit>();
@@ -388,10 +397,11 @@ export class ChunkedWorld {
   private readonly starterDeposits: StarterDepositDef[] = [];
   private readonly starterCellToDeposit = new Map<string, { id: string; starterIndex: number }>();
 
-  constructor(seed: number, snapshot?: SerializedWorld) {
+  constructor(seed: number, snapshot?: SerializedWorld, worldGen?: Partial<WorldGenConfig>) {
     this.seed = seed >>> 0;
-    // Build the fixed starter deposit layout near the deployment zone.
-    STARTER_SPECS.forEach((spec, index) => {
+    this.worldGen = sanitizeWorldGen(worldGen);
+    // Build the fixed starter deposit layout near the deployment zone (configurable 0–4 deposits).
+    STARTER_SPECS.slice(0, this.worldGen.starterDeposits).forEach((spec, index) => {
       const cells = spec.shape.map((c) => ({ x: c.x + spec.ox, y: c.y + spec.oy }));
       const deposit: Deposit = {
         id: `starter-${index}`,
@@ -450,7 +460,7 @@ export class ChunkedWorld {
         const i = ly * CHUNK_SIZE + lx;
         const biome = biomeAt(seed, x, y);
         chunk.biome[i] = biome;
-        let terrain = terrainFor(seed, x, y, biome);
+        let terrain = terrainFor(seed, x, y, biome, this.worldGen.hazardRate);
         // Keep a guaranteed clear pocket around the origin for base deployment.
         if (inClearing(x, y)) terrain = 0;
         chunk.terrain[i] = terrain;
@@ -489,7 +499,17 @@ export class ChunkedWorld {
     };
 
     // 3. Random resource deposit formations (multi-cell, colour-coded in renderer).
-    const depositCount = rng.chance(0.58) ? 1 + (rng.chance(0.28) ? 1 : 0) : 0;
+    // The default rate keeps the original two-roll distribution; other rates scale the
+    // expected formations per chunk (~0.7424 × depositRate) with whole guaranteed drops.
+    const depositRate = this.worldGen.depositRate;
+    let depositCount = 0;
+    if (depositRate === 1) {
+      depositCount = rng.chance(0.58) ? 1 + (rng.chance(0.28) ? 1 : 0) : 0;
+    } else if (depositRate > 0) {
+      const expected = 0.7424 * depositRate;
+      const guaranteed = Math.floor(expected);
+      depositCount = guaranteed + (rng.chance(expected - guaranteed) ? 1 : 0);
+    }
     for (let d = 0; d < depositCount; d++) {
       const maxX = ox + CHUNK_SIZE - 4;
       const maxY = oy + CHUNK_SIZE - 3;
@@ -521,8 +541,23 @@ export class ChunkedWorld {
     }
 
     // 4. Natural obstacle formations (multi-cell, irregular blobs inside this chunk).
-    const density = OBSTACLE_DENSITY[biomeAt(seed, ox + 16, oy + 16)];
-    const obstacleCount = rng.int(density[0], density[1] + 1);
+    const baseDensity = OBSTACLE_DENSITY[biomeAt(seed, ox + 16, oy + 16)];
+    const obstacleRate = this.worldGen.obstacleRate;
+    let obstacleCount: number;
+    if (obstacleRate === 1) {
+      obstacleCount = rng.int(baseDensity[0], baseDensity[1] + 1);
+    } else if (obstacleRate <= 0) {
+      obstacleCount = 0;
+    } else {
+      const scaledMin = Math.floor(baseDensity[0] * obstacleRate);
+      const scaledMax = Math.max(scaledMin, Math.round(baseDensity[1] * obstacleRate));
+      if (scaledMax <= scaledMin) {
+        const extraChance = Math.max(0, Math.min(1, baseDensity[1] * obstacleRate - scaledMin));
+        obstacleCount = scaledMin + (rng.chance(extraChance) ? 1 : 0);
+      } else {
+        obstacleCount = rng.int(scaledMin, scaledMax + 1);
+      }
+    }
     for (let k = 0; k < obstacleCount; k++) {
       const target = k === 0 ? rng.int(4, 9) : rng.int(1, 8);
       const maxW = target >= 6 ? 4 : 3;

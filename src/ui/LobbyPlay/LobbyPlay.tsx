@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
-import type { GameRules, SaveGame } from '../../sim/types';
+import type { GameRules, SaveGame, WorldGenConfig } from '../../sim/types';
 import {
   ARCADE_TYPES,
   MULTIPLAYER_MODES,
@@ -12,19 +12,22 @@ import {
   isCustomLocalDraft,
   localPlayDraft,
   localPlaySeed,
+  localPlayWorldGen,
   multiplayerMode,
   type ArcadeGameType,
   type LobbyState,
   type MultiplayerMode,
 } from '../../lobby';
 import { makeSeed, sanitizeDraft, type RulesDraft } from '../../sim/rules';
+import { DEFAULT_WORLD_GEN, sanitizeWorldGen, worldGenIsDefault } from '../../sim/worldGen';
+import { matchWorldSeedPreset, worldGenSummary, type WorldSeedPreset } from '../../sim/worldPresets';
 import { formatCredits, formatNumber } from '../../engine/format';
 import { dismissProgressionNotice } from '../../Game/Progression/profileService';
 import { useProgression } from '../../Game/Progression/useProgression';
 import { defaultServerUrl, normalizeServerUrl, type NetworkOptions, type PlayerCardInfo } from '../../multiplayer/protocol';
 import { scanOpenRooms, RoomScanError, type OpenRoom } from '../../multiplayer/roomBrowser';
 import { PlayerAvatar } from '../common/PlayerAvatar';
-import { RulesDraftFields, SeedField } from '../common/RulesEditor';
+import { RulesDraftFields, SeedField, WorldGenFields, WorldPresetPicker } from '../common/RulesEditor';
 import { useDialog } from '../common/useDialog';
 import { GameModesDialog } from '../GameModesDialog/GameModesDialog';
 import { TowerGuideDialog } from '../TowerGuide/TowerGuideDialog';
@@ -128,21 +131,34 @@ function LocalSetupPopout({ state, onApply, onClose }: { state: LobbyState; onAp
   const [formatId, setFormatId] = useState<ArcadeGameType>(state.arcadeType);
   const [draft, setDraft] = useState<RulesDraft>(() => localPlayDraft(state));
   const [seed, setSeed] = useState<number>(() => localPlaySeed(state) ?? (initialFormat.dailySeed ? dailySeed() : makeSeed()));
+  const [worldGen, setWorldGen] = useState<WorldGenConfig>(() => localPlayWorldGen(state));
   const [resetKey, setResetKey] = useState(0);
   const selected = arcadeType(formatId);
   const customised = !sameDraft(draft, selected.draft);
+  const activePreset = matchWorldSeedPreset(seed, worldGen, draft.aircraftEnabled);
 
   const chooseFormat = (id: ArcadeGameType): void => {
     const next = arcadeType(id);
     setFormatId(id);
     setDraft({ ...next.draft });
     setSeed(next.dailySeed ? dailySeed() : makeSeed());
+    setWorldGen({ ...DEFAULT_WORLD_GEN });
     setResetKey((key) => key + 1);
   };
 
   const resetToDefaults = (): void => {
     setDraft({ ...selected.draft });
     setSeed(selected.dailySeed ? dailySeed() : makeSeed());
+    setWorldGen({ ...DEFAULT_WORLD_GEN });
+    setResetKey((key) => key + 1);
+  };
+
+  const applySeedPreset = (preset: WorldSeedPreset): void => {
+    setSeed(preset.seed >>> 0);
+    setWorldGen(sanitizeWorldGen(preset.worldGen));
+    if (preset.aircraftEnabled !== undefined) {
+      setDraft((prev) => ({ ...prev, aircraftEnabled: preset.aircraftEnabled as boolean }));
+    }
     setResetKey((key) => key + 1);
   };
 
@@ -153,6 +169,7 @@ function LocalSetupPopout({ state, onApply, onClose }: { state: LobbyState; onAp
       arcadeType: formatId,
       localRules: sanitizeDraft(draft),
       localSeed: seed >>> 0,
+      localWorldGen: sanitizeWorldGen(worldGen),
     });
     onClose();
   };
@@ -219,15 +236,25 @@ function LocalSetupPopout({ state, onApply, onClose }: { state: LobbyState; onAp
           <section className="local-seed-panel" aria-labelledby="local-seed-title">
             <div className="local-rules-head">
               <div>
-                <span className="local-section-kicker">World generation</span>
-                <h3 id="local-seed-title">Generation seed</h3>
+                <span className="local-section-kicker">World generation &amp; features</span>
+                <h3 id="local-seed-title">Preset seeds &amp; spawn rates</h3>
               </div>
-              {selected.dailySeed && (
-                <span className="local-rule-badge">Daily seed</span>
-              )}
+              <div className="local-rules-actions">
+                {selected.dailySeed && <span className="local-rule-badge">Daily seed</span>}
+                <span className={`local-rule-badge ${activePreset ? 'is-preset' : ''}`}>{activePreset ? activePreset.name : 'Custom world'}</span>
+              </div>
             </div>
-            <SeedField key={`seed-${formatId}-${resetKey}`} seed={seed} onChange={setSeed} />
-            <p className="local-seed-hint">Every run from this seed generates the same terrain, deposits and formations. Daily Challenge uses today’s shared seed by default.</p>
+            <WorldPresetPicker
+              seed={seed}
+              worldGen={worldGen}
+              aircraftEnabled={draft.aircraftEnabled}
+              onApply={applySeedPreset}
+            />
+            <SeedField key={`seed-${formatId}-${resetKey}`} seed={seed} onChange={(next) => setSeed(next)} />
+            <WorldGenFields worldGen={worldGen} onChange={(next) => setWorldGen(next)} />
+            <p className="local-seed-hint">
+              Every run from this seed generates the same terrain, deposits and formations. Preset seeds enable their listed features and rates immediately; every spawn rate stays editable. {activePreset ? '' : `Current rates: ${worldGenSummary(worldGen)}.`}
+            </p>
           </section>
 
           <div className="local-upcoming" aria-label="Formats in development">
@@ -366,6 +393,8 @@ export function LobbyPlay({
   const playMode = playModeOf(state);
   const arcade = arcadeType(state.arcadeType);
   const localDraft = localPlayDraft(state);
+  const localWorld = localPlayWorldGen(state);
+  const localWorldPreset = matchWorldSeedPreset(localPlaySeed(state) ?? 0, localWorld, localDraft.aircraftEnabled);
   const customLocal = isCustomLocalDraft(state);
   const normalizedInput = normalizeServerUrl(serverInput);
   const nextMode = nextPlayMode(playMode);
@@ -788,6 +817,7 @@ export function LobbyPlay({
                   <div><dt>Base HP</dt><dd>{formatNumber(localDraft.baseHealth)}</dd></div>
                   <div><dt>Credits</dt><dd>{formatCredits(localDraft.startingCredits)}</dd></div>
                   <div><dt>Aircraft</dt><dd>{localDraft.aircraftEnabled ? 'On' : 'Off'}</dd></div>
+                  <div><dt>World features</dt><dd>{localWorldPreset ? `${localWorldPreset.name} · seed #${localWorldPreset.seed}` : worldGenIsDefault(localWorld) ? `Default rates · seed ${localPlaySeed(state) !== undefined ? `#${localPlaySeed(state)}` : 'random'}` : `Custom rates · ${worldGenSummary(localWorld)}`}</dd></div>
                 </dl>
 
                 <button
@@ -801,7 +831,7 @@ export function LobbyPlay({
                   <span className="play-config-copy">
                     <b>Game setup</b>
                     <em>
-                      {customLocal ? 'Custom rules' : arcade.name} · {localDraft.totalWaves === 0 ? 'Endless' : `${localDraft.totalWaves} waves`} · {formatCredits(localDraft.startingCredits)}
+                      {customLocal ? 'Custom rules' : arcade.name} · {localWorldPreset ? localWorldPreset.name : 'Custom world'} · {localDraft.totalWaves === 0 ? 'Endless' : `${localDraft.totalWaves} waves`} · {formatCredits(localDraft.startingCredits)}
                     </em>
                   </span>
                   <span className="play-config-action">Configure <IconChevronRight size={15} aria-hidden="true" /></span>

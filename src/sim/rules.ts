@@ -1,5 +1,6 @@
-import type { GameRules } from './types';
+import type { GameRules, WorldGenConfig } from './types';
 import { WALL_COST } from './content';
+import { sanitizeWorldGen } from './worldGen';
 
 export interface RulesDraft {
   startingCredits: number;
@@ -79,7 +80,13 @@ export function sanitizeDraft(draft: RulesDraft): RulesDraft {
   };
 }
 
-export function buildRules(presetId: string, presetName: string, draft: RulesDraft, seed = makeSeed()): GameRules {
+export function buildRules(
+  presetId: string,
+  presetName: string,
+  draft: RulesDraft,
+  seed = makeSeed(),
+  worldGen?: Partial<WorldGenConfig>,
+): GameRules {
   const clean = sanitizeDraft(draft);
   return {
     presetId,
@@ -90,6 +97,7 @@ export function buildRules(presetId: string, presetName: string, draft: RulesDra
     aircraftEnabled: clean.aircraftEnabled,
     enemyScaling: clean.enemyScaling,
     seed: seed >>> 0,
+    worldGen: sanitizeWorldGen(worldGen),
   };
 }
 
@@ -134,6 +142,7 @@ export function normalizeRules(input: Partial<GameRules> | null | undefined): Ga
     typeof input?.presetName === 'string' ? input.presetName : 'Custom Rules',
     draft,
     Number.isFinite(input?.seed) ? Number(input?.seed) : makeSeed(),
+    sanitizeWorldGen(input?.worldGen),
   );
   if (Array.isArray(input?.enabledMods)) {
     const mods: string[] = [];

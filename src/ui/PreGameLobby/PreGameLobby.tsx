@@ -1,5 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { PRESETS } from '../../sim/rules';
+import type { WorldGenConfig } from '../../sim/types';
+import { sanitizeWorldGen, worldGenFor } from '../../sim/worldGen';
+import type { WorldSeedPreset } from '../../sim/worldPresets';
 import { resolveGameMode } from '../../sim/modes';
 import { buildMultiplayerRules, multiplayerMode } from '../../lobby';
 import { getLocalPlayerCard, fileToAvatarDataUrl, savePlayerCardPrefs } from '../../multiplayer/playerCard';
@@ -18,7 +21,7 @@ import {
 } from '../../multiplayer/protocol';
 import { getModManager } from '../../Game/bootstrap';
 import { formatNumber } from '../../engine/format';
-import { RulesDraftFields, SeedField } from '../common/RulesEditor';
+import { RulesDraftFields, SeedField, WorldGenFields, WorldPresetPicker } from '../common/RulesEditor';
 import { IconCheck, IconChat, IconClose, IconGlobe, IconLock, IconPlay, IconSettings, IconUser, IconUsers, IconWarning } from '../common/icons';
 
 const ACCENT_SWATCHES = ['#879d55', '#c9dba8', '#9aad6a', '#cf6c63', '#9d9a7a', '#e5e8e2'];
@@ -36,6 +39,7 @@ interface DraftSettings {
   aircraftEnabled: boolean;
   enemyScaling: number;
   seed: number;
+  worldGen: WorldGenConfig;
   enabledMods: string[];
   minLevel: number;
   maxPlayers: number;
@@ -59,6 +63,7 @@ function draftFromSettings(settings: LobbySettings): DraftSettings {
     aircraftEnabled: r.aircraftEnabled,
     enemyScaling: r.enemyScaling,
     seed: r.seed >>> 0,
+    worldGen: worldGenFor(r),
     enabledMods: [...settings.enabledMods],
     minLevel: settings.minLevel,
     maxPlayers: settings.maxPlayers,
@@ -79,6 +84,7 @@ function inputFromDraft(d: DraftSettings): LobbySettingsInput {
       aircraftEnabled: d.aircraftEnabled,
       enemyScaling: d.enemyScaling,
       seed: d.seed >>> 0,
+      worldGen: sanitizeWorldGen(d.worldGen),
     },
     enabledMods: [...d.enabledMods],
     minLevel: d.minLevel,
@@ -362,6 +368,14 @@ export function PreGameLobby({ conn, onUpdateSettings, onStartGame, onSendChat, 
       totalWaves: preset.draft.totalWaves,
       aircraftEnabled: preset.draft.aircraftEnabled,
       enemyScaling: preset.draft.enemyScaling,
+    });
+  };
+
+  const applySeedPreset = (preset: WorldSeedPreset) => {
+    markDraft({
+      seed: preset.seed >>> 0,
+      worldGen: sanitizeWorldGen(preset.worldGen),
+      ...(preset.aircraftEnabled !== undefined ? { aircraftEnabled: preset.aircraftEnabled } : {}),
     });
   };
 
@@ -816,13 +830,27 @@ export function PreGameLobby({ conn, onUpdateSettings, onStartGame, onSendChat, 
                   </div>
 
                   <div className="pgl-setting-block">
-                    <h3>World generation</h3>
+                    <h3>World generation &amp; features</h3>
+                    <WorldPresetPicker
+                      seed={shown.seed}
+                      worldGen={shown.worldGen}
+                      aircraftEnabled={shown.aircraftEnabled}
+                      onApply={applySeedPreset}
+                      disabled={!canEditSettings}
+                    />
                     <SeedField
                       seed={shown.seed}
                       onChange={(seed) => markDraft({ seed })}
                       disabled={!canEditSettings}
                     />
-                    <p className="pgl-hint">Every player generates the same terrain, deposits and formations from this seed.</p>
+                    <WorldGenFields
+                      worldGen={shown.worldGen}
+                      onChange={(worldGen) => markDraft({ worldGen })}
+                      disabled={!canEditSettings}
+                    />
+                    <p className="pgl-hint">
+                      Every player generates the same terrain, deposits and formations from this seed and these spawn rates. Preset seeds apply their listed features (including aircraft operations when shown) and stay editable afterwards.
+                    </p>
                   </div>
 
                   <div className="pgl-setting-block">

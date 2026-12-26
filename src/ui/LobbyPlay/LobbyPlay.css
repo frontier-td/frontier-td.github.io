@@ -252,6 +252,18 @@
   border-top: 1px solid var(--play-hairline-soft);
   border-bottom: 1px solid var(--play-hairline-soft);
 }
+.play-facts > div:last-child {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-top: 10px;
+  padding: 10px 0 0;
+  border-left: 0;
+  border-top: 1px solid var(--play-hairline-soft);
+}
+.play-facts > div:last-child dt { margin-bottom: 0; flex: 0 0 auto; }
+.play-facts > div:last-child dd { font-size: 12.5px; }
 .play-facts > div {
   min-width: 0;
   padding: 0 12px;
@@ -275,12 +287,13 @@
 }
 .play-facts dd {
   font-family: var(--font-mono);
-  font-size: 15px;
+  font-size: 13px;
   font-weight: 600;
   line-height: 1.2;
   letter-spacing: 0.01em;
   color: #f1f5ec;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 /* Game setup row */
@@ -2501,4 +2514,11 @@
     transition: none !important;
     scroll-behavior: auto !important;
   }
+}
+
+/* World seed preset badge */
+.local-rule-badge.is-preset {
+  border-color: rgba(190, 224, 140, 0.42);
+  background: rgba(160, 200, 110, 0.1);
+  color: #e2efcf;
 }

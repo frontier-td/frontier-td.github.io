@@ -20,6 +20,18 @@ export type ModeTeamId = 'alpha' | 'beta' | 'co-op';
 // Rules
 // ---------------------------------------------------------------------------
 
+/** Configurable world-generation feature rates (normalised by src/sim/worldGen.ts). */
+export interface WorldGenConfig {
+  /** Multiplier on random minable resource deposit formations per chunk (0 = none, 1 = default, up to 3). */
+  depositRate: number;
+  /** Multiplier on natural obstacle formations per chunk (0 = none, 1 = default, up to 2). */
+  obstacleRate: number;
+  /** Multiplier on natural hazard pools (lava in volcanic biomes, deep pools in swamps; 0 = none, up to 2.5). */
+  hazardRate: number;
+  /** How many fixed starter resource deposits are generated near the deployment zone (0–4). */
+  starterDeposits: number;
+}
+
 export interface GameRules {
   presetId: string;
   presetName: string;
@@ -35,6 +47,8 @@ export interface GameRules {
   enemyScaling: number;
   /** World generation / RNG seed. */
   seed: number;
+  /** Configurable world-generation feature rates (omitted legacy saves use defaults). */
+  worldGen?: WorldGenConfig;
   /** Mod ids enabled for this match by the multiplayer host (optional; core-only when absent). */
   enabledMods?: string[];
 }

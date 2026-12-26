@@ -59,6 +59,7 @@ import {
 } from './modes';
 import { MAX_MUTATIONS, mutationForDamageKind, rollEnemyAdaptive, rollEnemyMutations } from './mutations';
 import { enemyIntelligence, type EnemyIntelligence } from './intelligence';
+import { worldGenFor } from './worldGen';
 import {
   ammoFeature,
   defenseFeature,
@@ -492,7 +493,7 @@ export class Simulation {
   constructor(rules: GameRules, restoreWorld?: SerializedSim['world']) {
     this.rules = { ...rules };
     this.rng = new RNG(rules.seed);
-    this.world = new ChunkedWorld(rules.seed, restoreWorld);
+    this.world = new ChunkedWorld(rules.seed, restoreWorld, worldGenFor(rules));
     this.wallets[SOLO_WALLET] = rules.startingCredits;
     this.deploying = !restoreWorld || restoreWorld.baseX === null;
   }

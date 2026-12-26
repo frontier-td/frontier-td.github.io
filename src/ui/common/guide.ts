@@ -311,6 +311,22 @@ export const GUIDE_TOPICS: GuideTopic[] = [
     ],
   },
   {
+    id: 'world-gen',
+    category: 'Terrain',
+    title: 'Preset world seeds & spawn rates',
+    summary: 'Choose a feature-labelled preset seed or fine-tune deposit, formation and hazard spawn rates — offline and in online lobbies.',
+    what: 'Every world is generated from a 32-bit seed plus four migration-friendly tuning rates: resource deposit spawn rate, natural formation rate, lava/swamp hazard rate and the number of fixed starter deposits near the base. A curated list of preset seeds bundles each seed with its features already enabled.',
+    why: 'Presets let you jump straight into a playstyle — mineral-rich mining, volcanic hazard maps, dense cover or aircraft operations — while custom rates let you shape any seed, including in a multiplayer room.',
+    how: [
+      'Offline: Play → Game setup opens Configure game. Online: the host opens Settings → World generation & features inside the pre-game lobby.',
+      'Pick a preset card: Standard Frontier, Mineral Rush, Volcanic Forge, Swamp Trove, Skyfall Basin, Fortress Basin, Barren Frontier or Scorched Earth. Each card lists the seed and the features it enables.',
+      'Presets that include aircraft operations turn the optional aircraft system on or off as part of applying the preset.',
+      'Fine-tune the four spawn-rate sliders under the presets: resource deposits (×0 removes random deposits), natural formations, lava & swamp pools, and starter deposits (0–4). Any edit turns the selection into a custom world.',
+      'The generation seed field and Randomize button remain available for arbitrary seeds. In multiplayer, the host shares one seed and one set of rates with every player.',
+    ],
+    tips: ['Rates change how many formations generate per 32×32 chunk; the seed still determines biomes and exact placement, so the same seed and rates always produce the same world.', 'Natural terrain (water and lava channels) remains research-free, while the Resource Miner itself still needs its research unlock.'],
+  },
+  {
     id: 'terrain',
     category: 'Terrain',
     title: 'Terrain and biomes',

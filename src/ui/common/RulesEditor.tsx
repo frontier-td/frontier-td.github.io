@@ -1,6 +1,17 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import type { WorldGenConfig } from '../../sim/types';
 import { CUSTOM_LIMITS, makeSeed, sanitizeDraft, type RulesDraft } from '../../sim/rules';
-import { IconRefresh } from './icons';
+import {
+  WORLD_GEN_LIMITS,
+  sanitizeWorldGen,
+} from '../../sim/worldGen';
+import {
+  WORLD_SEED_PRESETS,
+  matchWorldSeedPreset,
+  worldSeedPresetFeatures,
+  type WorldSeedPreset,
+} from '../../sim/worldPresets';
+import { IconCheck, IconRefresh } from './icons';
 
 function textFromDraft(draft: RulesDraft): Record<keyof Omit<RulesDraft, 'aircraftEnabled'>, string> {
   return {
@@ -53,6 +64,23 @@ export function RulesDraftFields({ draft, onChange, disabled = false }: RulesDra
   const draftRef = useRef(draft);
   draftRef.current = draft;
   const limits = CUSTOM_LIMITS;
+
+  // Keep local text buffers in sync when rules are changed externally (preset cards,
+  // seed-preset aircraft toggles, format switches) without clobbering raw typing.
+  useEffect(() => {
+    const local = draftFromText(values, aircraft, draft);
+    if (
+      local.startingCredits !== draft.startingCredits
+      || local.baseHealth !== draft.baseHealth
+      || local.totalWaves !== draft.totalWaves
+      || local.enemyScaling !== draft.enemyScaling
+      || local.aircraftEnabled !== draft.aircraftEnabled
+    ) {
+      setValues(textFromDraft(draft));
+      setAircraft(draft.aircraftEnabled);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft.startingCredits, draft.baseHealth, draft.totalWaves, draft.enemyScaling, draft.aircraftEnabled]);
 
   const commit = (nextValues: typeof values, nextAircraft: boolean): void => {
     setValues(nextValues);
@@ -121,6 +149,12 @@ interface SeedFieldProps {
 export function SeedField({ seed, onChange, disabled = false }: SeedFieldProps) {
   const [text, setText] = useState(() => String(seed));
 
+  // Sync when a seed preset or external update changes the seed prop.
+  useEffect(() => {
+    if (seedFromText(text, seed) !== (seed >>> 0)) setText(String(seed));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [seed]);
+
   const commit = (raw: string): void => {
     setText(raw);
     const trimmed = raw.trim();
@@ -162,6 +196,117 @@ export function SeedField({ seed, onChange, disabled = false }: SeedFieldProps) 
         <IconRefresh size={14} aria-hidden="true" />
         Randomize
       </button>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// World generation feature controls: preset seeds + configurable spawn rates
+// ---------------------------------------------------------------------------
+
+export interface WorldPresetPickerProps {
+  seed: number;
+  worldGen: WorldGenConfig;
+  /** When known, presets that toggle aircraft operations only match when this agrees. */
+  aircraftEnabled?: boolean;
+  onApply: (preset: WorldSeedPreset) => void;
+  disabled?: boolean;
+}
+
+/** List of curated seed presets grouped/labelled by the features they enable. */
+export function WorldPresetPicker({ seed, worldGen, aircraftEnabled, onApply, disabled = false }: WorldPresetPickerProps) {
+  const active = matchWorldSeedPreset(seed, worldGen, aircraftEnabled);
+  return (
+    <div className="re-world-presets">
+      <div className="re-world-presets-head">
+        <span>Preset seeds by feature</span>
+        <em>{active ? `Active preset: ${active.name}` : 'Custom seed / custom rates'}</em>
+      </div>
+      <div className="re-preset-grid" role="listbox" aria-label="Preset world seeds">
+        {WORLD_SEED_PRESETS.map((preset) => {
+          const selected = active?.id === preset.id;
+          const features = worldSeedPresetFeatures(preset);
+          return (
+            <button
+              key={preset.id}
+              type="button"
+              role="option"
+              aria-selected={selected}
+              className={`re-preset-card ${selected ? 'selected' : ''}`}
+              disabled={disabled}
+              title={preset.description}
+              onClick={() => onApply(preset)}
+            >
+              <span className="re-preset-top">
+                <b>{preset.name}</b>
+                {selected && <IconCheck size={13} aria-hidden="true" />}
+                <em>#{preset.seed}</em>
+              </span>
+              <span className="re-preset-tag">{preset.tagline}</span>
+              <span className="re-preset-tags">
+                {preset.tags.map((tag) => <i key={tag}>{tag}</i>)}
+              </span>
+              <span className="re-preset-features">{features.join(' · ')}</span>
+            </button>
+          );
+        })}
+      </div>
+      <p className="re-world-preset-note">
+        {active
+          ? `${active.description} Selecting a preset applies its seed and enables its listed features; every rate below stays editable afterwards.`
+          : 'Custom world: pick a preset above to apply its seed and features, or fine-tune the seed and spawn rates below. Presets work identically offline and in multiplayer lobbies.'}
+      </p>
+    </div>
+  );
+}
+
+const WORLD_GEN_FIELDS: ReadonlyArray<{
+  key: keyof WorldGenConfig;
+  label: string;
+  help: string;
+  format: (value: number) => string;
+}> = [
+  { key: 'depositRate', label: 'Resource deposits', help: 'Random minable formations per chunk', format: (v) => `×${v.toFixed(1)}` },
+  { key: 'obstacleRate', label: 'Natural formations', help: 'Boulders, ice shelves, thickets', format: (v) => `×${v.toFixed(1)}` },
+  { key: 'hazardRate', label: 'Lava & swamp pools', help: 'Natural hazard sources', format: (v) => `×${v.toFixed(1)}` },
+  { key: 'starterDeposits', label: 'Starter deposits', help: 'Fixed deposits near the base', format: (v) => String(Math.round(v)) },
+];
+
+export interface WorldGenFieldsProps {
+  worldGen: WorldGenConfig;
+  onChange: (next: WorldGenConfig) => void;
+  disabled?: boolean;
+}
+
+/** Slider controls for configurable world-generation spawn rates. */
+export function WorldGenFields({ worldGen, onChange, disabled = false }: WorldGenFieldsProps) {
+  const clean = sanitizeWorldGen(worldGen);
+  return (
+    <div className="re-worldgen-grid" role="group" aria-label="World generation spawn rates">
+      {WORLD_GEN_FIELDS.map((field) => {
+        const limit = WORLD_GEN_LIMITS[field.key];
+        const value = clean[field.key];
+        return (
+          <label className="re-worldgen-field" key={field.key}>
+            <span className="re-worldgen-copy">
+              <b>{field.label}</b>
+              <em>{field.help}</em>
+            </span>
+            <input
+              type="range"
+              min={limit.min}
+              max={limit.max}
+              step={limit.step}
+              value={value}
+              disabled={disabled}
+              aria-label={field.label}
+              aria-valuetext={`${field.label} ${field.format(value)}`}
+              onChange={(event) => onChange(sanitizeWorldGen({ ...clean, [field.key]: Number(event.target.value) }))}
+            />
+            <output>{field.format(value)}</output>
+          </label>
+        );
+      })}
     </div>
   );
 }

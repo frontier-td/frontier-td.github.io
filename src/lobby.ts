@@ -1,5 +1,6 @@
-import type { GameRules } from './sim/types';
+import type { GameRules, WorldGenConfig } from './sim/types';
 import { buildRules, sanitizeDraft, type RulesDraft } from './sim/rules';
+import { sanitizeWorldGen } from './sim/worldGen';
 
 // ---------------------------------------------------------------------------
 // Lobby state, player identity and game-mode catalogues.
@@ -35,6 +36,8 @@ export interface LobbyState {
   localRules?: RulesDraft;
   /** Fixed Local Play world-generation seed; omitted uses the Daily seed or a fresh random seed. */
   localSeed?: number;
+  /** Local Play world-generation feature rates (preset or custom); omitted uses defaults. */
+  localWorldGen?: WorldGenConfig;
 }
 
 export const DEFAULT_PLAYER_IDENTITY: PlayerIdentity = {
@@ -218,13 +221,18 @@ export function localPlaySeed(state: LobbyState, now: Date = new Date()): number
   return arcadeType(state.arcadeType).dailySeed ? dailySeed(now) : undefined;
 }
 
-/** Builds Local Play rules from the selected format plus any specific rule edits and fixed seed. */
+/** Effective Local Play world-generation feature rates (preset or custom, defaults when omitted). */
+export function localPlayWorldGen(state: LobbyState): WorldGenConfig {
+  return sanitizeWorldGen(state.localWorldGen);
+}
+
+/** Builds Local Play rules from the selected format plus any specific rule edits, fixed seed and world features. */
 export function buildLocalPlayRules(state: LobbyState, now: Date = new Date()): GameRules {
   const preset = arcadeType(state.arcadeType);
   const draft = localPlayDraft(state);
   const seed = localPlaySeed(state, now) ?? ((Date.now() ^ Math.floor(Math.random() * 0xffffffff)) >>> 0);
   const name = isCustomLocalDraft(state) ? `Arcade · ${preset.name} · Custom` : `Arcade · ${preset.name}`;
-  return buildRules(`arcade-${preset.id}`, name, draft, seed);
+  return buildRules(`arcade-${preset.id}`, name, draft, seed, localPlayWorldGen(state));
 }
 
 /**
@@ -232,7 +240,7 @@ export function buildLocalPlayRules(state: LobbyState, now: Date = new Date()): 
  * `gameMode`: shared-base Team Survival (with individual wallets), split-territory
  * free-for-all PvP, or split-territory two-squad Team vs Team.
  */
-export function buildMultiplayerRules(mode: MultiplayerMode, seed?: number): GameRules {
+export function buildMultiplayerRules(mode: MultiplayerMode, seed?: number, worldGen?: Partial<WorldGenConfig>): GameRules {
   const def = multiplayerMode(mode);
   const resolvedSeed = seed ?? ((Date.now() ^ Math.floor(Math.random() * 0xffffffff)) >>> 0);
   const normalizedMode: MultiplayerMode = mode === 'pve' ? 'team-survival' : mode;
@@ -241,6 +249,7 @@ export function buildMultiplayerRules(mode: MultiplayerMode, seed?: number): Gam
     `Multiplayer · ${def.name}`,
     { startingCredits: 900, baseHealth: 2600, totalWaves: 15, aircraftEnabled: false, enemyScaling: 1.05 },
     resolvedSeed,
+    worldGen,
   );
   rules.gameMode = normalizedMode;
   return rules;
