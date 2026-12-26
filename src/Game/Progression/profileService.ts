@@ -1,6 +1,7 @@
 import { PROGRESSION_CONFIG } from './progressionConfig';
 import {
   applyExperienceReward,
+  applyResearchGrant,
   applyResearchPurchase,
   createInitialRecord,
   normalizeProgressionRecord,
@@ -354,6 +355,42 @@ export function unlockResearchWithProfile(
   return { ...purchased.result, profile: finalRecord.profile };
 }
 
+/**
+ * Records a research stage already paid for with in-match credits (or granted
+ * by a trusted gameplay flow). Does not deduct research points; awards the same
+ * one-time research XP as a research-point purchase and persists immediately.
+ */
+export function grantResearchWithProfile(
+  stage: { id: string; cost: number; prerequisites: readonly string[] },
+  source = 'battle',
+  now = Date.now(),
+): UnlockResult {
+  const granted = applyResearchGrant(currentRecord, stage, now);
+  if (!granted.result.ok) return granted.result;
+  let finalRecord = granted.record;
+  let notice: LevelUpNotice | undefined;
+  const xp = PROGRESSION_CONFIG.rewards.researchUnlock;
+  if (xp > 0) {
+    const applied = applyExperienceReward(
+      finalRecord,
+      {
+        source,
+        amount: xp,
+        reason: `Research unlocked: ${stage.id}`,
+        idempotencyKey: `research-unlock:${stage.id}`,
+      },
+      now,
+      PROGRESSION_CONFIG,
+    );
+    if (applied.result.ok) {
+      finalRecord = applied.record;
+      notice = applied.notice;
+    }
+  }
+  commitRecord(finalRecord, notice);
+  return { ...granted.result, profile: finalRecord.profile };
+}
+
 /** Marks already-unlocked legacy lifetime achievements as seen without awarding XP. */
 export function markAchievementsBaseline(ids: readonly string[], now = Date.now()): number {
   if (ids.length === 0) return 0;
@@ -369,6 +406,18 @@ export function markAchievementsBaseline(ids: readonly string[], now = Date.now(
   }
   if (added > 0) commitRecord(base);
   return added;
+}
+
+/** Resets the persistent profile to a clean level-0 record and persists the reset. */
+export function resetProgression(now = Date.now()): PlayerProfile {
+  currentRecord = createInitialRecord(now);
+  notices = [];
+  persistenceError = null;
+  initPromise = Promise.resolve(currentRecord.profile);
+  initialized = true;
+  queuePersist(currentRecord);
+  emit();
+  return currentRecord.profile;
 }
 
 /** Test helper: replaces in-memory state without touching persistent storage. */

@@ -2811,11 +2811,26 @@ export class Renderer {
         this.spawnRing(ev.x, ev.y, color, 0.18, 0.85, 0.28, 0.8);
         break;
       }
-      case 'enemyRocket': {
-        this.addBeam(ev.x, ev.y, ev.targetX, ev.targetY, '#ff8a5c', 0.22, 0.55);
-        this.spawnExplosion(ev.targetX, ev.targetY, 1.1, 'explosion');
-        this.spawnRing(ev.targetX, ev.targetY, 0xff8a5c, 0.25, 1.4, 0.35, 0.85);
+      case 'missileLaunch': {
+        this.addBeam(ev.fromX, ev.fromY, ev.x, ev.y, '#ff9f6b', 0.16, 0.5);
+        this.spawnRing(ev.fromX, ev.fromY, 0xffb648, 0.2, 1.1, 0.32, 0.85);
+        this.shake = Math.max(this.shake, 0.1);
+        break;
+      }
+      case 'missileIntercept': {
+        const n = Math.max(1, Math.min(6, ev.count));
+        for (let i = 0; i < n; i++) {
+          const a = i * 1.3;
+          const r = 0.45 + 0.2 * (i % 3);
+          this.spawnRing(ev.x + Math.cos(a) * r, ev.y + Math.sin(a) * r, 0x9fe6ff, 0.2, 0.9, 0.3, 0.85);
+        }
         this.shake = Math.max(this.shake, 0.12);
+        break;
+      }
+      case 'missileImpact': {
+        this.spawnExplosion(ev.x, ev.y, 1.0 + Math.min(2, ev.count) * 0.3, 'explosion');
+        this.spawnRing(ev.x, ev.y, 0xff7a4d, 0.25, 1.8, 0.4, 0.9);
+        this.shake = Math.max(this.shake, 0.2);
         break;
       }
       case 'grounded': {

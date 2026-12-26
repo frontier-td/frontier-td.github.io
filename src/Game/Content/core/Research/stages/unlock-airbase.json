@@ -1,0 +1,23 @@
+{
+  "id": "core:unlock-airbase",
+  "kind": "stage",
+  "name": "Airbase",
+  "description": "Unlock the Airbase: launches up to three autonomous interceptors when the optional aircraft rule is enabled.",
+  "icon": "aircraft",
+  "category": "Vehicles",
+  "cost": 2,
+  "creditCost": 420,
+  "unlocks": [
+    "structure:airbase"
+  ],
+  "effects": [],
+  "positionHint": {
+    "preferredDirection": 0,
+    "preferredBranch": "air-base",
+    "priority": 0
+  },
+  "prerequisites": [
+    "core:unlock-runway"
+  ],
+  "assets": {}
+}

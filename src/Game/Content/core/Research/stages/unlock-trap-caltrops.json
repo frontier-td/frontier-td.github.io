@@ -1,0 +1,23 @@
+{
+  "id": "core:unlock-trap-caltrops",
+  "kind": "stage",
+  "name": "Spike Strip Trap",
+  "description": "Trap unlock: lay Spike Strip on open cells in any match. Punctures and slows the next ground vehicle. Cost £35.",
+  "icon": "trap",
+  "category": "Traps",
+  "cost": 0,
+  "creditCost": 80,
+  "unlocks": [
+    "trap:caltrops"
+  ],
+  "effects": [],
+  "positionHint": {
+    "preferredDirection": 0.05,
+    "preferredBranch": "traps-caltrops",
+    "priority": 0
+  },
+  "prerequisites": [
+    "core:unlock-trap-tar_pit"
+  ],
+  "assets": {}
+}

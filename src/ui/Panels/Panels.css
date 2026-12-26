@@ -714,3 +714,45 @@
 .build-item.miner .build-item-icon { color: #ffd166; border-color: rgba(255, 196, 92, 0.42); }
 .info-box.miner-threat { border-color: rgba(255, 170, 80, 0.5); background: rgba(44, 27, 10, 0.72); }
 .info-box.miner-threat .section-label { color: #ffd08a; }
+/* Ownership, prestige, salvo strike and stack nerf */
+.context-owner {
+  margin: 3px 0 0;
+  font-size: 10.5px;
+  color: var(--text-2);
+}
+.context-owner b { color: #e8f2dd; }
+.context-owner.hostile b { color: #ffb3bb; }
+.roadway-stack-note {
+  margin-top: 2px;
+  padding: 7px 9px;
+  border-left: 2px solid rgba(255, 179, 71, 0.55);
+  border-radius: 0 7px 7px 0;
+  background: rgba(255, 179, 71, 0.06);
+}
+.upgrade-row.prestige-row .upgrade-name b { color: #ffd79a; }
+.missile-target-section {
+  margin-top: 8px;
+  padding: 10px;
+  border: 1px solid rgba(255, 130, 110, 0.28);
+  border-radius: 11px;
+  background: rgba(255, 90, 80, 0.05);
+}
+.salvo-picker {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 8px;
+}
+.salvo-picker > span {
+  min-width: 78px;
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+.salvo-picker > span b { color: #fff; font-family: var(--font-mono); }
+.salvo-picker .btn.small { min-width: 34px; padding: 5px 9px; }
+.salvo-picker .grow { flex: 1 1 auto; }
+.option-card.locked { opacity: 0.62; cursor: not-allowed; border-style: dashed; }
+.option-card.locked .mini-tag.locked-tag { margin-top: 5px; }
+.action-btn.locked { opacity: 0.8; border-style: dashed; }

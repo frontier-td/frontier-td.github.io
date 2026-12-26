@@ -72,6 +72,7 @@ export function getLocalCardStats(): PlayerCardStats {
     defeats: lifetime.defeats,
     playTimeSec: Math.round(lifetime.playTimeSec),
     achievements: unlocked,
+    unlockedResearch: [...profile.unlockedResearch],
   };
 }
 

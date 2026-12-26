@@ -1,0 +1,23 @@
+{
+  "id": "core:unlock-tornado_tower",
+  "kind": "stage",
+  "name": "Tornado Tower",
+  "description": "Blueprint unlock: build the Tornado Tower in any match. Summons a whirlwind that lifts nearby ground vehicles (not the Colossus) and pushes them back away from the base. Repeated pushes on the same vehicle have diminishing returns, so enemies can still close in. Damage upgrades strengthen the winds and push further. Construction cost £110.",
+  "icon": "tower",
+  "category": "Towers",
+  "cost": 2,
+  "creditCost": 300,
+  "unlocks": [
+    "weapon:tornado_tower"
+  ],
+  "effects": [],
+  "positionHint": {
+    "preferredDirection": 0.15,
+    "preferredBranch": "weapon-tornado_tower",
+    "priority": 0
+  },
+  "prerequisites": [
+    "core:unlock-cryo_emitter"
+  ],
+  "assets": {}
+}

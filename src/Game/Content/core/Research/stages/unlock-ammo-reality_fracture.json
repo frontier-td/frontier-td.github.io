@@ -1,0 +1,23 @@
+{
+  "id": "core:unlock-ammo-reality_fracture",
+  "kind": "stage",
+  "name": "Reality Fracture Ammo",
+  "description": "Ammunition research (fantasy ammunition): A distortion field slows enemies and disables their attacks while inside.",
+  "icon": "projectile",
+  "category": "Weapons & Projectiles",
+  "cost": 3,
+  "creditCost": 1100,
+  "unlocks": [
+    "ammo:reality_fracture"
+  ],
+  "effects": [],
+  "positionHint": {
+    "preferredDirection": -0.1,
+    "preferredBranch": "ammo-2",
+    "priority": 0
+  },
+  "prerequisites": [
+    "core:unlock-ammo-frost_nova"
+  ],
+  "assets": {}
+}

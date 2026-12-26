@@ -326,6 +326,29 @@ export function applyResearchPurchase(
   return { record: next, result: { ok: true, transaction, profile: next.profile } };
 }
 
+/**
+ * Grants a research stage without spending research points. Used by in-battle
+ * credit purchases (credits are deducted by the simulation) and mod scripts.
+ * Prerequisites and duplicate checks are identical to a research-point purchase.
+ */
+export function applyResearchGrant(
+  record: ProgressionRecord,
+  stage: { id: string; prerequisites: readonly string[] },
+  now = Date.now(),
+): { record: ProgressionRecord; result: UnlockResult } {
+  const profile = record.profile;
+  if (!stage.id) return { record, result: { ok: false, reason: 'Invalid research stage' } };
+  if (profile.unlockedResearch.includes(stage.id)) return { record, result: { ok: false, reason: 'Research is already unlocked' } };
+  const missing = stage.prerequisites.filter((p) => !profile.unlockedResearch.includes(p));
+  if (missing.length > 0) return { record, result: { ok: false, reason: `Missing prerequisite${missing.length > 1 ? 's' : ''}: ${missing.join(', ')}` } };
+  const next: ProgressionRecord = {
+    ...record,
+    profile: { ...profile, unlockedResearch: [...profile.unlockedResearch, stage.id], lastPlayedAt: now },
+    transactions: [...record.transactions],
+  };
+  return { record: next, result: { ok: true, profile: next.profile } };
+}
+
 export function publicPlayerInfo(profile: PlayerProfile): PublicPlayerInfo {
   return {
     id: profile.id,

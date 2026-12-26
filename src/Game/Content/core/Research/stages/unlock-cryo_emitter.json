@@ -1,0 +1,23 @@
+{
+  "id": "core:unlock-cryo_emitter",
+  "kind": "stage",
+  "name": "Cryo Emitter",
+  "description": "Blueprint unlock: build the Cryo Emitter in any match. Freezing beam. Light damage, but chills targets to 55% speed so walls and guns can finish them. Tracks aircraft. Construction cost £100.",
+  "icon": "tower",
+  "category": "Towers",
+  "cost": 1,
+  "creditCost": 180,
+  "unlocks": [
+    "weapon:cryo_emitter"
+  ],
+  "effects": [],
+  "positionHint": {
+    "preferredDirection": 0.15,
+    "preferredBranch": "weapon-cryo_emitter",
+    "priority": 0
+  },
+  "prerequisites": [
+    "core:unlock-autocannon"
+  ],
+  "assets": {}
+}

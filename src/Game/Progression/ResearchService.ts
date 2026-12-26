@@ -3,9 +3,21 @@
 
 import { coreRegistry } from '../Content/coreContent';
 import type { ResearchStageDef } from '../Content/domainTypes';
-import { getPlayerProfile, getProgressionRevision, subscribeProgression, unlockResearchWithProfile } from './profileService';
+import {
+  getPlayerProfile,
+  getProgressionRevision,
+  grantResearchWithProfile,
+  subscribeProgression,
+  unlockResearchWithProfile,
+} from './profileService';
 import { generateResearchLayout, normalizeResearchCategory, type ResearchLayout } from './researchLayout';
 import { getResearchModifiers, type ResearchModifierQuery, type ResolvedResearchModifier } from './researchEffects';
+import {
+  getFeatureStageMap,
+  getResearchCreditCost,
+  getUnlockedFeatures,
+  stageUnlockLabels,
+} from './researchUnlocks';
 import type { UnlockResult } from './types';
 
 export type ResearchState = 'unlocked' | 'available' | 'locked' | 'unavailable';
@@ -209,6 +221,55 @@ export const ResearchService = {
     if (!check.ok) return { ok: false, reason: check.reason };
     const stage = ensureGraph().stageById.get(id)!;
     return unlockResearchWithProfile({ id: stage.id, cost: stage.cost, prerequisites: stage.prerequisites ?? [] }, source);
+  },
+
+  /** In-battle credit price for a research stage. */
+  getCreditCost(idOrStage: string | Pick<ResearchStageDef, 'cost' | 'creditCost'>): number {
+    const stage = typeof idOrStage === 'string' ? ensureGraph().stageById.get(idOrStage) : idOrStage;
+    return stage ? getResearchCreditCost(stage) : 0;
+  },
+
+  /** Concrete placement features currently unlocked by the persistent profile. */
+  getUnlockedFeatureSet(unlockedOverride?: readonly string[]): Set<string> {
+    return getUnlockedFeatures(unlockedOverride ?? getPlayerProfile().unlockedResearch);
+  },
+
+  isFeatureUnlocked(feature: string, unlockedOverride?: readonly string[]): boolean {
+    return this.getUnlockedFeatureSet(unlockedOverride).has(feature);
+  },
+
+  /** Research stage (if any) that grants a placement feature key. */
+  getUnlockStageForFeature(feature: string): ResearchStageDef | undefined {
+    return getFeatureStageMap().get(feature);
+  },
+
+  /** Human-readable labels of everything a stage unlocks (weapon, ammo, trap, structure…). */
+  getUnlockLabels(stage: Pick<ResearchStageDef, 'unlocks'>): string[] {
+    return stageUnlockLabels(stage);
+  },
+
+  /** Checks whether a stage can be bought with in-match credits right now. */
+  canUnlockWithCredits(id: string, credits: number): { ok: boolean; reason?: string; cost?: number } {
+    const stage = ensureGraph().stageById.get(id);
+    if (!stage) return { ok: false, reason: 'Unknown research stage' };
+    const state = this.getStageState(id);
+    const cost = getResearchCreditCost(stage);
+    if (state.state === 'unlocked') return { ok: false, reason: 'Already unlocked', cost };
+    if (state.state === 'unavailable') return { ok: false, reason: state.reason ?? 'Stage unavailable', cost };
+    if (state.state === 'locked') return { ok: false, reason: `Requires ${state.missingPrerequisites.join(', ')}`, cost };
+    if (credits < cost) return { ok: false, reason: `Insufficient credits — need £${cost}`, cost };
+    return { ok: true, cost };
+  },
+
+  /**
+   * Persists a stage unlocked during battle. The simulation is responsible for
+   * validating and deducting the credit cost before this is called; this records
+   * the stage in the profile (and awards research XP) so it persists across sessions.
+   */
+  grantUnlocked(id: string, source = 'battle'): UnlockResult {
+    const stage = ensureGraph().stageById.get(id);
+    if (!stage) return { ok: false, reason: 'Unknown research stage' };
+    return grantResearchWithProfile({ id: stage.id, cost: stage.cost, prerequisites: stage.prerequisites ?? [] }, source);
   },
 
   getLayout(): ResearchLayout {

@@ -1,0 +1,23 @@
+{
+  "id": "core:unlock-plasma_mortar",
+  "kind": "stage",
+  "name": "Plasma Mortar",
+  "description": "Blueprint unlock: build the Plasma Mortar in any match. Lobbed plasma shell. Arcs over walls and explodes in an area. Ground targets only. Construction cost £190.",
+  "icon": "tower",
+  "category": "Towers",
+  "cost": 2,
+  "creditCost": 420,
+  "unlocks": [
+    "weapon:plasma_mortar"
+  ],
+  "effects": [],
+  "positionHint": {
+    "preferredDirection": 0.15,
+    "preferredBranch": "weapon-plasma_mortar",
+    "priority": 0
+  },
+  "prerequisites": [
+    "core:unlock-rocket_battery"
+  ],
+  "assets": {}
+}

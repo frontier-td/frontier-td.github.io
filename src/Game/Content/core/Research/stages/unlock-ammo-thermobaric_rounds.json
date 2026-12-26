@@ -1,0 +1,23 @@
+{
+  "id": "core:unlock-ammo-thermobaric_rounds",
+  "kind": "stage",
+  "name": "Thermobaric Rounds Ammo",
+  "description": "Ammunition research (experimental ammunition): Fuel-air warheads produce a huge burning blast, devastating clustered targets.",
+  "icon": "projectile",
+  "category": "Weapons & Projectiles",
+  "cost": 2,
+  "creditCost": 480,
+  "unlocks": [
+    "ammo:thermobaric_rounds"
+  ],
+  "effects": [],
+  "positionHint": {
+    "preferredDirection": -0.1,
+    "preferredBranch": "ammo-1",
+    "priority": 0
+  },
+  "prerequisites": [
+    "core:unlock-ammo-magnetic_rounds"
+  ],
+  "assets": {}
+}

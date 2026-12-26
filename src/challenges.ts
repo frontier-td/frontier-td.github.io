@@ -366,6 +366,13 @@ export function getChallengesRevision(): number {
   return revision;
 }
 
+/** Clears all tracked challenge progress for the current browser profile. */
+export function resetChallengeProgress(): void {
+  memoryStore = emptyStore();
+  persistStore();
+  emitChange();
+}
+
 /** Test helper: drops the in-memory cache so the next read reloads from storage. */
 export function resetChallengeStoreForTests(): void {
   memoryStore = null;

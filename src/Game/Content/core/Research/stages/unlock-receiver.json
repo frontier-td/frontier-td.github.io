@@ -1,0 +1,23 @@
+{
+  "id": "core:unlock-receiver",
+  "kind": "stage",
+  "name": "Teleport Receiver",
+  "description": "Unlock the Teleport Receiver: the exit pad for the warp network, keeping an open route to the base.",
+  "icon": "portal",
+  "category": "General",
+  "cost": 1,
+  "creditCost": 220,
+  "unlocks": [
+    "structure:receiver"
+  ],
+  "effects": [],
+  "positionHint": {
+    "preferredDirection": 0,
+    "preferredBranch": "teleport-receiver",
+    "priority": 0
+  },
+  "prerequisites": [
+    "core:unlock-teleporter"
+  ],
+  "assets": {}
+}

@@ -1,0 +1,23 @@
+{
+  "id": "core:unlock-defense-gate",
+  "kind": "stage",
+  "name": "Electrical Gate",
+  "description": "Unlock the Electrical Gate: a pass-through frame that repeatedly shocks ground vehicles crossing it.",
+  "icon": "gate",
+  "category": "Defences",
+  "cost": 1,
+  "creditCost": 200,
+  "unlocks": [
+    "defense:gate"
+  ],
+  "effects": [],
+  "positionHint": {
+    "preferredDirection": 0.08,
+    "preferredBranch": "defence-gate",
+    "priority": 0
+  },
+  "prerequisites": [
+    "core:unlock-wall"
+  ],
+  "assets": {}
+}

@@ -201,7 +201,7 @@ export const AIRBASE_H = Number(airbaseDef?.h ?? 3);
 export const AIRCRAFT_COST = Number(aircraftDef?.cost ?? 160);
 export const AIRCRAFT_CAPACITY = Number(aircraftDef?.capacity ?? 3);
 export const AIRCRAFT_UPKEEP = Number(aircraftDef?.upkeep ?? 5);
-// Player-owned airfield runway + jets: always available, independent of the optional enemy-aircraft rule.
+// Player-owned airfield runway + jets: independent of the optional enemy-aircraft rule; unlocked via research.
 export const RUNWAY_COST = 220;
 export const RUNWAY_HP = 360;
 export const RUNWAY_W = 4;
@@ -241,18 +241,60 @@ export const MINER_RATE_PER_LEVEL = 0.8;
 export const MINER_AGGRO_RANGE = 5;
 export const MINER_ATTACK_RANGE = 1.25;
 export const MINER_UPGRADE_COSTS: readonly number[] = [160, 280, 480, 800];
+/** Number of prestige tiers beyond the normal level cap. */
+export const MINER_MAX_PRESTIGE = 5;
+/** Each prestige tier adds +60% to the miner's base extraction curve (tier 5 = ×4.0). */
+export const MINER_PRESTIGE_YIELD_BONUS = 0.6;
+/** Credit cost to promote from prestige tier i to i+1. */
+export const MINER_PRESTIGE_COSTS: readonly number[] = [500, 900, 1600, 2800, 4800];
+/** Level-upgrade cost multiplier at each prestige tier (+75% per tier). */
+export const MINER_PRESTIGE_UPGRADE_GROWTH = 0.75;
+/** Upper bound of the wave economy multiplier so late-wave miners stay relevant without runaway income. */
+export const MINER_WAVE_YIELD_CAP = 2.5;
 
-/** Credits per second extracted by a miner at the given upgrade level (0 = base). */
-export function minerYieldPerSec(level: number): number {
-  const lv = Math.max(0, Math.min(MINER_MAX_LEVEL, Math.floor(Number.isFinite(level) ? level : 0)));
-  return Math.round((MINER_BASE_RATE + lv * MINER_RATE_PER_LEVEL) * 100) / 100;
+function clampMinerPrestige(prestige: unknown): number {
+  const p = Math.floor(Number.isFinite(Number(prestige)) ? Number(prestige) : 0);
+  return Math.max(0, Math.min(MINER_MAX_PRESTIGE, p));
 }
 
-/** Cost of the next miner upgrade, or null at max level. */
-export function minerUpgradeCost(level: number): number | null {
+/** Wave economy scaling for miner income: +4.5% per wave, capped at ×2.5 from wave 35. */
+export function minerWaveMultiplier(wave: number): number {
+  const w = Math.max(1, Math.floor(Number.isFinite(wave) ? wave : 1));
+  return Math.min(MINER_WAVE_YIELD_CAP, 1 + (w - 1) * 0.045);
+}
+
+/** Prestige multiplier applied to the miner's base extraction curve. */
+export function minerPrestigeMultiplier(prestige: number): number {
+  return 1 + clampMinerPrestige(prestige) * MINER_PRESTIGE_YIELD_BONUS;
+}
+
+/** Credits per second extracted by a miner before wave scaling at a given level and prestige tier. */
+export function minerBaseYieldPerSec(level: number, prestige = 0): number {
+  const lv = Math.max(0, Math.min(MINER_MAX_LEVEL, Math.floor(Number.isFinite(level) ? level : 0)));
+  const base = (MINER_BASE_RATE + lv * MINER_RATE_PER_LEVEL) * minerPrestigeMultiplier(prestige);
+  return Math.round(base * 100) / 100;
+}
+
+/** Actual credits per second at the current wave (base curve × prestige × wave economy multiplier). */
+export function minerYieldPerSec(level: number, prestige = 0, wave = 1): number {
+  const total = minerBaseYieldPerSec(level, prestige) * minerWaveMultiplier(wave);
+  return Math.round(total * 100) / 100;
+}
+
+/** Cost of the next miner level upgrade, or null at max level for the current prestige tier. */
+export function minerUpgradeCost(level: number, prestige = 0): number | null {
   const lv = Math.max(0, Math.floor(Number.isFinite(level) ? level : 0));
   if (lv >= MINER_MAX_LEVEL) return null;
-  return MINER_UPGRADE_COSTS[lv] ?? null;
+  const p = clampMinerPrestige(prestige);
+  return Math.round((MINER_UPGRADE_COSTS[lv] ?? 0) * (1 + p * MINER_PRESTIGE_UPGRADE_GROWTH));
+}
+
+/** Cost of the next prestige promotion, or null when max prestige or not yet at max level. */
+export function minerPrestigeCost(level: number, prestige = 0): number | null {
+  const lv = Math.max(0, Math.floor(Number.isFinite(level) ? level : 0));
+  const p = clampMinerPrestige(prestige);
+  if (lv < MINER_MAX_LEVEL || p >= MINER_MAX_PRESTIGE) return null;
+  return MINER_PRESTIGE_COSTS[p] ?? null;
 }
 
 export const LAVA_COAT_DPS = Number(lavaParams.dps ?? 16);

@@ -32,6 +32,7 @@ import {
   FRAMES,
   MINER_AGGRO_RANGE,
   MINER_MAX_LEVEL,
+  MINER_MAX_PRESTIGE,
   MODIFIERS,
   POLICY_OPTIONS,
   RECEIVER_COST,
@@ -43,7 +44,11 @@ import {
   WEAPONS,
   computeTurretStats,
   emptyUpgrades,
+  minerPrestigeCost,
+  minerPrestigeMultiplier,
+  minerBaseYieldPerSec,
   minerUpgradeCost,
+  minerWaveMultiplier,
   minerYieldPerSec,
   teleporterCost,
   turretCost,
@@ -83,6 +88,27 @@ import { getSettings, nextFrameSchedule, subscribeSettings, updateSettings, type
 import { PROGRESSION_CONFIG } from './Game/Progression/progressionConfig';
 import { awardExperience, getPlayerProfile, getPublicPlayerInfo, getProgressionRevision, subscribeProgression } from './Game/Progression/profileService';
 import { researchManager } from './Game/Progression/ResearchService';
+import {
+  defenseFeature,
+  getFeatureStageMap,
+  getResearchCreditCost,
+  getUnlockedFeatures,
+  structureFeature,
+  terrainFeature,
+  trapFeature,
+  weaponFeature,
+  type FeatureLockStatus,
+} from './Game/Progression/researchUnlocks';
+import {
+  MISSILE_SILO_MAX_LEVEL,
+  SAM_MAX_LEVEL,
+  missileDamagePerHit,
+  missileProductionSeconds,
+  missileSiloUpgradeCost,
+  missileStockCap,
+  samStockCap,
+  samUpgradeCost,
+} from './sim/missiles';
 import { syncProgressionAchievements } from './Game/Progression/achievementsBridge';
 import { createLocalController, createRemoteController, type GameController } from './multiplayer/controller';
 import type { ActionResult, PlayerAction } from './multiplayer/actions';
@@ -261,6 +287,13 @@ export interface StructurePanelInfo {
   wall?: WallPanelInfo;
   /** Enemy-placed cover barricade (totals in hp/maxHp). */
   enemyBarricade?: EnemyBarricadePanelInfo;
+  /** Owner display info for divided multiplayer modes. */
+  ownerName?: string;
+  teamName?: string | null;
+  /** True when the selected structure belongs to another player/team and cannot be controlled. */
+  hostile?: boolean;
+  /** Missile strike details when the selected structure is a hostile Resource Miner in PvP / TvT. */
+  missileTarget?: MissileTargetInfo;
   defense?: DefensePanelInfo;
   airbase?: { aircraftCount: number; capacity: number; aircraftCost: number };
   runway?: { jets: number };
@@ -273,6 +306,10 @@ export interface StructurePanelInfo {
     threshold: number;
     cooldown: number;
     chain: number;
+    /** Other roadways within close proximity (Chebyshev distance ≤ 2). */
+    proximity: number;
+    /** Combined stacking penalty added to threshold and re-arm (vehicles / seconds). */
+    stackPenalty: number;
     snaps: number;
     level: number;
     upgradeCost: number | null;
@@ -302,15 +339,57 @@ export interface ReceiverPanelInfo {
 export interface MinerPanelInfo {
   level: number;
   maxLevel: number;
-  /** Current credits per second. */
+  /** Prestige tier 0..MINER_MAX_PRESTIGE. */
+  prestige: number;
+  maxPrestige: number;
+  /** Current credits per second at the current wave (includes prestige and wave scaling). */
   rate: number;
+  /** Base rate before wave scaling at the current level/prestige. */
+  baseRate: number;
   nextRate: number | null;
   upgradeCost: number | null;
+  /** Cost to reset level and promote to the next prestige tier (null unless max level and below prestige cap). */
+  prestigeCost: number | null;
+  /** Yield after promoting to the next prestige tier at level 0 and the current wave. */
+  nextPrestigeRate: number | null;
+  /** Current wave economy multiplier applied to miner yield. */
+  waveMultiplier: number;
+  /** Prestige multiplier at the current tier. */
+  prestigeMultiplier: number;
   extracted: number;
   depositName: string;
   aggroRange: number;
   /** Enemies currently within the targeting radius. */
   threatsNear: number;
+}
+
+export interface MissileTargetInfo {
+  ownerName: string;
+  teamName: string | null;
+  defenderSamLevel: number;
+  defenderInterceptors: number;
+  attackerSiloLevel: number;
+  attackerMissiles: number;
+  damagePerHit: number;
+  canStrike: boolean;
+  reason?: string;
+}
+
+export interface MissileCommandInfo {
+  enabled: boolean;
+  siloLevel: number;
+  siloMaxLevel: number;
+  siloUpgradeCost: number | null;
+  missiles: number;
+  missileCap: number;
+  missileRegenSeconds: number;
+  samLevel: number;
+  samMaxLevel: number;
+  samUpgradeCost: number | null;
+  interceptors: number;
+  interceptorCap: number;
+  samRegenSeconds: number;
+  damagePerHit: number;
 }
 
 export interface DepositPanelInfo {
@@ -500,6 +579,10 @@ export interface Snapshot {
   combat: CombatSnapshot;
   /** Tower makeup percentages and enemy anti-glow exposure for the analysis modal. */
   analysis: CombatAnalysis;
+  /** Research lock status for every gated placement feature (weapons, ammo, traps, defences, support). */
+  features: Record<string, FeatureLockStatus>;
+  /** PvP / Team-vs-Team missile silo and SAM command state for the acting player. */
+  missileCommand: MissileCommandInfo;
   blackholePreview: BlackholePreviewInfo | null;
   /** Network session info when playing as a multiplayer client; null for local play. */
   connection: ConnectionInfo | null;
@@ -700,6 +783,9 @@ export class GameSession {
       ? createRemoteController({ rules: effectiveRules, network })
       : createLocalController(effectiveRules, save);
     this.sim = this.controller.sim;
+    // Local play gates construction by the persistent profile's research unlocks.
+    // Multiplayer servers receive each player's unlocked stages through the player card instead.
+    if (this.controller.local) this.sim.setPlayerResearchStages(null, getPlayerProfile().unlockedResearch);
     this.unsubscribeController = this.controller.subscribe(() => this.handleControllerUpdate());
     this.controller.setRejectHandler((_action, result) => this.deny(result.reason ?? 'Server rejected the action'));
     this.lifetimeBaseline = { damageDealt: this.sim.stats.damageDealt, creditsEarned: this.sim.stats.creditsEarned, timePlayed: this.sim.stats.timePlayed };
@@ -1148,12 +1234,14 @@ export class GameSession {
     const runtime = this.scriptRuntime;
     const profile = getPlayerProfile();
     if (!runtime) {
+      if (this.controller.local) this.sim.setPlayerResearchStages(null, profile.unlockedResearch);
       this.lastPlayerLevel = profile.level;
       this.lastPlayerXp = profile.totalExperienceEarned;
       this.lastUnlockedResearch = [...profile.unlockedResearch];
       this.seenAchievements = new Set(profile.achievements.map((a) => a.id));
       return;
     }
+    if (this.controller.local) this.sim.setPlayerResearchStages(null, profile.unlockedResearch);
     if (profile.level > this.lastPlayerLevel) {
       runtime.dispatchEvent('player:level-up', {
         fromLevel: this.lastPlayerLevel,
@@ -1415,7 +1503,7 @@ export class GameSession {
           break;
         case 'structureDestroyed':
           this.audio.play('explosion');
-          this.pushToast(`Enemy forces destroyed your ${ev.name}`, 'bad');
+          this.pushToast(ev.by === 'missile' ? `Missile strike destroyed ${ev.name}` : `Enemy forces destroyed your ${ev.name}`, ev.by === 'missile' ? 'warn' : 'bad');
           break;
         case 'roadwaySnap': {
           this.audio.play(ev.boss ? 'explosion' : 'wall');
@@ -1430,8 +1518,21 @@ export class GameSession {
         case 'springLaunch':
           this.audio.play('wall');
           break;
-        case 'enemyRocket':
+        case 'missileLaunch':
+          this.audio.play('shot_plasma');
+          break;
+        case 'missileIntercept':
           this.audio.play('explosion');
+          break;
+        case 'missileImpact':
+          this.audio.play('explosion');
+          break;
+        case 'missileUpgrade':
+          this.audio.play('upgrade');
+          break;
+        case 'researchUnlock':
+          this.audio.play('upgrade');
+          this.pushToast(`Researched ${ev.name} — unlocked and saved`, 'good');
           break;
         case 'barricadePlace':
           this.audio.play('place');
@@ -2230,8 +2331,21 @@ export class GameSession {
   // Build / selection actions
   // -------------------------------------------------------------------------
 
+  /** Returns true when the acting player has researched the given placement feature; otherwise denies with a clear reason. */
+  private ensureBuildFeature(feature: string): boolean {
+    const status = this.buildFeatureStatusesSafe()[feature];
+    if (!status || status.unlocked) return true;
+    this.deny(`Locked — research ${status.stageName ?? 'this equipment'} in the Research panel first`);
+    return false;
+  }
+
+  private buildFeatureStatusesSafe(): Record<string, FeatureLockStatus> {
+    return this.buildFeatureStatuses();
+  }
+
   selectBuildWall(): void {
     if (this.modal === 'summary' || this.sim.status !== 'playing' || this.sim.deploying) return;
+    if (!this.ensureBuildFeature(structureFeature('wall'))) return;
     if (this.modal !== 'none') this.modal = 'none';
     if (this.buildTool?.kind === 'wall') this.buildTool = null;
     else {
@@ -2251,6 +2365,7 @@ export class GameSession {
   /** Toggles placement mode for a static defensive structure (radiation, blades, push, gate, black hole). */
   selectBuildDefense(defenseType: DefenseType): void {
     if (this.modal === 'summary' || this.sim.status !== 'playing' || this.sim.deploying) return;
+    if (!this.ensureBuildFeature(defenseFeature(defenseType))) return;
     if (this.modal !== 'none') this.modal = 'none';
     if (this.buildTool?.kind === 'defense' && this.buildTool.defenseType === defenseType) {
       this.buildTool = null;
@@ -2271,6 +2386,7 @@ export class GameSession {
   /** Toggles placement mode for engineered terrain (water / lava channels). */
   selectBuildTerrain(terrain: EngineeredTerrain): void {
     if (this.modal === 'summary' || this.sim.status !== 'playing' || this.sim.deploying) return;
+    if (!this.ensureBuildFeature(terrainFeature(terrain))) return;
     if (this.modal !== 'none') this.modal = 'none';
     if (this.buildTool?.kind === 'terrain' && this.buildTool.terrain === terrain) {
       this.buildTool = null;
@@ -2291,6 +2407,7 @@ export class GameSession {
   /** Toggles placement mode for a drivable trap type (multiple traps can be placed in sequence). */
   selectBuildTrap(trap: TrapKind, springSides?: number): void {
     if (this.modal === 'summary' || this.sim.status !== 'playing' || this.sim.deploying) return;
+    if (!this.ensureBuildFeature(trapFeature(trap))) return;
     if (this.modal !== 'none') this.modal = 'none';
     if (this.buildTool?.kind === 'trap' && this.buildTool.trap === trap) this.buildTool = null;
     else {
@@ -2345,6 +2462,7 @@ export class GameSession {
 
   selectBuildAirbase(): void {
     if (this.modal === 'summary' || this.sim.status !== 'playing' || this.sim.deploying) return;
+    if (!this.ensureBuildFeature(structureFeature('airbase'))) return;
     if (!this.sim.rules.aircraftEnabled) {
       this.deny('Aircraft system is disabled in these rules');
       return;
@@ -2365,9 +2483,10 @@ export class GameSession {
     this.emitNow();
   }
 
-  /** Selects the airfield runway for placement. Always available and stackable, regardless of the aircraft rule. */
+  /** Selects the airfield runway for placement. Stackable, independent of the aircraft rule, and gated by research. */
   selectBuildRunway(): void {
     if (this.modal === 'summary' || this.sim.status !== 'playing' || this.sim.deploying) return;
+    if (!this.ensureBuildFeature(structureFeature('runway'))) return;
     if (this.buildTool?.kind === 'runway') this.buildTool = null;
     else {
       if (this.modal !== 'none') this.modal = 'none';
@@ -2387,6 +2506,7 @@ export class GameSession {
   /** Selects the teleporter entry gate for placement (drivable warp pad, escalating cost, max 5). */
   selectBuildTeleporter(): void {
     if (this.modal === 'summary' || this.sim.status !== 'playing' || this.sim.deploying) return;
+    if (!this.ensureBuildFeature(structureFeature('teleporter'))) return;
     if (this.buildTool?.kind === 'teleporter') this.buildTool = null;
     else {
       if (this.modal !== 'none') this.modal = 'none';
@@ -2406,6 +2526,7 @@ export class GameSession {
   /** Selects a teleporter receiver pad for placement. */
   selectBuildReceiver(): void {
     if (this.modal === 'summary' || this.sim.status !== 'playing' || this.sim.deploying) return;
+    if (!this.ensureBuildFeature(structureFeature('receiver'))) return;
     if (this.buildTool?.kind === 'receiver') this.buildTool = null;
     else {
       if (this.modal !== 'none') this.modal = 'none';
@@ -2425,6 +2546,7 @@ export class GameSession {
   /** Selects a resource miner for placement on a resource deposit. */
   selectBuildMiner(): void {
     if (this.modal === 'summary' || this.sim.status !== 'playing' || this.sim.deploying) return;
+    if (!this.ensureBuildFeature(structureFeature('miner'))) return;
     if (this.buildTool?.kind === 'miner') this.buildTool = null;
     else {
       if (this.modal !== 'none') this.modal = 'none';
@@ -2444,6 +2566,7 @@ export class GameSession {
   /** Selects a predefined or custom turret loadout for immediate placement. */
   beginTurretPlacement(config: TurretConfig): void {
     if (this.sim.status !== 'playing' || this.sim.deploying) return;
+    if (!this.ensureBuildFeature(weaponFeature(config.weaponId))) return;
     this.towerDraft = { ...config };
     this.buildTool = { kind: 'turret', config: { ...config } };
     this.modal = 'none';
@@ -2712,8 +2835,90 @@ export class GameSession {
     if (res.ok) {
       this.audio.play('upgrade');
       const s = this.sim.structures.get(id);
-      const rate = s && s.kind === 'miner' ? minerYieldPerSec(s.level) : 0;
-      this.pushToast(`Miner upgraded — extracting £${rate.toFixed(1)}/s · -£${res.cost ?? 0}`, 'good');
+      const rate = s && s.kind === 'miner' ? minerYieldPerSec(s.level, s.prestige ?? 0, this.sim.wave) : 0;
+      this.pushToast(`Miner upgraded — extracting £${rate.toFixed(2)}/s · -£${res.cost ?? 0}`, 'good');
+      this.emitNow();
+    } else if (res.reason) this.deny(res.reason);
+  }
+
+  /** Promotes a max-level miner to its next prestige tier (resets level, multiplies yield). */
+  prestigeMiner(id: number): void {
+    if (this.sim.status !== 'playing' || this.sim.deploying) return;
+    const res = this.act({ type: 'prestigeMiner', id });
+    if (res.ok) {
+      this.audio.play('upgrade');
+      const s = this.sim.structures.get(id);
+      const rate = s && s.kind === 'miner' ? minerYieldPerSec(s.level, s.prestige ?? 0, this.sim.wave) : 0;
+      this.pushToast(`Miner promoted to prestige tier ${res.prestige ?? 1} — extracting £${rate.toFixed(2)}/s · -£${res.cost ?? 0}`, 'good');
+      this.emitNow();
+    } else if (res.reason) this.deny(res.reason);
+  }
+
+  /**
+   * Buys a research stage with in-match credits. The simulation validates and
+   * deducts credits (locally or on the authoritative server) and the unlock is
+   * persisted to the profile so it survives reloads and future sessions.
+   */
+  unlockResearch(stageId: string): void {
+    if (this.sim.status !== 'playing' || this.sim.deploying) return;
+    const stage = researchManager.getStage(stageId);
+    if (!stage) {
+      this.deny('Unknown research stage');
+      return;
+    }
+    const check = researchManager.canUnlockWithCredits(stageId, this.sim.credits);
+    if (!check.ok) {
+      this.deny(check.reason ?? 'Cannot research this yet');
+      return;
+    }
+    const res = this.act({ type: 'unlockResearch', stageId });
+    if (!res.ok) {
+      this.deny(res.reason ?? 'Could not research this stage');
+      return;
+    }
+    const granted = researchManager.grantUnlocked(stageId, 'battle');
+    if (!granted.ok && !/already unlocked/i.test(granted.reason ?? '')) {
+      this.pushToast(`Researched in match, but profile save failed: ${granted.reason}`, 'warn');
+    }
+    this.emitNow();
+  }
+
+  upgradeMissileSilo(): void {
+    if (this.sim.status !== 'playing' || this.sim.deploying) return;
+    const res = this.act({ type: 'upgradeMissileSilo' });
+    if (res.ok) {
+      this.audio.play('upgrade');
+      this.pushToast(`Missile silo Lv ${res.level} — ${res.missiles} missiles ready · -£${res.cost ?? 0}`, 'good');
+      this.emitNow();
+    } else if (res.reason) this.deny(res.reason);
+  }
+
+  upgradeSam(): void {
+    if (this.sim.status !== 'playing' || this.sim.deploying) return;
+    const res = this.act({ type: 'upgradeSam' });
+    if (res.ok) {
+      this.audio.play('upgrade');
+      this.pushToast(`Surface-to-air missiles Lv ${res.level} — ${res.interceptors} interceptors ready · -£${res.cost ?? 0}`, 'good');
+      this.emitNow();
+    } else if (res.reason) this.deny(res.reason);
+  }
+
+  /** Launches a salvo of strategic missiles at a hostile Resource Miner (PvP / Team vs Team). */
+  launchMissileStrike(targetId: number, count: number): void {
+    if (this.sim.status !== 'playing' || this.sim.deploying) return;
+    const res = this.act({ type: 'launchMissileStrike', targetId, count });
+    if (res.ok) {
+      const salvo = res.salvo ?? count;
+      const intercepted = res.intercepted ?? 0;
+      const leaked = res.leaked ?? 0;
+      if (leaked <= 0) {
+        this.pushToast(`All ${salvo} missile${salvo === 1 ? '' : 's'} intercepted by enemy SAM`, 'warn');
+      } else {
+        this.pushToast(
+          `${leaked} of ${salvo} missile${salvo === 1 ? '' : 's'} hit ${res.targetName ?? 'Resource Miner'} for ${Math.round(res.damage ?? 0)} damage${intercepted > 0 ? ` · ${intercepted} intercepted` : ''}`,
+          res.destroyed ? 'good' : 'info',
+        );
+      }
       this.emitNow();
     } else if (res.reason) this.deny(res.reason);
   }
@@ -3140,6 +3345,18 @@ export class GameSession {
       repairCost,
       canRepair: repairCost > 0 && this.sim.credits >= repairCost,
     };
+    const modeState = this.sim.modeState;
+    if (modeState) {
+      const owner = s.ownerId ? modeState.participants.find((p) => p.id === s.ownerId) : undefined;
+      const team = s.teamId ? modeState.teams.find((t) => t.id === s.teamId) : undefined;
+      if (owner) panel.ownerName = owner.name;
+      if (team) panel.teamName = team.name;
+      if (this.sim.isHostileStructure(s)) {
+        panel.hostile = true;
+        panel.canRepair = false;
+        panel.sellValue = 0;
+      }
+    }
     if (s.kind === 'turret') {
       panel.turret = this.buildTurretPanelInfo(s);
     } else if (s.kind === 'wall') {
@@ -3237,24 +3454,56 @@ export class GameSession {
       };
     } else if (s.kind === 'miner') {
       const level = Math.max(0, Math.floor(s.level ?? 0));
-      const nextCost = minerUpgradeCost(level);
+      const prestige = Math.max(0, Math.floor(s.prestige ?? 0));
+      const nextCost = minerUpgradeCost(level, prestige);
       const dep = this.sim.world.deposits.get(s.depositId) ?? this.sim.world.depositAt(s.x, s.y);
       let threatsNear = 0;
       for (const e of this.sim.enemies.values()) {
         if (!e.alive) continue;
         if (Math.max(Math.abs(Math.floor(e.x) - s.x), Math.abs(Math.floor(e.y) - s.y)) <= MINER_AGGRO_RANGE) threatsNear++;
       }
+      const prestigeCost = minerPrestigeCost(level, prestige);
+      const nextPrestigeRate = prestigeCost !== null ? minerYieldPerSec(0, prestige + 1, this.sim.wave) : null;
       panel.miner = {
         level,
         maxLevel: MINER_MAX_LEVEL,
-        rate: minerYieldPerSec(level),
-        nextRate: nextCost !== null ? minerYieldPerSec(level + 1) : null,
+        prestige,
+        maxPrestige: MINER_MAX_PRESTIGE,
+        rate: minerYieldPerSec(level, prestige, this.sim.wave),
+        baseRate: minerBaseYieldPerSec(level, prestige),
+        nextRate: nextCost !== null ? minerYieldPerSec(level + 1, prestige, this.sim.wave) : null,
         upgradeCost: nextCost,
+        prestigeCost,
+        nextPrestigeRate,
+        waveMultiplier: minerWaveMultiplier(this.sim.wave),
+        prestigeMultiplier: minerPrestigeMultiplier(prestige),
         extracted: s.extracted ?? 0,
         depositName: dep ? RESOURCE_INFO[dep.resource].name : 'Resource',
         aggroRange: MINER_AGGRO_RANGE,
         threatsNear,
       };
+      if (panel.hostile && modeState) {
+        const ownerId = s.ownerId ?? modeState.participants.find((p) => p.teamId !== null && p.teamId === s.teamId)?.id ?? null;
+        const defenderIds = modeState.mode === 'team-vs-team'
+          ? modeState.participants.filter((p) => p.alive && p.teamId !== null && p.teamId === s.teamId).map((p) => p.id)
+          : modeState.participants.filter((p) => p.alive && p.id === ownerId).map((p) => p.id);
+        const pooled = this.sim.pooledSamDefense(defenderIds);
+        const attacker = this.sim.getMissileState(this.currentPlayerId());
+        const canStrike = this.sim.missileWarfareEnabled() && attacker.siloLevel > 0 && attacker.missiles > 0;
+        panel.missileTarget = {
+          ownerName: panel.ownerName ?? 'Enemy commander',
+          teamName: panel.teamName ?? null,
+          defenderSamLevel: pooled.samLevel,
+          defenderInterceptors: pooled.interceptors,
+          attackerSiloLevel: attacker.siloLevel,
+          attackerMissiles: attacker.missiles,
+          damagePerHit: missileDamagePerHit(attacker.siloLevel),
+          canStrike,
+          ...(canStrike
+            ? {}
+            : { reason: attacker.siloLevel < 1 ? 'Build a Missile Silo in the Base panel → Missile Command' : 'No missiles ready — wait for the silo to reload' }),
+        };
+      }
     } else if (s.kind === 'roadway') {
       const chain = this.sim.roadwayChain(s);
       const level = s.level ?? 0;
@@ -3264,6 +3513,8 @@ export class GameSession {
         threshold: this.sim.roadwayThresholdFor(s),
         cooldown: s.cooldown,
         chain,
+        proximity: this.sim.roadwayProximity(s),
+        stackPenalty: this.sim.roadwayStackPenalty(s),
         snaps: s.snaps,
         level,
         upgradeCost: (s.trapType ?? 'roadway') === 'roadway' && level < 3 ? this.sim.roadwayUpgradeCost(level) : null,
@@ -3342,6 +3593,50 @@ export class GameSession {
       mostEffective: most ? turrets.find((t) => t.id === most.id) ?? null : null,
       struggling,
       hasWaveData: combat.damage > 0 || combat.kills > 0 || sim.waveActive,
+    };
+  }
+
+  private currentPlayerId(): string | null {
+    if (this.sim.modeState) return this.sim.activePlayerId ?? this.controller.connection()?.playerId ?? this.sim.modeState.participants[0]?.id ?? null;
+    return null;
+  }
+
+  /** Lock status for every research-gated placement feature for the acting player. */
+  private buildFeatureStatuses(): Record<string, FeatureLockStatus> {
+    const stages = this.sim.getPlayerResearchStages(this.currentPlayerId());
+    const unlockedSet = stages === null ? null : getUnlockedFeatures(stages);
+    const out: Record<string, FeatureLockStatus> = {};
+    for (const [feature, stage] of getFeatureStageMap()) {
+      out[feature] = {
+        feature,
+        gated: true,
+        unlocked: unlockedSet === null ? true : unlockedSet.has(feature),
+        stageId: stage.id,
+        stageName: stage.name,
+        creditCost: getResearchCreditCost(stage),
+        rpCost: stage.cost,
+      };
+    }
+    return out;
+  }
+
+  private buildMissileCommand(): MissileCommandInfo {
+    const st = this.sim.getMissileState(this.currentPlayerId());
+    return {
+      enabled: this.sim.missileWarfareEnabled(),
+      siloLevel: st.siloLevel,
+      siloMaxLevel: MISSILE_SILO_MAX_LEVEL,
+      siloUpgradeCost: missileSiloUpgradeCost(st.siloLevel),
+      missiles: st.missiles,
+      missileCap: missileStockCap(st.siloLevel),
+      missileRegenSeconds: missileProductionSeconds(st.siloLevel),
+      samLevel: st.samLevel,
+      samMaxLevel: SAM_MAX_LEVEL,
+      samUpgradeCost: samUpgradeCost(st.samLevel),
+      interceptors: st.interceptors,
+      interceptorCap: samStockCap(st.samLevel),
+      samRegenSeconds: missileProductionSeconds(st.samLevel),
+      damagePerHit: missileDamagePerHit(st.siloLevel),
     };
   }
 
@@ -3477,6 +3772,8 @@ export class GameSession {
       wallCost: WALL_COST,
       combat: this.buildCombatSnapshot(turrets),
       analysis: buildCombatAnalysis(sim),
+      features: this.buildFeatureStatuses(),
+      missileCommand: this.buildMissileCommand(),
       blackholePreview: this.buildBlackholePreview(),
       connection: this.controller.connection(),
     };

@@ -303,6 +303,15 @@ export function saveLifetimeStats(stats: LifetimeStats): void {
   }
 }
 
+/** Clears all lifetime service statistics and achievements, persisting a clean record. */
+export function resetLifetimeStats(): LifetimeStats {
+  const stats = createEmptyLifetimeStats();
+  stats.updatedAt = Date.now();
+  saveLifetimeStats(stats);
+  emitLifetimeChange();
+  return stats;
+}
+
 /** Loads, mutates and persists the lifelong profile, then notifies any subscribed UI. */
 export function recordLifetime(batch: LifetimeBatch): LifetimeStats {
   const stats = applyLifetimeBatch(loadLifetimeStats(), batch);

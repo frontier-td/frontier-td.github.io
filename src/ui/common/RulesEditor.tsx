@@ -104,7 +104,7 @@ export function RulesDraftFields({ draft, onChange, disabled = false }: RulesDra
         />
         <span>
           <b>Aircraft operations</b>
-          <em>Enables the Airbase, interceptors and enemy bombers. Runways and jets are always available.</em>
+          <em>Enables the Airbase, interceptors and enemy bombers. Runways and jets do not need this rule, but still require research.</em>
         </span>
       </label>
     </div>

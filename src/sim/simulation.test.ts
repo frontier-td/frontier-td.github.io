@@ -1170,8 +1170,10 @@ describe('drivable traps: vanishing roadway, tar pit, spike strip and magnet min
     expect(sim.wave).toBe(1);
     expect(sim.roadwayBaseThreshold()).toBe(5);
     expect(sim.roadwayChain(c)).toBe(3);
-    expect(sim.roadwayThresholdFor(c)).toBe(8); // 5 + 3 chained neighbours
-    expect(sim.roadwayCooldownFor(c)).toBe(7);
+    expect(sim.roadwayProximity(c)).toBe(3);
+    expect(sim.roadwayStackPenalty(c)).toBe(6);
+    expect(sim.roadwayThresholdFor(c)).toBe(11); // 5 + 3 adjacent + 3 nearby
+    expect(sim.roadwayCooldownFor(c)).toBe(10);
 
     // Slowdown curve: +1 vehicle every two waves, capped at 10 from wave 11 onward.
     sim.wave = 3;
@@ -1185,24 +1187,24 @@ describe('drivable traps: vanishing roadway, tar pit, spike strip and magnet min
     sim.wave = 30;
     expect(sim.roadwayBaseThreshold()).toBe(10);
 
-    // Upgrade the isolated centre? The centre has 3 neighbours, so base 10 + 3 = 13 before upgrades.
-    expect(sim.roadwayThresholdFor(c)).toBe(13);
+    // Stacked centre: base 10 + stack penalty 6 = 16 before upgrades.
+    expect(sim.roadwayThresholdFor(c)).toBe(16);
     const credits0 = sim.credits;
     for (let lv = 1; lv <= 3; lv++) {
       const up = sim.upgradeRoadway(c.id);
       expect(up.ok, up.reason).toBe(true);
       expect(up.cost).toBe(20 * lv);
       expect(c.level).toBe(lv);
-      expect(sim.roadwayThresholdFor(c)).toBe(13 - lv);
+      expect(sim.roadwayThresholdFor(c)).toBe(16 - lv);
     }
     expect(credits0 - sim.credits).toBe(120);
     expect(sim.upgradeRoadway(c.id).ok).toBe(false); // max level 3
     // Upgrades never drag the base threshold below 5, even at wave 1.
     sim.wave = 1;
     expect(sim.roadwayBaseThreshold() - c.level).toBeLessThan(5);
-    expect(sim.roadwayThresholdFor(c)).toBe(5 + 3);
+    expect(sim.roadwayThresholdFor(c)).toBe(5 + 6);
 
-    // Dense chains: 8 neighbours count, but the chain tax caps at +6 (so 10 + 6 = 16 at late waves).
+    // Dense 3×3 stacks: 8 adjacent + 8 near plates, stacking penalty caps at +10 (5 + 10 = 15 at wave 1).
     const dense = createSim({ baseHealth: 50000 });
     dense.credits = 100000;
     const middle = dense.placeStructure('roadway', 4, 4);
@@ -1215,10 +1217,52 @@ describe('drivable traps: vanishing roadway, tar pit, spike strip and magnet min
     }
     const m = dense.structures.get(middle.id!) as RoadwayStructure;
     expect(dense.roadwayChain(m)).toBe(8);
-    expect(dense.roadwayThresholdFor(m)).toBe(11); // wave 1: 5 + 6
-    expect(dense.roadwayCooldownFor(m)).toBe(10);
+    expect(dense.roadwayProximity(m)).toBe(8);
+    expect(dense.roadwayStackPenalty(m)).toBe(10);
+    expect(dense.roadwayThresholdFor(m)).toBe(15); // wave 1: 5 + 10 capped stacking penalty
+    expect(dense.roadwayCooldownFor(m)).toBe(14);
     dense.wave = 11;
-    expect(dense.roadwayThresholdFor(m)).toBe(16); // wave 11+: 10 + 6
+    expect(dense.roadwayThresholdFor(m)).toBe(20); // wave 11+: 10 + 10
+  });
+
+  it('nerfs every plate when five vanishing roadways are stacked along one corridor', () => {
+    const sim = createSim({ baseHealth: 50000 });
+    sim.credits = 100000;
+    const plates: RoadwayStructure[] = [];
+    for (let x = 2; x <= 6; x++) {
+      const placed = sim.placeStructure('roadway', x, 4);
+      expect(placed.ok, placed.reason).toBe(true);
+      plates.push(sim.structures.get(placed.id!) as RoadwayStructure);
+    }
+    // Every stacked plate is nerfed: at least +3 threshold and +3s re-arm at wave 1.
+    for (const p of plates) {
+      expect(sim.roadwayProximity(p)).toBeGreaterThanOrEqual(2);
+      expect(sim.roadwayStackPenalty(p)).toBeGreaterThanOrEqual(3);
+      expect(sim.roadwayThresholdFor(p)).toBeGreaterThanOrEqual(8);
+      expect(sim.roadwayCooldownFor(p)).toBeGreaterThanOrEqual(7);
+    }
+    // The middle plate is surrounded on both sides and carries the full stack penalty.
+    const middle = plates[2];
+    expect(sim.roadwayChain(middle)).toBe(2);
+    expect(sim.roadwayProximity(middle)).toBe(4);
+    expect(sim.roadwayStackPenalty(middle)).toBe(6);
+    expect(sim.roadwayThresholdFor(middle)).toBe(11);
+    expect(sim.roadwayCooldownFor(middle)).toBe(10);
+    // Ends are nerfed less than the middle but far more than an isolated plate (5 vehicles / 4s at wave 1).
+    expect(sim.roadwayStackPenalty(plates[0])).toBe(3);
+    expect(sim.roadwayStackPenalty(middle)).toBeGreaterThan(sim.roadwayStackPenalty(plates[0]));
+    // Spacing plates 3 cells apart removes the close-proximity penalty entirely.
+    const spaced = createSim({ baseHealth: 50000 });
+    spaced.credits = 100000;
+    const a = spaced.placeStructure('roadway', 1, 4);
+    const b = spaced.placeStructure('roadway', 4, 4);
+    expect(a.ok && b.ok).toBe(true);
+    const sa = spaced.structures.get(a.id!) as RoadwayStructure;
+    const sb = spaced.structures.get(b.id!) as RoadwayStructure;
+    expect(spaced.roadwayProximity(sa)).toBe(0);
+    expect(spaced.roadwayProximity(sb)).toBe(0);
+    expect(spaced.roadwayThresholdFor(sa)).toBe(5);
+    expect(spaced.roadwayCooldownFor(sa)).toBe(4);
   });
 
   it('tar pit clings to ground vehicles and halves their speed without affecting aircraft', () => {

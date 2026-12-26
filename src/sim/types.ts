@@ -306,7 +306,7 @@ export interface AirbaseStructure extends StructureCommon {
   totalCost: number;
 }
 
-/** Player-built airfield strip (4×2). Always available, stackable, launches two jets on completion. */
+/** Player-built airfield strip (4×2). Independent of the aircraft rule, research-gated, stackable; launches two jets on completion. */
 export interface RunwayStructure extends StructureCommon {
   kind: 'runway';
   totalCost: number;
@@ -340,6 +340,8 @@ export interface MinerStructure extends StructureCommon {
   totalCost: number;
   /** Upgrade level 0..MINER_MAX_LEVEL; each level raises extraction rate. */
   level: number;
+  /** Prestige tier 0..MINER_MAX_PRESTIGE; each tier multiplies yield and resets level to 0 on promotion. */
+  prestige?: number;
   /** World deposit id under this miner. */
   depositId: string;
   /** Fractional credit remainder carried between ticks. */
@@ -499,12 +501,16 @@ export interface Enemy {
   targetBaseId?: number;
   /** Rare mutation immunities shown as coloured glows; absent/empty for normal enemies. */
   mutations?: MutationId[];
-  /** Adaptive enemies deploy battlefield countermeasures (rocket vs black hole, voltage grounding). */
+  /** Adaptive enemies deploy battlefield countermeasures (voltage grounding against Electrical Gates). */
   adaptive?: boolean;
   /** Timestamp until which an adaptive enemy is grounded against Electrical Gate shocks. */
   groundedUntil?: number;
-  /** Cooldown before the next anti-black-hole rocket launch. */
+  /** Cooldown before the next rocket-escape jet burst out of a Black Hole field. */
   rocketCooldown?: number;
+  /** Timestamp until which a high-speed rocket-escape crash leaves the enemy dazed. */
+  dazedUntil?: number;
+  /** Speed multiplier while dazed (reduced effectiveness also halves outgoing damage). */
+  dazedFactor?: number;
   /** Active lateral overtaking lane sign (-1/left, +1/right) and expiry for smarter traffic. */
   overtakeDir?: number;
   overtakeUntil?: number;
@@ -612,8 +618,11 @@ export type SimEvent =
   | { type: 'trapTrigger'; x: number; y: number; trapType: TrapKind; enemyType: EnemyType | null }
   | { type: 'springLaunch'; x: number; y: number; side: 'north' | 'east' | 'south' | 'west'; enemyType: EnemyType; distance: number }
   | { type: 'immune'; targetId: number; x: number; y: number; mutation: MutationId; kind: DamageKind | string }
-  | { type: 'enemyRocket'; x: number; y: number; targetX: number; targetY: number; targetId: number; enemyType: EnemyType }
   | { type: 'rocketEscape'; x: number; y: number; toX: number; toY: number; enemyType: EnemyType }
+  | { type: 'missileUpgrade'; playerId: string; kind: 'silo' | 'sam'; level: number }
+  | { type: 'missileLaunch'; playerId: string; targetId: number; fromX: number; fromY: number; x: number; y: number; count: number }
+  | { type: 'missileIntercept'; x: number; y: number; count: number }
+  | { type: 'missileImpact'; x: number; y: number; count: number; damage: number }
   | { type: 'barricadePlace'; x: number; y: number }
   | { type: 'grounded'; x: number; y: number; enemyType: EnemyType }
   | { type: 'teleport'; enemyId: number; enemyType: EnemyType; teleporterId: number; receiverId: number; fromX: number; fromY: number; toX: number; toY: number }
@@ -628,6 +637,7 @@ export type SimEvent =
   | { type: 'place'; kind: StructureKind; x: number; y: number; entityId?: string }
   | { type: 'sell'; x: number; y: number }
   | { type: 'upgrade'; x: number; y: number; entityId?: string; structureKind?: StructureKind }
+  | { type: 'researchUnlock'; stageId: string; name: string; playerId: string }
   | { type: 'spawn'; x: number; y: number; boss: boolean }
   | { type: 'focus'; enemyId: number | null; mode: TargetingMode }
   | { type: 'waveStart'; wave: number }
@@ -694,6 +704,22 @@ export interface SpawnEntry {
   gate: number;
   /** Set when the wave is duplicated toward multiple bases in divided modes. */
   targetBaseId?: number;
+}
+
+/** One player's strategic missile silo and surface-to-air counter state (PvP / Team vs Team). */
+export interface PlayerMissileState {
+  /** Offensive missile silo level (0 = not built, max MISSILE_SILO_MAX_LEVEL). */
+  siloLevel: number;
+  /** Offensive missiles currently stocked (max 2 + 2 × siloLevel). */
+  missiles: number;
+  /** Surface-to-air missile level (0 = not built, max SAM_MAX_LEVEL). */
+  samLevel: number;
+  /** Interceptor missiles currently stocked (max 2 + 2 × samLevel). */
+  interceptors: number;
+  /** Simulation timestamp of the next offensive missile production tick. */
+  nextMissileAt: number;
+  /** Simulation timestamp of the next interceptor production tick. */
+  nextInterceptorAt: number;
 }
 
 /** One player's state inside a multiplayer mode. */
@@ -777,6 +803,10 @@ export interface SerializedSim {
   wallets?: Record<string, number>;
   /** Multiplayer mode roster, territories, team ownership and winners. */
   modeState?: ModeState | null;
+  /** Per-player unlocked research stage ids (absent = legacy all-unlocked gating). */
+  researchStages?: Record<string, string[]>;
+  /** PvP / Team-vs-Team strategic missile silo and SAM state per participant. */
+  missileStates?: Record<string, PlayerMissileState>;
   /** Engineered terrain blocks (optional for legacy saves). */
   terrain?: Array<{ x: number; y: number; type: 'water' | 'lava' }>;
   /** Per-run challenge/tactical counters (optional for older saves). */

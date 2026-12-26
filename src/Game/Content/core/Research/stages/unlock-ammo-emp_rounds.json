@@ -1,0 +1,23 @@
+{
+  "id": "core:unlock-ammo-emp_rounds",
+  "kind": "stage",
+  "name": "EMP Rounds Ammo",
+  "description": "Ammunition research (experimental ammunition): Disables enemy electronics for a short window, interrupting attacks and abilities.",
+  "icon": "projectile",
+  "category": "Weapons & Projectiles",
+  "cost": 1,
+  "creditCost": 420,
+  "unlocks": [
+    "ammo:emp_rounds"
+  ],
+  "effects": [],
+  "positionHint": {
+    "preferredDirection": -0.1,
+    "preferredBranch": "ammo-1",
+    "priority": 0
+  },
+  "prerequisites": [
+    "core:unlock-ammo-corrosive_rounds"
+  ],
+  "assets": {}
+}

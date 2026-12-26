@@ -29,6 +29,7 @@ import {
   IconCheck,
   IconClose,
   IconInfo,
+  IconLock,
   IconPause,
   IconPlay,
   IconResearch,
@@ -880,6 +881,7 @@ export function GameScreen({ rules, save, network, audio, onExit, onRestart }: G
                 info={snap.selectedStructure}
                 credits={snap.credits}
                 towerCostMult={snap.towerCostMult}
+                wave={snap.wave}
                 waveActive={snap.waveActive}
                 onClose={() => s.clearSelection()}
                 onSetPolicy={(id, policy) => s.setTurretPolicy(id, policy)}
@@ -892,6 +894,8 @@ export function GameScreen({ rules, save, network, audio, onExit, onRestart }: G
                 onUpgradeTrap={(id) => s.upgradeRoadway(id)}
                 onUpgradeTeleporter={(id) => s.upgradeTeleporter(id)}
                 onUpgradeMiner={(id) => s.upgradeMiner(id)}
+                onPrestigeMiner={(id) => s.prestigeMiner(id)}
+                onLaunchMissileStrike={(targetId, count) => s.launchMissileStrike(targetId, count)}
                 onSetTeleportReceiver={(id, receiverId) => s.setTeleportReceiver(id, receiverId)}
                 onSetTeleportRule={(id, enemyType, receiverId) => s.setTeleportRule(id, enemyType, receiverId)}
                 onSell={(id) => s.sellStructure(id)}
@@ -999,15 +1003,23 @@ export function GameScreen({ rules, save, network, audio, onExit, onRestart }: G
                 </button>
                 <button
                   type="button"
-                  className={`action-btn ${snap.buildTool?.kind === 'wall' ? 'active' : ''}`}
+                  className={`action-btn ${snap.buildTool?.kind === 'wall' ? 'active' : ''} ${snap.features?.['structure:wall'] && !snap.features['structure:wall'].unlocked ? 'locked' : ''}`}
                   onClick={() => {
                     setPanel(null);
+                    if (snap.features?.['structure:wall'] && !snap.features['structure:wall'].unlocked) {
+                      setPanel('research');
+                      return;
+                    }
                     s.selectBuildWall();
                   }}
                   aria-pressed={snap.buildTool?.kind === 'wall'}
-                  title="Walls — click or drag to place. Shape enemy routes (Q)"
+                  title={
+                    snap.features?.['structure:wall'] && !snap.features['structure:wall'].unlocked
+                      ? `Walls locked — research ${snap.features['structure:wall'].stageName} in Research (${formatCredits(snap.features['structure:wall'].creditCost)})`
+                      : 'Walls — click or drag to place. Shape enemy routes (Q)'
+                  }
                 >
-                  <IconWall size={21} />
+                  {snap.features?.['structure:wall'] && !snap.features['structure:wall'].unlocked ? <IconLock size={21} /> : <IconWall size={21} />}
                   <span>Walls</span>
                   <kbd>Q</kbd>
                 </button>
@@ -1138,6 +1150,9 @@ export function GameScreen({ rules, save, network, audio, onExit, onRestart }: G
                 s.openTowerCreator();
                 tutorial.complete('turret_workshop');
               }}
+              onOpenResearch={() => {
+                setPanel('research');
+              }}
               onExplore={() => s.exploreExpansion()}
             />
           )}
@@ -1154,10 +1169,22 @@ export function GameScreen({ rules, save, network, audio, onExit, onRestart }: G
                 s.openTowerCreator();
                 tutorial.complete('turret_workshop');
               }}
+              onUnlockResearch={(stageId) => s.unlockResearch(stageId)}
             />
           )}
           {panel === 'base' && snap.modal === 'none' && (
-            <BasePanel snap={snap} onClose={() => setPanel(null)} onRepairBase={() => s.repairBase()} onOpenCredits={() => setPanel('credits')} onOpenMenu={() => { setPanel(null); s.openMenu(); }} />
+            <BasePanel
+              snap={snap}
+              onClose={() => setPanel(null)}
+              onRepairBase={() => s.repairBase()}
+              onOpenCredits={() => setPanel('credits')}
+              onOpenMenu={() => {
+                setPanel(null);
+                s.openMenu();
+              }}
+              onUpgradeMissileSilo={() => s.upgradeMissileSilo()}
+              onUpgradeSam={() => s.upgradeSam()}
+            />
           )}
           {panel === 'credits' && snap.modal === 'none' && <CreditsPanel snap={snap} onClose={() => setPanel(null)} />}
           {panel === 'wave' && snap.modal === 'none' && (

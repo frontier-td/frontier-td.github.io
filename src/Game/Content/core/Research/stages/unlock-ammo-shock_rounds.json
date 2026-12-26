@@ -1,0 +1,23 @@
+{
+  "id": "core:unlock-ammo-shock_rounds",
+  "kind": "stage",
+  "name": "Shock Rounds Ammo",
+  "description": "Ammunition research (experimental ammunition): Electrical rounds arc to nearby enemies on impact.",
+  "icon": "projectile",
+  "category": "Weapons & Projectiles",
+  "cost": 1,
+  "creditCost": 450,
+  "unlocks": [
+    "ammo:shock_rounds"
+  ],
+  "effects": [],
+  "positionHint": {
+    "preferredDirection": -0.1,
+    "preferredBranch": "ammo-1",
+    "priority": 0
+  },
+  "prerequisites": [
+    "core:unlock-ammo-emp_rounds"
+  ],
+  "assets": {}
+}

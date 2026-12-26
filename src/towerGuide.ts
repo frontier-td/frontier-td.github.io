@@ -230,7 +230,7 @@ const DEFENSE_NOTES: Record<string, { usage: string[]; tutorial: string[]; tips:
   blackhole: {
     usage: ['Drags enemies toward its core; light enemies reaching the core are swallowed.', 'Nearby towers lose 15% range and fire rate — keep it away from your main battery.'],
     tutorial: ['Read the interference preview before placing.', 'Place away from high-value turrets.', 'Upgrade Range and Pull Strength to capture heavy units.'],
-    tips: ['Void-immune enemies ignore the pull and capture.', 'Adaptive fast enemies fire rockets at Black Hole Towers to knock out their field.'],
+    tips: ['Void-immune enemies ignore the pull and capture.', 'Vehicles inside a Black Hole field jet out with escape rockets — they never fire rockets at the tower. Add walls or towers behind the field so jetting units crash and get dazed.'],
   },
 };
 
@@ -341,16 +341,29 @@ export function buildTowerGuide(): TowerGuideData {
 
   const mechanics: GuideMechanicBlock[] = [
     {
+      id: 'research',
+      title: 'Research unlocks',
+      summary: 'Every placeable tower, ammunition type, trap, defence and support structure must be researched; natural terrain and standard ammo start unlocked.',
+      lines: [
+        'Locked items show a Locked badge in the Build panel. Click one to open Research (R) in battle.',
+        'Available research stages list their credit price and what they unlock. Buying with in-match credits unlocks permanently and saves to your profile immediately.',
+        'Prerequisites enforce an order: advanced towers need earlier tower blueprints, defences chain from walls, and ammunition unlocks along conventional → experimental → fantasy chains.',
+        'Ammunition research is shared by every compatible turret; equipping researched rounds is free with no per-shot cost.',
+        'The main-menu Research screen can also unlock stages with research points earned from levelling; both paths persist across sessions.',
+        'Water and lava channels are natural terrain and remain unlocked by default, as does standard ammunition.',
+      ],
+    },
+    {
       id: 'intelligence',
       title: 'Wave-scaled enemy intelligence',
-      summary: 'Enemy coordination grows with the wave number across five tiers: Basic, Coordinated, Tactical, Predictive and Relentless.',
+      summary: 'Enemy coordination grows over five 25-wave tiers: Basic (1–25), Coordinated (26–50), Tactical (51–75), Predictive (76–100) and Relentless (101+).',
       lines: [
-        'Tier 1 (waves 1–4): basic routes; no smart overtaking or cover tucking; low adaptive chance; slow rocket reloads; long barricade cooldown.',
-        'Tier 2 (waves 5–9): fast vehicles start overtaking slower non-armoured traffic; adaptive chance rises; barricades appear.',
-        'Tier 3 (waves 10–19): fast vehicles tuck behind tanks for cover; rockets hit harder and reload faster; barricades become Tier 2.',
-        'Tier 4 (waves 20–34): near-always maneuvering, wider rocket range, stronger escapes and faster barricade deployment.',
-        'Tier 5 (waves 35+): always overtakes, maximal rocket damage, widest grounding radius and shortest barricade cooldown.',
-        'The Wave panel shows the current tier and exact scaling percentages for the upcoming wave.',
+        'Tier 1 · waves 1–25: forgiving opening campaign — basic routes, slow adaptation, no smart overtaking at first and only occasional barricades.',
+        'Tier 2 · waves 26–50: fast vehicles overtake slow traffic more often, adaptive countermeasures rise and cover becomes more common.',
+        'Tier 3 · waves 51–75: fast vehicles tuck behind tanks for cover reliably; rocket escapes strengthen, grounding widens and barricades deploy faster.',
+        'Tier 4 · waves 76–100: near-always maneuvering, frequent adaptations, stronger Black Hole escapes and tougher, faster cover.',
+        'Tier 5 · waves 101+: always overtakes, maximal adaptation, strongest escape/reload and the fastest barricade cadence.',
+        'Scaling is continuous inside each tier, so every wave matters. The Wave panel shows the current tier and exact adaptive chance, maneuver chance, escape power and reload.',
       ],
     },
     {
@@ -370,23 +383,25 @@ export function buildTowerGuide(): TowerGuideData {
       title: 'Adaptive enemies',
       summary: 'Some enemies (and every boss, and every boss wave) adapt countermeasures to your defences — more often at higher intelligence tiers.',
       lines: [
-        'Adaptive fast vehicles launch rockets at nearby Black Hole Towers to knock out their gravity field; later waves engage from further away and deal more rocket damage.',
-        'Any vehicle trapped in a Black Hole field fires escape rockets: light chassis (Swarms, Scouts, Saboteurs) escape much farther and more often than tanks, siege engines and bosses.',
+        'Enemies use rockets only to jet themselves out of Black Hole gravity fields — they never fire rockets at Black Hole Towers or any other tower.',
+        'Every ground vehicle caught inside a Black Hole field burns an escape rocket: lighter chassis (Swarms, Scouts, Saboteurs) jet much farther and reload faster than tanks, siege engines and bosses.',
+        'A rocket escape at high speed that slams into a wall, barricade, barrier or tower injures the vehicle and dazes it — slowed and dealing half damage for 2.8s.',
         'Adaptive enemies near an Electrical Gate brace with voltage grounding — the first shock triggers grounding and later shocks deal only ~15% damage. Higher tiers ground from further away and for longer.',
-        'Rocket reload speed, grounding radius/duration, rocket damage and escape distance all scale with the wave intelligence tier.',
-        'Watch for Adaptive, Grounded and Rocket-escape feedback; the selected enemy panel shows these tags.',
+        'Escape burst strength, rocket reload speed and, for adaptive units, grounding radius/duration and adaptive spawn chance all scale with the wave intelligence tier.',
+        'Watch for Adaptive, Grounded, Rocket-escape and crash feedback; the selected enemy panel shows these tags.',
       ],
     },
     {
       id: 'barricades',
       title: 'Enemy barricades & cover',
-      summary: 'Enemies deploy occasional cover barricades at critical moments — limited count and a deploy cooldown prevent spam.',
+      summary: 'Enemies deploy cover barricades when a ground group is under pressure near your defences. Smarter waves deploy them more often and build tougher cover.',
       lines: [
-        'When a ground cluster is pressured near your towers or base, enemies place a barricade between themselves and the threat.',
+        'When a ground group is pressured near your towers or base, enemies place a barricade between themselves and the threat.',
         'Barricades are passable to enemies, block direct-fire turret line of sight (LOS), block Black Hole pull/capture, and cannot be built on.',
         'Conventional ground towers, radiation, blades, push and hazards cannot destroy them.',
         'Only player aircraft (Runway jets / Airbase interceptors) or ground missile towers (Rocket Battery, Plasma Mortar) can break a barricade.',
-        'Barricades harden and deploy faster as waves rise: Tier 1 at wave 2+, Tier 2 from wave 6, Tier 3 from wave 11 … with more health, resistance, a shorter cooldown and a higher active cap.',
+        'Barricades harden every 5 waves: Tier 1 at wave 2+, Tier 2 from wave 6, Tier 3 from wave 11 … with more health and resistance.',
+        'Higher enemy intelligence tiers deploy barricades more often, so cover becomes a persistent part of late-wave assaults.',
       ],
     },
     {

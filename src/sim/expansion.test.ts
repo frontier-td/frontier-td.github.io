@@ -232,7 +232,7 @@ describe('spring trap', () => {
 describe('smarter enemy traffic', () => {
   it('lets fast vehicles overtake slow non-armoured traffic on open ground', () => {
     const sim = createSim();
-    sim.wave = 21; // full intelligence: overtaking is guaranteed when a lane is open
+    sim.wave = 101; // Tier 5: overtaking is guaranteed when a lane is open
     startEmptyWave(sim);
     const slow = sim.spawnEnemyAt('scout', 7, 0)!;
     slow.slowUntil = 999;
@@ -250,7 +250,7 @@ describe('smarter enemy traffic', () => {
 
   it('has fast vehicles tuck in behind tanks as cover instead of overtaking them', () => {
     const withTank = createSim();
-    withTank.wave = 25; // full intelligence: guaranteed cover discipline and maximum cover range
+    withTank.wave = 101; // Tier 5: guaranteed cover discipline and maximum cover range
     startEmptyWave(withTank);
     const tank = withTank.spawnEnemyAt('tank', 7, 0)!;
     const tucked = withTank.spawnEnemyAt('scout', 9, 0)!;
@@ -258,7 +258,7 @@ describe('smarter enemy traffic', () => {
     expect(tucked.x).toBeGreaterThan(tank.x);
 
     const solo = createSim();
-    solo.wave = 25;
+    solo.wave = 101;
     startEmptyWave(solo);
     const freeScout = solo.spawnEnemyAt('scout', 9, 0)!;
     const tankOnly = solo.spawnEnemyAt('tank', 7, 5)!;
@@ -269,18 +269,25 @@ describe('smarter enemy traffic', () => {
 });
 
 describe('wave-scaled enemy intelligence', () => {
-  it('raises adaptive chance, maneuver rate, rocket power and barricade frequency across all five tiers', () => {
-    const tiers = [1, 5, 10, 20, 35].map((w) => enemyIntelligence(w));
+  it('raises adaptive chance, escape power, reload and barricade cadence across five 25-wave tiers', () => {
+    const tiers = [1, 26, 51, 76, 101].map((w) => enemyIntelligence(w));
     expect(tiers.map((t) => t.tier)).toEqual([1, 2, 3, 4, 5]);
     expect(tiers.map((t) => t.label)).toEqual(['Basic', 'Coordinated', 'Tactical', 'Predictive', 'Relentless']);
+    // Tier boundaries span 25 waves each and stay stable inside them.
+    expect(enemyIntelligence(25).tier).toBe(1);
+    expect(enemyIntelligence(26).tier).toBe(2);
+    expect(enemyIntelligence(50).tier).toBe(2);
+    expect(enemyIntelligence(51).tier).toBe(3);
+    expect(enemyIntelligence(75).tier).toBe(3);
+    expect(enemyIntelligence(76).tier).toBe(4);
+    expect(enemyIntelligence(100).tier).toBe(4);
+    expect(enemyIntelligence(101).tier).toBe(5);
     for (let i = 1; i < tiers.length; i++) {
       const prev = tiers[i - 1];
       const cur = tiers[i];
       expect(cur.adaptiveChance).toBeGreaterThan(prev.adaptiveChance);
       expect(cur.smartChance).toBeGreaterThan(prev.smartChance);
-      expect(cur.rocketDamageScale).toBeGreaterThan(prev.rocketDamageScale);
       expect(cur.rocketReloadScale).toBeLessThan(prev.rocketReloadScale);
-      expect(cur.rocketRangeBonus).toBeGreaterThan(prev.rocketRangeBonus);
       expect(cur.escapeScale).toBeGreaterThan(prev.escapeScale);
       expect(cur.coverRange).toBeGreaterThan(prev.coverRange);
       expect(cur.groundingRadius).toBeGreaterThanOrEqual(prev.groundingRadius);
@@ -291,15 +298,19 @@ describe('wave-scaled enemy intelligence', () => {
     }
     expect(enemyIntelligence(0).wave).toBe(1);
     expect(enemyIntelligence(NaN).wave).toBe(1);
-    expect(intelligenceSummaryText(enemyIntelligence(25))).toContain('Tier 4 Predictive');
+    expect(intelligenceSummaryText(enemyIntelligence(76))).toContain('Tier 4 Predictive');
     // The adaptive roll threshold itself rises with wave intelligence.
     const low = enemyIntelligence(2).adaptiveChance;
-    const high = enemyIntelligence(25).adaptiveChance;
+    const high = enemyIntelligence(101).adaptiveChance;
     const middle = (low + high) / 2;
     expect(rollEnemyAdaptive(seqRng([middle]), 2, false)).toBe(false);
-    expect(rollEnemyAdaptive(seqRng([middle]), 25, false)).toBe(true);
+    expect(rollEnemyAdaptive(seqRng([middle]), 101, false)).toBe(true);
     expect(enemyIntelligence(6).barricadeTier).toBe(2);
     expect(enemyIntelligence(11).barricadeTier).toBe(3);
+    // Waves 1–5 are deliberately forgiving: tiny smart chance, low adaptation, slow barricade cadence.
+    expect(enemyIntelligence(5).smartChance).toBeLessThanOrEqual(0.03);
+    expect(enemyIntelligence(5).adaptiveChance).toBeLessThan(0.1);
+    expect(enemyIntelligence(5).barricadeCooldown).toBeGreaterThan(11);
   });
 
   it('keeps early-wave traffic basic: wave 1 fast vehicles neither overtake nor use tank cover', () => {
@@ -329,35 +340,76 @@ describe('wave-scaled enemy intelligence', () => {
       return 9 - scout.x;
     };
     const lowAdvance = advanceWithNearbyTank(1);
-    const highAdvance = advanceWithNearbyTank(25);
+    const highAdvance = advanceWithNearbyTank(101);
     expect(lowAdvance).toBeGreaterThan(highAdvance + 0.8);
   });
 
-  it('makes adaptive rockets hit harder, reload faster and launch from further away at high tiers', () => {
-    const probe = (wave: number, startX: number) => {
+  it('uses rockets only to jet out of Black Holes, never as offensive fire, and scales escapes with tier', () => {
+    const probe = (wave: number, type: 'scout' | 'swarm' | 'tank' = 'scout', startX = 5) => {
       const sim = createSim();
       sim.wave = wave;
       const bh = sim.placeDefense('blackhole', 3, 0);
       expect(bh.ok, bh.reason).toBe(true);
       const tower = sim.structures.get(bh.id!) as DefenseStructure;
       startEmptyWave(sim);
-      const scout = sim.spawnEnemyAt('scout', startX, 0)!;
-      scout.adaptive = true;
-      scout.rocketCooldown = 0;
-      scout.frozenUntil = 100;
+      const e = sim.spawnEnemyAt(type, startX, 0)!;
+      e.adaptive = true;
+      e.rocketCooldown = 0;
+      e.frozenUntil = 100;
       const hp0 = tower.hp;
+      sim.drainEvents();
       sim.update(FIXED_DT);
-      const rocket = sim.drainEvents().some((e) => e.type === 'enemyRocket');
-      return { damage: hp0 - tower.hp, cooldown: scout.rocketCooldown ?? 0, rocket };
+      const evs = sim.drainEvents();
+      const startDist = Math.hypot(startX + 0.5 - 3.5, 0.5 - 0.5);
+      return {
+        escaped: evs.some((ev) => ev.type === 'rocketEscape'),
+        // No offensive rocket event type exists any more; Black Hole Towers never lose HP to enemy rockets.
+        towerDamage: hp0 - tower.hp,
+        moved: Math.hypot(e.x - 3.5, e.y - 0.5) - startDist,
+        cooldown: e.rocketCooldown ?? 0,
+        events: evs.map((ev) => ev.type),
+      };
     };
-    const early = probe(1, 5);
-    const late = probe(35, 5);
-    expect(early.rocket).toBe(true);
-    expect(late.damage).toBeGreaterThan(early.damage * 1.5);
+    const early = probe(1);
+    expect(early.escaped).toBe(true);
+    expect(early.towerDamage).toBe(0);
+    expect(early.moved).toBeGreaterThan(2.5);
+    expect(early.events.some((t) => /enemyRocket/i.test(t))).toBe(false);
+
+    const late = probe(101);
+    expect(late.escaped).toBe(true);
+    expect(late.towerDamage).toBe(0);
+    expect(late.moved).toBeGreaterThan(early.moved + 0.3);
     expect(late.cooldown).toBeLessThan(early.cooldown);
-    // Wave 1 rocket range is shorter than late wave: 7 tiles from the tower centre is out of early reach.
-    expect(probe(1, 10).rocket).toBe(false);
-    expect(probe(35, 10).rocket).toBe(true);
+
+    // Lighter chassis jet farther and reload faster than heavy armour.
+    const light = probe(1, 'swarm');
+    const heavy = probe(1, 'tank');
+    expect(light.moved).toBeGreaterThan(heavy.moved + 1.2);
+    expect(light.cooldown).toBeLessThan(heavy.cooldown);
+
+    // A high-speed escape burst that slams into a wall injures and dazes the vehicle.
+    const crash = createSim();
+    crash.wave = 101;
+    const bh = crash.placeDefense('blackhole', 3, 0);
+    expect(bh.ok, bh.reason).toBe(true);
+    const wall = crash.placeStructure('wall', 6, 0);
+    expect(wall.ok, wall.reason).toBe(true);
+    startEmptyWave(crash);
+    const runner = crash.spawnEnemyAt('scout', 4, 0)!;
+    runner.rocketCooldown = 0;
+    runner.frozenUntil = 100;
+    const hp0 = runner.hp;
+    const speedBefore = runner.speed;
+    crash.drainEvents();
+    crash.update(FIXED_DT);
+    expect(runner.hp).toBeLessThan(hp0);
+    expect(runner.dazedUntil ?? 0).toBeGreaterThan(crash.time);
+    // Dazed: slower and dealing reduced outgoing damage.
+    const simAny = crash as unknown as { speedFactor: (e: Enemy) => number; enemyOutgoingFactor: (e: Enemy) => number };
+    expect(simAny.speedFactor(runner)).toBeLessThan(0.7);
+    expect(simAny.enemyOutgoingFactor(runner)).toBe(0.5);
+    expect(speedBefore).toBeGreaterThan(0);
   });
 
   it('grounds adaptive units from further away and for longer at higher intelligence tiers', () => {
@@ -374,9 +426,9 @@ describe('wave-scaled enemy intelligence', () => {
       const grounded = sim.drainEvents().some((ev) => ev.type === 'grounded');
       return { grounded, duration: (e.groundedUntil ?? 0) - sim.time };
     };
-    // At wave 1 the grounding radius is 1 cell, so a unit 2 cells away is not grounded; at wave 20 it is.
+    // Tier 1 grounding radius is 1 cell; Tier 2 (wave 26) reaches 2 cells with a longer duration.
     expect(probe(1, 2).grounded).toBe(false);
-    const late = probe(20, 2);
+    const late = probe(26, 2);
     expect(late.grounded).toBe(true);
     expect(late.duration).toBeGreaterThan(probe(1, 3).duration);
   });
@@ -459,7 +511,7 @@ describe('mutations and adaptive countermeasures', () => {
     }
   });
 
-  it('adaptive fast units rocket Black Hole Towers and escape, with lighter vehicles escaping much farther', () => {
+  it('jets vehicles out of Black Hole fields with rockets and never damages the tower', () => {
     const sim = createSim();
     const bh = sim.placeDefense('blackhole', 3, 0);
     expect(bh.ok, bh.reason).toBe(true);
@@ -474,9 +526,9 @@ describe('mutations and adaptive countermeasures', () => {
     sim.drainEvents();
     sim.update(FIXED_DT);
     const evs = sim.drainEvents();
-    expect(evs.some((e) => e.type === 'enemyRocket')).toBe(true);
     expect(evs.some((e) => e.type === 'rocketEscape')).toBe(true);
-    expect(tower.hp).toBeLessThan(hp0);
+    expect(evs.some((e) => (e as { type: string }).type === 'enemyRocket')).toBe(false);
+    expect(tower.hp).toBe(hp0);
     expect(scout.x).toBeGreaterThan(x0 + 0.5);
     expect(scout.rocketCooldown ?? 0).toBeGreaterThan(1);
 
@@ -718,12 +770,20 @@ describe('tower guide & combat analysis', () => {
     expect(traps.some((t) => /spring/i.test(t.name))).toBe(true);
     const glows = guide.mechanics.find((m) => m.id === 'mutations')!.glows!;
     expect(glows).toHaveLength(MUTATION_ORDER.length);
-    const intel = guide.mechanics.find((m) => m.id === 'intelligence');
-    expect(intel).toBeDefined();
-    expect(intel!.lines.join(' ')).toMatch(/wave/i);
-    for (const topic of ['mutations', 'adaptive-enemies', 'enemy-barricade', 'bosses', 'enemy-intelligence']) {
+    const intelligence = guide.mechanics.find((m) => m.id === 'intelligence');
+    expect(intelligence).toBeDefined();
+    expect(intelligence!.lines.join(' ')).toMatch(/25-wave|1–25|waves 1–25/i);
+    expect(guide.mechanics.find((m) => m.id === 'research')).toBeDefined();
+    const barricadeBlock = guide.mechanics.find((m) => m.id === 'barricades')!;
+    expect(barricadeBlock.lines.join(' ')).not.toMatch(/spam|active cap|cooldown/i);
+    expect(barricadeBlock.lines.join(' ')).toMatch(/deploy.*more often|intelligence/i);
+    const adaptiveBlock = guide.mechanics.find((m) => m.id === 'adaptive')!;
+    expect(adaptiveBlock.lines.join(' ')).toMatch(/never fire rockets at Black Hole Towers/i);
+    for (const topic of ['mutations', 'adaptive-enemies', 'enemy-barricade', 'bosses', 'enemy-intelligence', 'research', 'deposits', 'missiles']) {
       expect(GUIDE_BY_ID[topic]).toBeDefined();
     }
+    expect(GUIDE_BY_ID['enemy-intelligence'].summary).toMatch(/1–25.*26–50.*51–75.*76–100.*101\+/s);
+    expect(GUIDE_BY_ID['enemy-barricade'].how.join(' ')).not.toMatch(/spam/i);
   });
 
   it('tracks per-tower kills and reports tower makeup percentages plus anti-glow exposure', () => {

@@ -1,0 +1,21 @@
+{
+  "id": "core:unlock-autocannon",
+  "kind": "stage",
+  "name": "Autocannon",
+  "description": "Blueprint unlock: build the Autocannon in any match. Rapid tracer fire. Reliable against swarm, scouts and aircraft. Construction cost £80.",
+  "icon": "tower",
+  "category": "Towers",
+  "cost": 0,
+  "creditCost": 60,
+  "unlocks": [
+    "weapon:autocannon"
+  ],
+  "effects": [],
+  "positionHint": {
+    "preferredDirection": 0.15,
+    "preferredBranch": "weapon-autocannon",
+    "priority": 0
+  },
+  "prerequisites": [],
+  "assets": {}
+}

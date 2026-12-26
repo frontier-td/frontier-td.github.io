@@ -1,0 +1,24 @@
+{
+  "id": "core:unlock-defense-blackhole",
+  "kind": "stage",
+  "name": "Black Hole Tower",
+  "description": "Unlock the Black Hole Tower: a gravity well that drags enemies into a capture core. Nearby turrets lose 15% range and fire rate.",
+  "icon": "void",
+  "category": "Defences",
+  "cost": 3,
+  "creditCost": 600,
+  "unlocks": [
+    "defense:blackhole"
+  ],
+  "effects": [],
+  "positionHint": {
+    "preferredDirection": 0.08,
+    "preferredBranch": "defence-blackhole",
+    "priority": 0
+  },
+  "prerequisites": [
+    "core:unlock-defense-gate",
+    "core:unlock-defense-radiation"
+  ],
+  "assets": {}
+}

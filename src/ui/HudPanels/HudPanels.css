@@ -655,3 +655,75 @@ button.build-item:hover:not(:disabled) {
   line-height: 1.5;
   color: var(--muted);
 }
+/* Research-locked build entries */
+.build-item.locked {
+  opacity: 0.78;
+  border-style: dashed;
+  border-color: rgba(210, 222, 198, 0.18);
+  background: rgba(255, 255, 255, 0.018);
+}
+.build-item.locked .build-item-icon {
+  color: #aab6a0;
+  background: rgba(255, 255, 255, 0.05);
+}
+.build-item.locked:hover { border-color: rgba(210, 222, 198, 0.34); }
+.mini-tag.locked-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-color: rgba(255, 179, 71, 0.35);
+  background: rgba(255, 179, 71, 0.1);
+  color: #ffd79a;
+}
+.battle-research-row { align-items: center; }
+.battle-research-row .research-text { flex: 1 1 auto; min-width: 0; }
+.research-dot.unaffordable { background: #6b7462; }
+.battle-research-btn { flex: 0 0 auto; white-space: nowrap; }
+.battle-locked-list {
+  margin-top: 8px;
+  padding: 7px 10px;
+  border: 1px solid rgba(210, 222, 198, 0.1);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.02);
+  font-size: 11px;
+  color: var(--text-2);
+}
+.battle-locked-list summary { cursor: pointer; font-weight: 600; color: #cfdcc2; }
+.battle-locked-list ul {
+  margin: 7px 0 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  line-height: 1.45;
+}
+.battle-locked-list em { color: var(--muted); font-style: normal; }
+/* Missile Command (Base panel) */
+.missile-command-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+  margin: 9px 0;
+}
+.missile-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px;
+  border: 1px solid rgba(210, 222, 198, 0.12);
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.025);
+}
+.missile-card-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.missile-card-head b { font-size: 12px; color: #f0f6e9; }
+.missile-card-head span { font-family: var(--font-mono); font-size: 10.5px; color: #ffd79a; }
+.missile-card .stat-row { margin: 0; }
+.missile-card .stat-row b { font-size: 12px; }
+@media (max-width: 640px) {
+  .missile-command-grid { grid-template-columns: 1fr; }
+}

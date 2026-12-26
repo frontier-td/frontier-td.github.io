@@ -1,0 +1,23 @@
+{
+  "id": "core:unlock-trap-tar_pit",
+  "kind": "stage",
+  "name": "Tar Pit Trap",
+  "description": "Trap unlock: lay Tar Pit on open cells in any match. Sticky tar that halves the speed of ground vehicles. Cost £30.",
+  "icon": "trap",
+  "category": "Traps",
+  "cost": 0,
+  "creditCost": 60,
+  "unlocks": [
+    "trap:tar_pit"
+  ],
+  "effects": [],
+  "positionHint": {
+    "preferredDirection": 0.05,
+    "preferredBranch": "traps-tar_pit",
+    "priority": 0
+  },
+  "prerequisites": [
+    "core:unlock-trap-roadway"
+  ],
+  "assets": {}
+}

@@ -115,6 +115,8 @@ export interface PlayerCardStats {
   defeats: number;
   playTimeSec: number;
   achievements: number;
+  /** Persistent research stage ids unlocked by this player (omitted by legacy clients). */
+  unlockedResearch?: string[];
 }
 
 export interface PlayerCardInfo {
@@ -435,6 +437,15 @@ export function createDefaultPlayerCard(username = 'DemoPlayer', stats?: Partial
       defeats: nonNegInt(s.defeats),
       playTimeSec: nonNegInt(s.playTimeSec),
       achievements: nonNegInt(s.achievements),
+      ...(Array.isArray(s.unlockedResearch)
+        ? {
+            unlockedResearch: s.unlockedResearch
+              .filter((id): id is string => typeof id === 'string')
+              .map((id) => id.trim().slice(0, 160))
+              .filter(Boolean)
+              .slice(0, 500),
+          }
+        : {}),
     },
   };
 }
@@ -460,6 +471,7 @@ export function sanitizePlayerCard(raw: unknown, fallbackName = 'Player'): Playe
     defeats: typeof rawStats.defeats === 'number' ? rawStats.defeats : 0,
     playTimeSec: typeof rawStats.playTimeSec === 'number' ? rawStats.playTimeSec : 0,
     achievements: typeof rawStats.achievements === 'number' ? rawStats.achievements : 0,
+    ...(Array.isArray(rawStats.unlockedResearch) ? { unlockedResearch: rawStats.unlockedResearch as string[] } : {}),
   });
   return {
     ...base,

@@ -32,6 +32,11 @@ export type PlayerAction =
   | { type: 'upgradeRoadway'; id: number }
   | { type: 'upgradeTeleporter'; id: number }
   | { type: 'upgradeMiner'; id: number }
+  | { type: 'prestigeMiner'; id: number }
+  | { type: 'unlockResearch'; stageId: string }
+  | { type: 'upgradeMissileSilo' }
+  | { type: 'upgradeSam' }
+  | { type: 'launchMissileStrike'; targetId: number; count: number }
   | { type: 'setTeleportReceiver'; id: number; receiverId: number | null }
   | { type: 'setTeleportRule'; id: number; enemyType: string; receiverId: number | null }
   | { type: 'setTurretAmmo'; id: number; ammoId: string }
@@ -59,6 +64,19 @@ export interface ActionResult {
   unlockedNow?: boolean;
   radius?: number;
   upkeep?: number;
+  stageId?: string;
+  name?: string;
+  level?: number;
+  missiles?: number;
+  interceptors?: number;
+  salvo?: number;
+  intercepted?: number;
+  leaked?: number;
+  destroyed?: boolean;
+  targetName?: string;
+  prestige?: number;
+  // Note: `damage` was already declared below for structure/combat actions.
+  damage?: number;
 }
 
 export interface ActionTarget {
@@ -73,6 +91,11 @@ export interface ActionTarget {
   upgradeRoadway(id: number): ActionResult;
   upgradeTeleporter(id: number): ActionResult;
   upgradeMiner(id: number): ActionResult;
+  prestigeMiner(id: number): ActionResult;
+  unlockResearchStage(stageId: string): { ok: boolean; reason?: string; cost?: number; name?: string };
+  upgradeMissileSilo(): ActionResult;
+  upgradeSam(): ActionResult;
+  launchMissileStrike(targetId: number, count: number): ActionResult;
   setTeleportReceiver(id: number, receiverId: number | null): ActionResult;
   setTeleportRule(id: number, enemyType: string, receiverId: number | null): ActionResult;
   setTurretAmmo(id: number, ammoId: string): ActionResult;
@@ -114,6 +137,18 @@ export function applyAction(target: ActionTarget, action: PlayerAction): ActionR
       return target.upgradeTeleporter(action.id);
     case 'upgradeMiner':
       return target.upgradeMiner(action.id);
+    case 'prestigeMiner':
+      return target.prestigeMiner(action.id);
+    case 'unlockResearch': {
+      const res = target.unlockResearchStage(action.stageId);
+      return { ...res, ...(res.ok ? { stageId: action.stageId } : {}) };
+    }
+    case 'upgradeMissileSilo':
+      return target.upgradeMissileSilo();
+    case 'upgradeSam':
+      return target.upgradeSam();
+    case 'launchMissileStrike':
+      return target.launchMissileStrike(action.targetId, action.count);
     case 'setTeleportReceiver':
       return target.setTeleportReceiver(action.id, action.receiverId);
     case 'setTeleportRule':
@@ -314,6 +349,24 @@ export function sanitizeAction(raw: unknown): PlayerAction | null {
   if (t === 'unmountWallWeapon') {
     const wallId = sanitizeId(raw.wallId);
     return wallId === null ? null : { type: 'unmountWallWeapon', wallId };
+  }
+  if (t === 'prestigeMiner') {
+    const id = sanitizeId(raw.id);
+    return id === null ? null : { type: 'prestigeMiner', id };
+  }
+  if (t === 'unlockResearch') {
+    // Research stage ids are namespaced content ids such as `core:unlock-autocannon`.
+    const stageId = asString(raw.stageId, 120);
+    if (!stageId || !/^[a-z0-9-]+:[a-z0-9-]+$/i.test(stageId)) return null;
+    return { type: 'unlockResearch', stageId };
+  }
+  if (t === 'upgradeMissileSilo' || t === 'upgradeSam') {
+    return { type: t };
+  }
+  if (t === 'launchMissileStrike') {
+    const targetId = sanitizeId(raw.targetId);
+    const count = asInt(raw.count, 1, 64);
+    return targetId === null || count === null ? null : { type: 'launchMissileStrike', targetId, count };
   }
   if (t === 'repairBase' || t === 'exploreFurther' || t === 'buildAircraft' || t === 'startWave' || t === 'clearFocus') {
     return { type: t };

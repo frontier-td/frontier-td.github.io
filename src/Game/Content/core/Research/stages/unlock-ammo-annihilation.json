@@ -1,0 +1,23 @@
+{
+  "id": "core:unlock-ammo-annihilation",
+  "kind": "stage",
+  "name": "Annihilation Rounds Ammo",
+  "description": "Ammunition research (fantasy ammunition): Extremely expensive unstable rounds with devastating area damage.",
+  "icon": "projectile",
+  "category": "Weapons & Projectiles",
+  "cost": 4,
+  "creditCost": 2200,
+  "unlocks": [
+    "ammo:annihilation"
+  ],
+  "effects": [],
+  "positionHint": {
+    "preferredDirection": -0.1,
+    "preferredBranch": "ammo-2",
+    "priority": 0
+  },
+  "prerequisites": [
+    "core:unlock-ammo-singularity"
+  ],
+  "assets": {}
+}

@@ -594,6 +594,16 @@ export class GameRoom {
     if (mode !== 'solo') {
       const roster = Array.from(this.players.values()).map((p) => ({ id: p.id, name: p.card.username }));
       sim.setupMultiplayerMode(mode, roster);
+      // Each player's persistent research unlocks gate what they can build. Cards from
+      // legacy clients omit unlockedResearch; those players keep all-unlocked fallback.
+      for (const p of this.players.values()) {
+        const stages = p.card.stats.unlockedResearch;
+        if (Array.isArray(stages)) sim.setPlayerResearchStages(p.id, stages);
+      }
+    } else {
+      const host = this.hostId ? this.players.get(this.hostId) : undefined;
+      const stages = host?.card.stats.unlockedResearch;
+      if (Array.isArray(stages)) sim.setPlayerResearchStages(null, stages);
     }
     this.sim = sim;
     this.phase = 'playing';

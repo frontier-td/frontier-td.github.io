@@ -1,0 +1,23 @@
+{
+  "id": "core:unlock-ammo-hollow_point",
+  "kind": "stage",
+  "name": "Hollow Point Ammo",
+  "description": "Ammunition research (conventional ammunition): Expanding rounds deal bonus damage to lightly armoured targets.",
+  "icon": "projectile",
+  "category": "Weapons & Projectiles",
+  "cost": 0,
+  "creditCost": 140,
+  "unlocks": [
+    "ammo:hollow_point"
+  ],
+  "effects": [],
+  "positionHint": {
+    "preferredDirection": -0.1,
+    "preferredBranch": "ammo-0",
+    "priority": 0
+  },
+  "prerequisites": [
+    "core:unlock-ammo-armor_piercing"
+  ],
+  "assets": {}
+}

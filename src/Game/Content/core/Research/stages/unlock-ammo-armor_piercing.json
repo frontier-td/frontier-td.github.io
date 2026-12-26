@@ -1,0 +1,23 @@
+{
+  "id": "core:unlock-ammo-armor_piercing",
+  "kind": "stage",
+  "name": "Armour Piercing Ammo",
+  "description": "Ammunition research (conventional ammunition): Tungsten-cored penetrators trade a little raw damage for +0.30 armour penetration.",
+  "icon": "projectile",
+  "category": "Weapons & Projectiles",
+  "cost": 0,
+  "creditCost": 140,
+  "unlocks": [
+    "ammo:armor_piercing"
+  ],
+  "effects": [],
+  "positionHint": {
+    "preferredDirection": -0.1,
+    "preferredBranch": "ammo-0",
+    "priority": 0
+  },
+  "prerequisites": [
+    "core:unlock-ammo-tracer"
+  ],
+  "assets": {}
+}

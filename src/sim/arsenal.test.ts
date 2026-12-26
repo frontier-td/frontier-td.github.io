@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { Simulation, FIXED_DT } from './simulation';
 import {
   AMMUNITION, AMMUNITION_LIST, DEFENSE_DEFS, TERRAIN_DEFS, UPGRADE_DEFS, UPGRADE_ORDER, WEAPON_AMMO,
-  ammoPrerequisites, ammoUnlockChain, ammoUnlockState, compatibleAmmoFor, upgradeCostFor, defenseStats, wallUpgradeQuote,
+  ammoPrerequisites, ammoUnlockChain, compatibleAmmoFor, upgradeCostFor, defenseStats, wallUpgradeQuote,
 } from './arsenal';
 import { WEAPONS, computeTurretStats, emptyUpgrades } from './content';
 import { applyAction } from '../multiplayer/actions';
@@ -145,7 +145,7 @@ describe('advanced arsenal data', () => {
 });
 
 describe('ammunition gameplay in simulation', () => {
-  it('charges one-time unlock costs sequentially, enforces compatibility, and switches ammo without per-shot fees', () => {
+  it('gates ammunition behind research, keeps switching free, and enforces compatibility', () => {
     const s = sim();
     const t = placeTurret(s, 2, 0, 'autocannon');
     const weapon = WEAPONS.autocannon;
@@ -153,54 +153,51 @@ describe('ammunition gameplay in simulation', () => {
     expect(chain[0]).toBe('standard');
     const incendiaryIdx = chain.indexOf('incendiary');
     expect(incendiaryIdx).toBeGreaterThan(1);
-    // Every tier has a prerequisite chain and is available from wave 1 (no wave gate).
+    // Every tier has a prerequisite chain recorded for UI/ordering.
     const prereqs = ammoPrerequisites(weapon.id, weapon.family);
     expect(prereqs[chain[1]]).toBe('standard');
     expect(prereqs[chain[2]]).toBe(chain[1]);
-    expect(ammoUnlockState(weapon.id, weapon.family, ['standard'], chain[1]).ok).toBe(true);
-    expect(ammoUnlockState(weapon.id, weapon.family, ['standard'], chain[2]).ok).toBe(false);
-    const credits = s.credits;
-    // Standard is equipped by default and free.
+    // Legacy/sandbox simulation without research configuration has everything unlocked (existing saves/tests).
     expect(s.getTurretAmmoInfo(t.id)?.equipped).toBe('standard');
     expect(s.getTurretAmmoInfo(t.id)?.prerequisites['incendiary']).toBe(chain[incendiaryIdx - 1]);
+    expect(s.setTurretAmmo(t.id, 'standard').ok).toBe(true);
+    const creditsBefore = s.credits;
     // Incompatible ammunition fails without charging.
     const bad = s.setTurretAmmo(t.id, 'frost_nova');
     expect(bad.ok).toBe(false);
-    expect(s.credits).toBe(credits);
-    // Skipping ahead in the chain is refused without charging anything.
-    const skip = s.setTurretAmmo(t.id, 'incendiary');
-    expect(skip.ok).toBe(false);
-    expect(skip.reason).toMatch(/sequence|first/i);
-    expect(s.credits).toBe(credits);
-    // Unlock the chain in order (can be done before wave 1).
-    let expectedSpend = 0;
-    for (const id of chain.slice(1, incendiaryIdx + 1)) {
-      expectedSpend += AMMUNITION[id].unlockCost;
-      const step = s.setTurretAmmo(t.id, id);
-      expect(step.ok, step.reason).toBe(true);
-      expect(step.unlockedNow).toBe(true);
-      expect(s.credits).toBe(credits - expectedSpend);
+    expect(s.credits).toBe(creditsBefore);
+
+    // Research-gated player: only standard ammo works until the matching stage is researched.
+    const g = sim();
+    g.setPlayerResearchStages(null, ['core:unlock-autocannon']);
+    const gt = placeTurret(g, 2, 0, 'autocannon');
+    const credits = g.credits;
+    const info0 = g.getTurretAmmoInfo(gt.id)!;
+    expect(info0.unlocked).toEqual(['standard']);
+    const locked = g.setTurretAmmo(gt.id, 'incendiary');
+    expect(locked.ok).toBe(false);
+    expect(locked.reason).toMatch(/Locked.*research/i);
+    expect(g.credits).toBe(credits);
+    // Buying the research stage unlocks it for every compatible turret, with no extra per-turret fee.
+    const stage = g.getPlayerResearchStages(null)!;
+    // Research chain: tracer → armour piercing → hollow point → incendiary (each requires the previous).
+    const order = ['tracer', 'armor_piercing', 'hollow_point', 'incendiary'];
+    const stageIds = order.map((id) => `core:unlock-ammo-${id}`);
+    expect(g.unlockResearchStage(stageIds[3]).ok).toBe(false); // prerequisite not yet researched
+    for (const id of stageIds) {
+      const res = g.unlockResearchStage(id);
+      expect(res.ok, res.reason).toBe(true);
     }
-    const firstAfter = s.credits;
-    // Switching away and back is free.
-    expect(s.setTurretAmmo(t.id, 'standard').ok).toBe(true);
-    expect(s.setTurretAmmo(t.id, 'incendiary').ok).toBe(true);
-    expect(t.config.ammoId).toBe('incendiary');
-    expect(s.credits).toBe(firstAfter);
-    expect(t.ammoUnlocked).toEqual(expect.arrayContaining(['standard', ...chain.slice(1, incendiaryIdx + 1)]));
-    // The next tier unlocks once its prerequisite is present.
-    const nextAmmo = chain[incendiaryIdx + 1];
-    if (nextAmmo) {
-      const next = s.setTurretAmmo(t.id, nextAmmo);
-      expect(next.ok, next.reason).toBe(true);
-      expect(s.credits).toBe(firstAfter - AMMUNITION[nextAmmo].unlockCost);
-    }
-    // Incompatible round for railcannon fails without charging.
-    const rail = placeTurret(s, 3, 2, 'railcannon');
-    const creditsBeforeBadRail = s.credits;
-    const badRail = s.setTurretAmmo(rail.id, 'frost_nova');
-    expect(badRail.ok).toBe(false);
-    expect(s.credits).toBe(creditsBeforeBadRail);
+    g.setPlayerResearchStages(null, [...stage, ...stageIds]);
+    expect(g.getTurretAmmoInfo(gt.id)!.unlocked).toEqual(expect.arrayContaining(['standard', 'tracer', 'armor_piercing', 'hollow_point', 'incendiary']));
+    const creditsAfterResearch = g.credits;
+    expect(g.setTurretAmmo(gt.id, 'incendiary').ok).toBe(true);
+    expect(gt.config.ammoId).toBe('incendiary');
+    expect(g.setTurretAmmo(gt.id, 'standard').ok).toBe(true);
+    expect(g.setTurretAmmo(gt.id, 'incendiary').ok).toBe(true);
+    // Equipping and switching researched rounds is free.
+    expect(g.credits).toBe(creditsAfterResearch);
+    expect(g.setTurretAmmo(gt.id, 'frost_nova').ok).toBe(false);
   });
 
   it('implements conventional ammunition characteristics: AP, hollow point, explosive splash, fragmentation, tracer and AP-E', () => {

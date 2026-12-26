@@ -32,6 +32,12 @@ const ICON_GLYPHS: Record<string, string> = {
   flask: '⚗',
   research: '⚗',
   shield: '⬢',
+  radiation: '☢',
+  saw: '✹',
+  wind: '➤',
+  gate: 'ϟ',
+  void: '◉',
+  portal: '◈',
 };
 
 function stageGlyph(stage: ResearchStageDef): string {
@@ -631,6 +637,10 @@ export function ResearchScreen({ onBackToPlay }: ResearchScreenProps) {
                   <dd>{selected.cost === 0 ? 'Free' : `${selected.cost} RP`}</dd>
                 </div>
                 <div>
+                  <dt>In-battle unlock</dt>
+                  <dd>{researchManager.getCreditCost(selected) === 0 ? 'Free' : `£${researchManager.getCreditCost(selected)}`}</dd>
+                </div>
+                <div>
                   <dt>Origin</dt>
                   <dd>{originLabel(selected)}</dd>
                 </div>
@@ -638,6 +648,13 @@ export function ResearchScreen({ onBackToPlay }: ResearchScreenProps) {
 
               <div className="rt-section">
                 <h3>Effects</h3>
+                {(selected.unlocks?.length ?? 0) > 0 && (
+                  <ul className="rt-effects rt-unlocks">
+                    {researchManager.getUnlockLabels(selected).map((label, i) => (
+                      <li key={`${label}-${i}`}><b>Unlocks:</b> {label}</li>
+                    ))}
+                  </ul>
+                )}
                 {selected.effects.length === 0 ? (
                   <p className="rt-muted">This stage has no passive modifiers.</p>
                 ) : (

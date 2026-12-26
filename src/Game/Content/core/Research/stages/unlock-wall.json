@@ -1,0 +1,21 @@
+{
+  "id": "core:unlock-wall",
+  "kind": "stage",
+  "name": "Fortified Walls",
+  "description": "Unlock wall construction: shape enemy routes and mount weapons on upgraded walls. Walls cost £40 per cell and can be fortified indefinitely.",
+  "icon": "wall",
+  "category": "Defences",
+  "cost": 0,
+  "creditCost": 40,
+  "unlocks": [
+    "structure:wall"
+  ],
+  "effects": [],
+  "positionHint": {
+    "preferredDirection": 0.1,
+    "preferredBranch": "defences-root",
+    "priority": 0
+  },
+  "prerequisites": [],
+  "assets": {}
+}

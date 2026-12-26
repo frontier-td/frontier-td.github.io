@@ -1378,3 +1378,69 @@ describe('shared auto-next wave in multiplayer', () => {
     expect(room.sim.waveActive).toBe(false);
   });
 });
+
+describe('multiplayer research gating', () => {
+  it('propagates each player card’s unlockedResearch into the authoritative simulation and persists in-match unlocks for that player only', () => {
+    const manager = new RoomManager({ snapshotRateHz: 20, now: () => 1000 });
+    const withStages = (name: string, stages: string[]): PlayerCardInfo => {
+      const base = cardFor(name, 5);
+      return sanitizePlayerCard({ ...base, stats: { ...base.stats, unlockedResearch: stages } });
+    };
+    const hostCard = withStages('Host', ['core:unlock-wall', 'core:unlock-autocannon']);
+    const guestCard = withStages('Guest', ['core:unlock-wall', 'core:unlock-autocannon']);
+    expect(guestCard.stats.unlockedResearch).toEqual(['core:unlock-wall', 'core:unlock-autocannon']);
+    // Legacy cards without unlockedResearch stay unchanged (all-unlocked fallback for old clients/tests).
+    expect('unlockedResearch' in cardFor('Legacy', 2).stats).toBe(false);
+
+    const created = manager.connect({ id: 'host', send: () => undefined }, {
+      type: 'join',
+      version: PROTOCOL_VERSION,
+      create: { rules: rules({ gameMode: 'pvp', startingCredits: 2000 }) },
+      player: { name: 'Host', card: hostCard },
+    });
+    expect(created.ok).toBe(true);
+    const room = created.room!;
+    expect(manager.connect({ id: 'guest', send: () => undefined }, {
+      type: 'join', version: PROTOCOL_VERSION, roomId: room.id, player: { name: 'Guest', card: guestCard },
+    }).ok).toBe(true);
+    room.setReadyFrom('guest', true);
+    expect(room.startGameFrom('host')).toBe(true);
+    expect(room.phase).toBe('playing');
+    expect(room.sim.modeState?.mode).toBe('pvp');
+    expect(room.sim.getPlayerResearchStages('host')).toEqual(['core:unlock-wall', 'core:unlock-autocannon']);
+    expect(room.sim.getPlayerResearchStages('guest')).toEqual(['core:unlock-wall', 'core:unlock-autocannon']);
+
+    // Guest cannot place a locked turret; the rejection is a research lock, not a territory/credit error.
+    const locked = room.applyActionFrom('guest', 1, {
+      type: 'placeStructure', kind: 'turret', x: 0, y: 0,
+      config: { frameId: 'sentry', weaponId: 'railcannon', modifierId: 'none', policy: 'closest' },
+    });
+    expect(locked.ok).toBe(false);
+    expect(locked.reason).toMatch(/Locked — research/i);
+
+    // Guest buys Flamethrower research with in-match credits; only Guest's unlock set changes.
+    const creditsBefore = room.sim.walletOf('guest');
+    const bought = room.applyActionFrom('guest', 2, { type: 'unlockResearch', stageId: 'core:unlock-flamethrower' });
+    expect(bought.ok, bought.reason).toBe(true);
+    expect(bought.cost).toBe(180);
+    expect(room.sim.walletOf('guest')).toBe(creditsBefore - 180);
+    expect(room.sim.getPlayerResearchStages('guest')).toContain('core:unlock-flamethrower');
+    expect(room.sim.getPlayerResearchStages('host')).not.toContain('core:unlock-flamethrower');
+    // Duplicate and prerequisite failures are rejected without charging credits.
+    const guestCredits = room.sim.walletOf('guest');
+    expect(room.applyActionFrom('guest', 3, { type: 'unlockResearch', stageId: 'core:unlock-railcannon' }).ok).toBe(false);
+    expect(room.sim.walletOf('guest')).toBe(guestCredits);
+    // Host still cannot use Flamethrower; guest's research lock is cleared for it.
+    const hostLocked = room.applyActionFrom('host', 4, {
+      type: 'placeStructure', kind: 'turret', x: 0, y: 0,
+      config: { frameId: 'sentry', weaponId: 'flamethrower', modifierId: 'none', policy: 'closest' },
+    });
+    expect(hostLocked.ok).toBe(false);
+    expect(hostLocked.reason).toMatch(/Locked — research/i);
+    const guestUnlocked = room.applyActionFrom('guest', 5, {
+      type: 'placeStructure', kind: 'turret', x: 0, y: 0,
+      config: { frameId: 'sentry', weaponId: 'flamethrower', modifierId: 'none', policy: 'closest' },
+    });
+    expect(guestUnlocked.reason ?? '').not.toMatch(/Locked — research/i);
+  });
+});

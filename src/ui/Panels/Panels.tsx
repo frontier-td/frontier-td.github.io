@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { UpgradeStat } from '../../sim/types';
 import { POLICY_OPTIONS, TRAP_DEFS, WEAPONS, turretCost } from '../../sim/content';
 import { AMMUNITION, DEFENSE_DEFS, UPGRADE_DEFS, UPGRADE_ORDER, WALL_MOUNTABLE_WEAPONS, safeUpgradeLevel } from '../../sim/arsenal';
@@ -242,6 +243,7 @@ interface StructurePanelProps {
   info: StructurePanelInfo;
   credits: number;
   towerCostMult: number;
+  wave: number;
   waveActive: boolean;
   onClose: () => void;
   onSetPolicy: (id: number, policy: TurretPanelInfo['policy']) => void;
@@ -254,6 +256,8 @@ interface StructurePanelProps {
   onUpgradeTrap: (id: number) => void;
   onUpgradeTeleporter: (id: number) => void;
   onUpgradeMiner: (id: number) => void;
+  onPrestigeMiner: (id: number) => void;
+  onLaunchMissileStrike: (targetId: number, count: number) => void;
   onSetTeleportReceiver: (id: number, receiverId: number | null) => void;
   onSetTeleportRule: (id: number, enemyType: string, receiverId: number | null) => void;
   onSell: (id: number) => void;
@@ -349,7 +353,7 @@ function TurretDetails({
         <span className="ammo-swatch" style={{ background: equippedAmmo.color, boxShadow: `0 0 8px ${equippedAmmo.trailColor}` }} aria-hidden="true" />
         <div>
           <b>Equipped: {equippedAmmo.name}</b>
-          <em>{equippedAmmo.category} · one-time unlock, no cost per shot</em>
+          <em>{equippedAmmo.category} · researched · no cost per shot</em>
         </div>
       </div>
 
@@ -382,14 +386,10 @@ function TurretDetails({
             if (!a) return null;
             const unlocked = t.ammo.unlocked.includes(id);
             const equipped = t.ammo.equipped === id;
-            const cost = a.unlockCost;
-            const prereq = t.ammo.prerequisites?.[id] ?? null;
-            const blockedBy = !unlocked && prereq && !t.ammo.unlocked.includes(prereq) ? prereq : null;
-            const cannotAfford = !unlocked && !blockedBy && credits < cost;
-            const prereqName = blockedBy ? AMMUNITION[blockedBy]?.name ?? blockedBy : null;
+            const locked = !unlocked;
             const effects = ammoEffectsSummary(id);
             return (
-              <div className={`ammo-row cat-${a.category} ${equipped ? 'equipped' : ''} ${blockedBy ? 'blocked' : ''}`} key={id}>
+              <div className={`ammo-row cat-${a.category} ${equipped ? 'equipped' : ''} ${locked ? 'blocked' : ''}`} key={id}>
                 <div className="ammo-visual" aria-hidden="true">
                   <span style={{ background: `linear-gradient(90deg, ${a.color}, ${a.altColor ?? a.trailColor})`, boxShadow: a.glow ? `0 0 10px ${a.trailColor}` : 'none' }} />
                 </div>
@@ -397,22 +397,22 @@ function TurretDetails({
                   <b>{a.name} <em>{a.category}</em></b>
                   <p>{a.description}</p>
                   {effects && <small>{effects}</small>}
-                  {prereqName && <small className="ammo-prereq">Requires {prereqName} first</small>}
+                  {locked && <small className="ammo-prereq">Research required — unlock {a.name} in the Research panel (R)</small>}
                 </div>
                 <button
                   type="button"
                   className={`btn ${equipped ? 'ghost' : 'secondary'} small ammo-btn`}
-                  disabled={equipped || cannotAfford || Boolean(blockedBy)}
-                  title={equipped ? 'Equipped' : blockedBy ? `Unlock ${prereqName} first — ammunition unlocks in sequence` : cannotAfford ? `Need ${formatCredits(cost - credits)} more to unlock` : unlocked ? 'Equip this ammunition' : `One-time unlock: ${formatCredits(cost)}`}
+                  disabled={equipped || locked}
+                  title={equipped ? 'Equipped' : locked ? `Locked — research ${a.name} ammunition in Research` : 'Equip this ammunition'}
                   onClick={() => onSetAmmo(t.id, id)}
                 >
-                  {equipped ? 'Equipped' : unlocked ? 'Equip' : blockedBy ? 'Locked' : cost > 0 ? `Unlock · ${formatCredits(cost)}` : 'Equip'}
+                  {equipped ? 'Equipped' : locked ? 'Locked' : 'Equip'}
                 </button>
               </div>
             );
           })}
         </div>
-        <p className="field-help">Available from wave 1. Ammunition unlocks in sequence for each weapon — unlock the previous round first. Each unlock is a one-time cost; there is no per-shot charge and switching between unlocked types is free.</p>
+        <p className="field-help">Ammunition types unlock permanently through Research — they are shared by every weapon that can fire them and persist across sessions. Equipping and switching researched rounds is free; there is no per-shot charge.</p>
       </section>
 
       {/* ---- Unlimited progressive upgrades ---- */}
@@ -555,6 +555,7 @@ export function StructurePanel({
   info,
   credits,
   towerCostMult,
+  wave,
   waveActive,
   onClose,
   onSetPolicy,
@@ -567,6 +568,8 @@ export function StructurePanel({
   onUpgradeTrap,
   onUpgradeTeleporter,
   onUpgradeMiner,
+  onPrestigeMiner,
+  onLaunchMissileStrike,
   onSetTeleportReceiver,
   onSetTeleportRule,
   onSell,
@@ -575,6 +578,7 @@ export function StructurePanel({
   onOpenWorkshop,
   onOpenMenu,
 }: StructurePanelProps) {
+  const [salvoCount, setSalvoCount] = useState(1);
   const ratio = info.maxHp > 0 ? info.hp / info.maxHp : 0;
   const roadway = info.roadway;
   let kicker = 'Structure';
@@ -607,8 +611,9 @@ export function StructurePanel({
     kicker = 'Teleport network';
     title = 'Receiver';
   } else if (info.kind === 'miner') {
-    kicker = 'Economy';
+    kicker = info.hostile ? 'Hostile economy' : 'Economy';
     title = 'Resource Miner';
+    infoTopic = info.hostile ? 'missiles' : 'deposits';
   } else if (info.kind === 'roadway') {
     const trap = TRAP_DEFS[roadway?.trapType ?? 'roadway'];
     kicker = trap.id === 'roadway' ? 'Trap · Upgradable' : 'Trap';
@@ -630,6 +635,12 @@ export function StructurePanel({
         <div className="context-title">
           <p className="context-kicker">{kicker}</p>
           <h2>{title}</h2>
+          {info.ownerName && (
+            <p className={`context-owner ${info.hostile ? 'hostile' : ''}`}>
+              {info.hostile ? 'Enemy' : 'Owner'}: <b>{info.ownerName}</b>
+              {info.teamName ? ` · ${info.teamName}` : ''}
+            </p>
+          )}
         </div>
         <div className="context-head-actions">
           {infoTopic && <InfoButton topic={infoTopic} label={`About ${title}`} />}
@@ -658,11 +669,18 @@ export function StructurePanel({
               <div><span>Next in</span><b>{Math.max(0, 5 - (roadway.springSinceLast ?? 0))}</b></div>
             </div>
           ) : (
-            <div className="stat-row three">
-              <div><span>Vehicles</span><b>{roadway.passes} <em>/ {roadway.trapType === 'roadway' ? roadway.threshold : '—'}</em></b></div>
-              <div><span>{roadway.trapType === 'roadway' ? 'Snapped' : 'Triggers'}</span><b>{roadway.snaps}</b></div>
-              <div><span>Neighbours</span><b>{roadway.chain}</b></div>
-            </div>
+            <>
+              <div className="stat-row three">
+                <div><span>Vehicles</span><b>{roadway.passes} <em>/ {roadway.trapType === 'roadway' ? roadway.threshold : '—'}</em></b></div>
+                <div><span>{roadway.trapType === 'roadway' ? 'Snapped' : 'Triggers'}</span><b>{roadway.snaps}</b></div>
+                <div><span>Stack penalty</span><b className={roadway.stackPenalty > 0 ? 'off' : ''}>+{roadway.stackPenalty}</b></div>
+              </div>
+              {roadway.trapType === 'roadway' && roadway.stackPenalty > 0 && (
+                <p className="field-help roadway-stack-note">
+                  <b>Stacked plates nerf:</b> {roadway.chain} adjacent + {roadway.proximity} nearby plate{roadway.proximity === 1 ? '' : 's'} add <b>+{roadway.stackPenalty}</b> to the vehicle threshold and <b>+{roadway.stackPenalty}s</b> to re-arm. Space roadways apart to avoid stacking penalties.
+                </p>
+              )}
+            </>
           )}
           <div className="info-box">
             <span className="section-label">
@@ -866,15 +884,68 @@ export function StructurePanel({
 
       {info.kind === 'miner' && info.miner && (() => {
         const m = info.miner;
+        const mt = info.missileTarget;
+        if (info.hostile) {
+          const maxSalvo = Math.max(0, mt?.attackerMissiles ?? 0);
+          const salvo = Math.max(1, Math.min(salvoCount, Math.max(1, maxSalvo)));
+          const attackerWins = Boolean(mt && mt.attackerSiloLevel > mt.defenderSamLevel);
+          return (
+            <>
+              <div className="stat-row three">
+                <div><span>Income</span><b className="credit">{formatCredits(m.rate)}/s</b></div>
+                <div><span>Level / prestige</span><b>{m.level}/{m.maxLevel} · P{m.prestige}</b></div>
+                <div><span>Extracted</span><b>{formatCredits(m.extracted)}</b></div>
+              </div>
+              <p className="field-help">
+                Enemy resource miner. Destroying it cuts the opposing {mt?.teamName ? 'team’s' : 'commander’s'} passive income. Missiles can only target miners — never bases.
+              </p>
+              {mt && (
+                <section className="upgrade-section missile-target-section" aria-label="Missile strike">
+                  <div className="section-line">
+                    <h3>Missile strike</h3>
+                    <span className="helper">Your silo Lv {mt.attackerSiloLevel} · Enemy SAM Lv {mt.defenderSamLevel}</span>
+                  </div>
+                  <div className="stat-row three">
+                    <div><span>Your missiles ready</span><b>{mt.attackerMissiles}</b></div>
+                    <div><span>Enemy interceptors</span><b>{mt.defenderInterceptors}</b></div>
+                    <div><span>Damage per hit</span><b>{formatNumber(mt.damagePerHit)}</b></div>
+                  </div>
+                  <p className="field-help">
+                    {mt.attackerSiloLevel < 1
+                      ? 'You have no Missile Silo yet. Build one in the Base panel → Missile Command.'
+                      : attackerWins
+                        ? `Your silo level (${mt.attackerSiloLevel}) is higher than the enemy SAM level (${mt.defenderSamLevel}): enemy interceptors cannot stop your missiles, but each counter still consumes one incoming missile.`
+                        : `Enemy SAM level (${mt.defenderSamLevel}) is equal to or higher than your silo level (${mt.attackerSiloLevel}): every enemy interceptor destroys one incoming missile.`}
+                  </p>
+                  {mt.canStrike ? (
+                    <>
+                      <div className="salvo-picker" role="group" aria-label="Salvo size">
+                        <button type="button" className="btn ghost small" onClick={() => setSalvoCount(Math.max(1, salvo - 1))} disabled={salvo <= 1} aria-label="Decrease salvo size">−</button>
+                        <span><b>{salvo}</b> missile{salvo === 1 ? '' : 's'}</span>
+                        <button type="button" className="btn ghost small" onClick={() => setSalvoCount(Math.min(maxSalvo, salvo + 1))} disabled={salvo >= maxSalvo} aria-label="Increase salvo size">+</button>
+                        <button type="button" className="btn danger small grow" onClick={() => onLaunchMissileStrike(info.id, salvo)}>Launch strike · {salvo}</button>
+                      </div>
+                      <p className="field-help">
+                        Each interceptor is matched one-for-one against an incoming missile; any missiles left over hit this miner for {formatNumber(mt.damagePerHit)} each.
+                      </p>
+                    </>
+                  ) : (
+                    <p className="field-help">{mt.reason ?? 'No strike available.'}</p>
+                  )}
+                </section>
+              )}
+            </>
+          );
+        }
         return (
           <>
             <div className="stat-row three">
               <div><span>Income</span><b className="credit">{formatCredits(m.rate)}/s</b></div>
               <div><span>Level</span><b>{m.level} / {m.maxLevel}</b></div>
-              <div><span>Extracted</span><b>{formatCredits(m.extracted)}</b></div>
+              <div><span>Prestige</span><b>Tier {m.prestige} / {m.maxPrestige}</b></div>
             </div>
             <p className="field-help">
-              {m.depositName} deposit · Income is banked continuously while the mission runs. Enemies within {m.aggroRange} grid squares divert from the base to attack this miner.
+              {m.depositName} deposit · Income is banked continuously while the mission runs. Base yield £{m.baseRate.toFixed(2)}/s × wave {m.waveMultiplier.toFixed(2)} = <b>£{m.rate.toFixed(2)}/s</b> at wave {wave}. Enemies within {m.aggroRange} grid squares divert from the base to attack this miner.
             </p>
             {m.threatsNear > 0 && (
               <div className="info-box miner-threat" role="status">
@@ -887,13 +958,13 @@ export function StructurePanel({
             <section className="upgrade-section" aria-label="Miner upgrades">
               <div className="section-line">
                 <h3>Extraction upgrade</h3>
-                <span className="helper">Level {m.level} / {m.maxLevel}</span>
+                <span className="helper">Level {m.level} / {m.maxLevel} · prestige ×{m.prestigeMultiplier.toFixed(1)}</span>
               </div>
               {m.upgradeCost !== null && m.nextRate !== null ? (
                 <div className="upgrade-row">
                   <div className="upgrade-name">
                     <b>Deeper Bore → Lv {m.level + 1}</b>
-                    <span className="upgrade-desc">Next: {formatCredits(m.nextRate)}/s (currently {formatCredits(m.rate)}/s) · +10% health</span>
+                    <span className="upgrade-desc">Next: {formatCredits(m.nextRate)}/s at wave {wave} (currently {formatCredits(m.rate)}/s) · +10% health</span>
                   </div>
                   <button
                     type="button"
@@ -905,9 +976,28 @@ export function StructurePanel({
                     Upgrade · {formatCredits(m.upgradeCost)}
                   </button>
                 </div>
+              ) : m.prestigeCost !== null ? (
+                <div className="upgrade-row prestige-row">
+                  <div className="upgrade-name">
+                    <b>Prestige promotion → Tier {m.prestige + 1}</b>
+                    <span className="upgrade-desc">
+                      Resets level to 0; raises the upgrade cap and multiplies base yield to ×{(m.prestigeMultiplier + 0.6).toFixed(1)} (starts at {formatCredits(m.nextPrestigeRate ?? 0)}/s at wave {wave}).
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn secondary small upgrade-btn"
+                    disabled={credits < m.prestigeCost}
+                    title={credits < m.prestigeCost ? `Need ${formatCredits(m.prestigeCost - credits)} more` : 'Promote this miner to the next prestige tier'}
+                    onClick={() => onPrestigeMiner(info.id)}
+                  >
+                    Prestige · {formatCredits(m.prestigeCost)}
+                  </button>
+                </div>
               ) : (
-                <p className="field-help">Maximum extraction level reached.</p>
+                <p className="field-help">Maximum extraction level and prestige tier reached.</p>
               )}
+              <p className="field-help">Yield scales with the current wave (×{m.waveMultiplier.toFixed(2)} now, capped at ×2.50 from wave 35) and your prestige tier, so a promoted miner keeps pace with late-wave costs without runaway income.</p>
             </section>
             <div className="panel-actions">
               {info.repairCost > 0 && (

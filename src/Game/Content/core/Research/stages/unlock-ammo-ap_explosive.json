@@ -1,0 +1,23 @@
+{
+  "id": "core:unlock-ammo-ap_explosive",
+  "kind": "stage",
+  "name": "AP Explosive Ammo",
+  "description": "Ammunition research (conventional ammunition): Combines improved armour penetration with a compact explosive charge.",
+  "icon": "projectile",
+  "category": "Weapons & Projectiles",
+  "cost": 2,
+  "creditCost": 260,
+  "unlocks": [
+    "ammo:ap_explosive"
+  ],
+  "effects": [],
+  "positionHint": {
+    "preferredDirection": -0.1,
+    "preferredBranch": "ammo-0",
+    "priority": 0
+  },
+  "prerequisites": [
+    "core:unlock-ammo-fragmentation"
+  ],
+  "assets": {}
+}

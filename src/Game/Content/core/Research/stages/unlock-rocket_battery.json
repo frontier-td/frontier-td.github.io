@@ -1,0 +1,23 @@
+{
+  "id": "core:unlock-rocket_battery",
+  "kind": "stage",
+  "name": "Rocket Battery",
+  "description": "Blueprint unlock: build the Rocket Battery in any match. Homing rockets that arc over walls and burst in a small blast. Reliable reach against clustered ground targets. Construction cost £150.",
+  "icon": "tower",
+  "category": "Towers",
+  "cost": 2,
+  "creditCost": 320,
+  "unlocks": [
+    "weapon:rocket_battery"
+  ],
+  "effects": [],
+  "positionHint": {
+    "preferredDirection": 0.15,
+    "preferredBranch": "weapon-rocket_battery",
+    "priority": 0
+  },
+  "prerequisites": [
+    "core:unlock-autocannon"
+  ],
+  "assets": {}
+}

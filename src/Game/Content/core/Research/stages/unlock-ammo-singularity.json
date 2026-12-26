@@ -1,0 +1,23 @@
+{
+  "id": "core:unlock-ammo-singularity",
+  "kind": "stage",
+  "name": "Singularity Rounds Ammo",
+  "description": "Ammunition research (fantasy ammunition): Implodes into a short-lived singularity that swallows weakened non-boss enemies.",
+  "icon": "projectile",
+  "category": "Weapons & Projectiles",
+  "cost": 3,
+  "creditCost": 1600,
+  "unlocks": [
+    "ammo:singularity"
+  ],
+  "effects": [],
+  "positionHint": {
+    "preferredDirection": -0.1,
+    "preferredBranch": "ammo-2",
+    "priority": 0
+  },
+  "prerequisites": [
+    "core:unlock-ammo-reality_fracture"
+  ],
+  "assets": {}
+}

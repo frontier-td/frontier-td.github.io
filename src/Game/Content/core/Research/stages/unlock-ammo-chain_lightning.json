@@ -1,0 +1,23 @@
+{
+  "id": "core:unlock-ammo-chain_lightning",
+  "kind": "stage",
+  "name": "Chain Lightning Ammo",
+  "description": "Ammunition research (fantasy ammunition): Lightning leaps between nearby enemies with high retention.",
+  "icon": "projectile",
+  "category": "Weapons & Projectiles",
+  "cost": 2,
+  "creditCost": 1000,
+  "unlocks": [
+    "ammo:chain_lightning"
+  ],
+  "effects": [],
+  "positionHint": {
+    "preferredDirection": -0.1,
+    "preferredBranch": "ammo-2",
+    "priority": 0
+  },
+  "prerequisites": [
+    "core:unlock-ammo-quantum"
+  ],
+  "assets": {}
+}

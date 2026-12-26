@@ -235,7 +235,12 @@ export interface ResearchStageDef extends EntityDef {
   kind: 'stage';
   icon: string;
   category: string;
+  /** Research-point cost when unlocked from the menu Research screen. */
   cost: number;
+  /** Optional credit cost to buy this unlock during a match (fallback: cost × 200). */
+  creditCost?: number;
+  /** Placement feature keys unlocked by this stage (e.g. `weapon:autocannon`, `ammo:tracer`). */
+  unlocks?: string[];
   prerequisites?: string[];
   effects: ResearchEffectDef[];
   positionHint?: ResearchPositionHintDef;

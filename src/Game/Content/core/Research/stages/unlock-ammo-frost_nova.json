@@ -1,0 +1,23 @@
+{
+  "id": "core:unlock-ammo-frost_nova",
+  "kind": "stage",
+  "name": "Frost Nova Ammo",
+  "description": "Ammunition research (fantasy ammunition): Impact expands into an icy field that chills or freezes enemies in radius.",
+  "icon": "projectile",
+  "category": "Weapons & Projectiles",
+  "cost": 3,
+  "creditCost": 1000,
+  "unlocks": [
+    "ammo:frost_nova"
+  ],
+  "effects": [],
+  "positionHint": {
+    "preferredDirection": -0.1,
+    "preferredBranch": "ammo-2",
+    "priority": 0
+  },
+  "prerequisites": [
+    "core:unlock-ammo-chain_lightning"
+  ],
+  "assets": {}
+}

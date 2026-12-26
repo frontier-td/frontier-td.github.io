@@ -267,6 +267,8 @@ function validateResearch(v: Validator, raw: Record<string, unknown>, kind: stri
     v.string(raw, 'icon', { minLength: 1, maxLength: 200 });
     v.string(raw, 'category', { minLength: 1, maxLength: 60 });
     v.number(raw, 'cost', { min: 0, max: 1000, integer: true });
+    v.number(raw, 'creditCost', { optional: true, min: 0, max: 1000000, integer: true });
+    v.stringArray(raw, 'unlocks', { optional: true, maxItems: 16 });
     v.stringArray(raw, 'prerequisites', { optional: true, maxItems: 32 });
     if (!Array.isArray(raw.effects)) {
       v.fail('effects', 'must be an array (may be empty)');

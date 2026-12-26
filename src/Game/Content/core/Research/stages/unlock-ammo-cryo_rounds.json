@@ -1,0 +1,21 @@
+{
+  "id": "core:unlock-ammo-cryo_rounds",
+  "kind": "stage",
+  "name": "Cryogenic Rounds Ammo",
+  "description": "Ammunition research (experimental ammunition): Freezing warheads chill targets and can briefly immobilise light vehicles.",
+  "icon": "projectile",
+  "category": "Weapons & Projectiles",
+  "cost": 1,
+  "creditCost": 360,
+  "unlocks": [
+    "ammo:cryo_rounds"
+  ],
+  "effects": [],
+  "positionHint": {
+    "preferredDirection": -0.1,
+    "preferredBranch": "ammo-1",
+    "priority": 0
+  },
+  "prerequisites": [],
+  "assets": {}
+}

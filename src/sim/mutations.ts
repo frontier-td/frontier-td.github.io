@@ -216,8 +216,9 @@ export function rollEnemyMutations(rng: MutationRng, wave: number, boss = false)
 
 /**
  * Adaptive enemy trait: a subset of enemies (and every boss) reads the battlefield
- * and deploys countermeasures — fast units launch rockets at Black Hole Towers,
- * and grounded units resist Electrical Gate shocks.
+ * and deploys countermeasures — voltage grounding against Electrical Gates.
+ * Every ground vehicle also jets out of Black Hole fields with escape rockets;
+ * intelligence scales escape strength and rocket reload speed.
  */
 export function rollEnemyAdaptive(rng: MutationRng, wave: number, boss = false): boolean {
   if (boss) return true;

@@ -2,7 +2,7 @@ import type { Policy, TurretConfig } from '../../sim/types';
 import { FRAMES, MODIFIERS, POLICY_OPTIONS, WEAPONS } from '../../sim/content';
 import type { Snapshot, SummaryInfo } from '../../session';
 import { formatCredits, formatDuration, formatNumber, formatPercent } from '../../engine/format';
-import { IconClose, IconCrosshair, IconPlay, IconSave, IconSkull, IconSoundOff, IconSoundOn, IconTurret } from '../common/icons';
+import { IconClose, IconCrosshair, IconLock, IconPlay, IconSave, IconSkull, IconSoundOff, IconSoundOn, IconTurret } from '../common/icons';
 
 // ---------------------------------------------------------------------------
 // Turret Workshop (advanced modular configuration)
@@ -27,7 +27,12 @@ export function TowerCreatorModal({ snap, onClose, onDraft, onConfirm }: TowerCr
   const weapon = WEAPONS[draft.weaponId];
   const modifier = MODIFIERS[draft.modifierId];
   const affordable = snap.credits >= cost;
-  const canDeploy = affordable && snap.status === 'playing';
+  const weaponLockStatus = (id: string) => snap.features?.[`weapon:${id}`];
+  const weaponLocked = (id: string) => {
+    const status = weaponLockStatus(id);
+    return Boolean(status && !status.unlocked);
+  };
+  const canDeploy = affordable && snap.status === 'playing' && !weaponLocked(draft.weaponId);
   // Hide air-capable weapons while the aircraft system is off; only ground weapons are offered.
   const visibleWeaponIds = WEAPON_IDS.filter((id) => snap.aircraftEnabled || !WEAPONS[id].airSpecialist);
 
@@ -79,12 +84,23 @@ export function TowerCreatorModal({ snap, onClose, onDraft, onConfirm }: TowerCr
                 {visibleWeaponIds.map((id) => {
                   const w = WEAPONS[id];
                   const active = draft.weaponId === id;
+                  const lockStatus = weaponLockStatus(id);
+                  const locked = weaponLocked(id);
                   return (
-                    <button key={id} type="button" className={`option-card weapon-${w.family} ${active ? 'active' : ''}`} aria-pressed={active} onClick={() => onDraft({ weaponId: id })}>
+                    <button
+                      key={id}
+                      type="button"
+                      className={`option-card weapon-${w.family} ${active ? 'active' : ''} ${locked ? 'locked' : ''}`}
+                      aria-pressed={active}
+                      disabled={locked}
+                      title={locked ? `Locked — research ${lockStatus?.stageName ?? w.name} in Research${lockStatus ? ` (${formatCredits(lockStatus.creditCost)})` : ''}` : undefined}
+                      onClick={() => onDraft({ weaponId: id })}
+                    >
                       <span className="option-top">
                         <b>{w.name}</b>
-                        <em>{formatCredits(w.cost)}</em>
+                        <em>{locked ? 'Locked' : formatCredits(w.cost)}</em>
                       </span>
+                      {locked && <span className="mini-tag locked-tag"><IconLock size={10} aria-hidden="true" /> Research {lockStatus?.stageName ?? w.name} to unlock</span>}
                       <span className="option-meta">
                         <span className={`tag tag-${w.family}`}>{w.family}</span> {w.techBand} · Damage {w.damage} · Rate {w.fireRate}/s · Range {w.range}
                         {w.splash > 0 ? ` · Blast ${w.splash}` : ''}

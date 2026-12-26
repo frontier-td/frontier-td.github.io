@@ -1,0 +1,23 @@
+{
+  "id": "core:unlock-lava_coater",
+  "kind": "stage",
+  "name": "Lava Coater",
+  "description": "Blueprint unlock: build the Lava Coater in any match. Lobs a glob of molten rock that splashes the target and nearby vehicles, coating them in lava for 16 damage/s over 5s on top of impact damage. Ground only. Construction cost £160.",
+  "icon": "tower",
+  "category": "Towers",
+  "cost": 1,
+  "creditCost": 240,
+  "unlocks": [
+    "weapon:lava_coater"
+  ],
+  "effects": [],
+  "positionHint": {
+    "preferredDirection": 0.15,
+    "preferredBranch": "weapon-lava_coater",
+    "priority": 0
+  },
+  "prerequisites": [
+    "core:unlock-flamethrower"
+  ],
+  "assets": {}
+}

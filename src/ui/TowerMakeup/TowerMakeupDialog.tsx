@@ -108,8 +108,7 @@ export function TowerMakeupDialog({ analysis, onClose }: TowerMakeupDialogProps)
             )}
             <p className="tm-adaptive-note">
               <b>Adaptive enemies encountered:</b> {formatNumber(adaptiveSeen)}
-              {adaptiveActive > 0 ? ` · ${adaptiveActive} active now` : ''}. Adaptive fast units rocket Black Hole Towers and escape gravity;
-              grounded units resist Electrical Gates. Watch for the Adaptive and Grounded tags in the enemy panel.
+              {adaptiveActive > 0 ? ` · ${adaptiveActive} active now` : ''}. Vehicles caught in Black Hole fields jet out with escape rockets (never firing at towers); high-speed crashes into barriers injure and daze them; grounded units resist Electrical Gates. Watch for the Adaptive and Grounded tags in the enemy panel.
             </p>
           </section>
         </div>

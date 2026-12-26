@@ -1,0 +1,23 @@
+{
+  "id": "core:unlock-ammo-quantum",
+  "kind": "stage",
+  "name": "Quantum Rounds Ammo",
+  "description": "Ammunition research (fantasy ammunition): Phased projectiles can pass through several targets in a line.",
+  "icon": "projectile",
+  "category": "Weapons & Projectiles",
+  "cost": 2,
+  "creditCost": 1000,
+  "unlocks": [
+    "ammo:quantum"
+  ],
+  "effects": [],
+  "positionHint": {
+    "preferredDirection": -0.1,
+    "preferredBranch": "ammo-2",
+    "priority": 0
+  },
+  "prerequisites": [
+    "core:unlock-ammo-void"
+  ],
+  "assets": {}
+}

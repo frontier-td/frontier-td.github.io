@@ -24,6 +24,7 @@ import type {
   ModifierId,
   Obstacle,
   PlayerAircraft,
+  PlayerMissileState,
   Projectile,
   ResourceType,
   RoadwayStructure,
@@ -59,6 +60,28 @@ import {
 import { MAX_MUTATIONS, mutationForDamageKind, rollEnemyAdaptive, rollEnemyMutations } from './mutations';
 import { enemyIntelligence, type EnemyIntelligence } from './intelligence';
 import {
+  ammoFeature,
+  defenseFeature,
+  getFeatureStage,
+  getResearchCreditCost,
+  getResearchStageById,
+  getUnlockedFeatures,
+  structureFeature,
+  terrainFeature,
+  trapFeature,
+  weaponFeature,
+} from '../Game/Progression/researchUnlocks';
+import {
+  createMissileState,
+  missileDamagePerHit,
+  missileProductionSeconds,
+  missileSiloUpgradeCost,
+  missileStockCap,
+  resolveMissileVolley,
+  samStockCap,
+  samUpgradeCost,
+} from './missiles';
+import {
   AIRCRAFT_CAPACITY,
   AIRCRAFT_COST,
   JET_ATTACK_INTERVAL,
@@ -79,7 +102,11 @@ import {
   MINER_COST,
   MINER_HP,
   MINER_MAX_LEVEL,
+  MINER_MAX_PRESTIGE,
+  minerPrestigeCost,
+  minerPrestigeMultiplier,
   minerUpgradeCost,
+  minerWaveMultiplier,
   minerYieldPerSec,
   TELEPORT_COOLDOWN,
   TELEPORT_HP,
@@ -139,7 +166,6 @@ import {
   AMMUNITION,
   ammoPrerequisites,
   ammoUnlockChain,
-  ammoUnlockState,
   DEFENSE_DEFS,
   STANDARD_AMMO,
   TERRAIN_DEFS,
@@ -171,6 +197,13 @@ const SPRING_TRAP_PITY = 5;
 const SPRING_TRAP_COOLDOWN = 1.4;
 const ENEMY_BARRICADE_MIN_WAVE = 2;
 const BARRICADE_MISSILE_WEAPONS = ['rocket_battery', 'plasma_mortar'];
+/** Rocket-escape bursts faster than this (tiles) that collide with a barrier/tower injure and daze the enemy. */
+const ROCKET_CRASH_SPEED_THRESHOLD = 1.6;
+const ROCKET_CRASH_BASE_DAMAGE = 22;
+const ROCKET_CRASH_DAMAGE_PER_SPEED = 16;
+const ROCKET_CRASH_DAZE_DURATION = 2.8;
+const ROCKET_CRASH_DAZE_SPEED_FACTOR = 0.55;
+const ROCKET_CRASH_DAZE_OUTGOING_FACTOR = 0.5;
 const BOSS_INNATE_MUTATIONS: Record<string, MutationId[]> = {
   frost_warden: ['cryo'],
   dune_tyrant: ['flame'],
@@ -249,6 +282,8 @@ interface DamageOptions {
   kind?: DamageKind;
   ammo?: AmmoDef;
   potency?: number;
+  /** Crash/impact damage that ignores mutation immunity (e.g. rocket-escape collisions). */
+  unavoidable?: boolean;
 }
 
 interface MinerRoute {
@@ -419,6 +454,14 @@ export class Simulation {
   private routeBudget = 2;
   /** Ephemeral approach routes for enemies within 5 cells of a resource miner. */
   private minerRoutes = new Map<number, MinerRoute>();
+  /**
+   * Unlocked research stage ids per player wallet key. A missing entry means
+   * "legacy/sandbox: everything unlocked" so unit tests and older saves keep
+   * working; configured players (local profile, multiplayer cards) are gated.
+   */
+  private researchStagesByPlayer = new Map<string, Set<string>>();
+  /** PvP / Team-vs-Team strategic missile silo and SAM state keyed by participant id. */
+  private missileStates = new Map<string, PlayerMissileState>();
   /**
    * Performance preference: maximum simultaneously active wave enemies (0 = unlimited).
    * Enforced by deferring new wave spawns, never by deleting enemies or skipping
@@ -619,6 +662,302 @@ export class Simulation {
     this.activePlayerId = playerId;
   }
 
+  /**
+   * Configures a player's persistent research unlocks for gating. Pass `null`
+   * stageIds to restore legacy/sandbox all-unlocked behaviour for that player.
+   */
+  setPlayerResearchStages(playerId: string | null, stageIds: readonly string[] | null): void {
+    const key = playerId ?? SOLO_WALLET;
+    if (stageIds === null) this.researchStagesByPlayer.delete(key);
+    else this.researchStagesByPlayer.set(key, new Set(stageIds));
+  }
+
+  /** Unlocked research stage ids for a player, or null when that player is in all-unlocked fallback mode. */
+  getPlayerResearchStages(playerId?: string | null): string[] | null {
+    const key = playerId ?? this.walletKey();
+    const set = this.researchStagesByPlayer.get(key);
+    return set ? [...set] : null;
+  }
+
+  /** Feature-gating helper for a specific player wallet key. */
+  private isFeatureUnlockedFor(key: string, feature: string): boolean {
+    if (!getFeatureStage(feature)) return true; // ungated core content or mod content
+    const stages = this.researchStagesByPlayer.get(key);
+    if (!stages) return true; // legacy / sandbox: everything unlocked
+    return getUnlockedFeatures(Array.from(stages)).has(feature);
+  }
+
+  /** True when the acting player has researched the feature (or gating is not configured). */
+  isFeatureUnlocked(feature: string): boolean {
+    return this.isFeatureUnlockedFor(this.walletKey(), feature);
+  }
+
+  private featureLockedReason(feature: string): string | null {
+    if (this.isFeatureUnlocked(feature)) return null;
+    const stage = getFeatureStage(feature);
+    return `Locked — research ${stage?.name ?? feature} in Research first`;
+  }
+
+  /** Feature key required to place a buildable structure, or null when it has no research gate. */
+  featureForBuildable(kind: BuildableKind, config?: TurretConfig, trapType?: TrapKind): string | null {
+    switch (kind) {
+      case 'wall':
+        return structureFeature('wall');
+      case 'airbase':
+        return structureFeature('airbase');
+      case 'runway':
+        return structureFeature('runway');
+      case 'miner':
+        return structureFeature('miner');
+      case 'teleporter':
+        return structureFeature('teleporter');
+      case 'receiver':
+        return structureFeature('receiver');
+      case 'roadway':
+        return trapFeature('roadway');
+      case 'trap':
+        return trapFeature(trapType ?? 'roadway');
+      case 'turret':
+        return config ? weaponFeature(config.weaponId) : null;
+      default:
+        return null;
+    }
+  }
+
+  /** Whether the acting player's research unlocks the given buildable. */
+  canResearchPlace(kind: BuildableKind, config?: TurretConfig, trapType?: TrapKind): boolean {
+    const feature = this.featureForBuildable(kind, config, trapType);
+    return !feature || this.isFeatureUnlocked(feature);
+  }
+
+  /**
+   * Buys a research stage with in-match credits for the acting player. The
+   * matching profile persistence happens in the session (local/host flow);
+   * the simulation owns prerequisite + credit validation and the unlock set.
+   */
+  unlockResearchStage(stageId: string): { ok: boolean; reason?: string; cost?: number; name?: string } {
+    const key = this.walletKey();
+    const stages = this.researchStagesByPlayer.get(key);
+    if (!stages) return { ok: false, reason: 'Research is already unlocked' };
+    const def = getResearchStageById(stageId);
+    if (!def) return { ok: false, reason: 'Unknown research stage' };
+    if (stages.has(def.id)) return { ok: false, reason: 'Already researched' };
+    const missing = (def.prerequisites ?? []).filter((p) => !stages.has(p));
+    if (missing.length > 0) {
+      const names = missing.map((id) => getResearchStageById(id)?.name ?? id).join(', ');
+      return { ok: false, reason: `Requires ${names} first` };
+    }
+    const cost = getResearchCreditCost(def);
+    if (this.credits < cost) return { ok: false, reason: `Insufficient credits — need £${cost}`, cost };
+    this.credits -= cost;
+    this.stats.creditsSpent += cost;
+    stages.add(def.id);
+    this.emit({ type: 'researchUnlock', stageId: def.id, name: def.name, playerId: key });
+    return { ok: true, cost, name: def.name };
+  }
+
+  // -------------------------------------------------------------------------
+  // PvP / Team-vs-Team strategic missiles (miners only) and SAM counters
+  // -------------------------------------------------------------------------
+
+  /** Strategic missiles are only active in divided PvP and Team-vs-Team matches. */
+  missileWarfareEnabled(): boolean {
+    const mode = this.modeState?.mode;
+    return mode === 'pvp' || mode === 'team-vs-team';
+  }
+
+  private ensureMissileState(playerId: string): PlayerMissileState {
+    let state = this.missileStates.get(playerId);
+    if (!state) {
+      state = createMissileState();
+      this.missileStates.set(playerId, state);
+    }
+    return state;
+  }
+
+  /** Read-only strategic state for a participant (defaults to the acting player). */
+  getMissileState(playerId?: string | null): PlayerMissileState {
+    const key = playerId ?? this.walletKey();
+    const state = this.missileStates.get(key);
+    return state ? { ...state } : createMissileState();
+  }
+
+  /** Defender team members whose pooled interceptors and best SAM level guard the miner. */
+  private samDefendersFor(target: Structure): ModeParticipant[] {
+    const state = this.modeState;
+    if (!state) return [];
+    if (state.mode === 'team-vs-team') {
+      const teamId = target.teamId ?? state.participants.find((p) => p.id === target.ownerId)?.teamId ?? null;
+      if (teamId) return state.participants.filter((p) => p.alive && p.teamId === teamId);
+    }
+    const owner = state.participants.find((p) => p.id === target.ownerId);
+    return owner && owner.alive ? [owner] : [];
+  }
+
+  /** Pooled defensive SAM capability for a defender group: highest level and total ready interceptors. */
+  pooledSamDefense(defenderIds: readonly string[]): { samLevel: number; interceptors: number; members: ModeParticipant[] } {
+    const state = this.modeState;
+    const members = state ? state.participants.filter((p) => defenderIds.includes(p.id) && p.alive) : [];
+    let samLevel = 0;
+    let interceptors = 0;
+    for (const p of members) {
+      const st = this.missileStates.get(p.id);
+      if (!st) continue;
+      samLevel = Math.max(samLevel, st.samLevel);
+      interceptors += st.interceptors;
+    }
+    return { samLevel, interceptors, members };
+  }
+
+  private confirmHostileMinerTarget(target: Structure, actor: ModeParticipant): string | null {
+    const state = this.modeState;
+    if (!state) return 'Missile strikes require a PvP or Team vs Team match';
+    if (target.kind === 'base') return 'Bases cannot be targeted by missiles';
+    if (target.kind !== 'miner') return 'Missiles can only target enemy Resource Miners';
+    const targetTeam = target.teamId ?? state.participants.find((p) => p.id === target.ownerId)?.teamId ?? null;
+    const sameTeam = Boolean(actor.teamId && targetTeam && actor.teamId === targetTeam);
+    if (sameTeam || target.ownerId === actor.id) return 'Cannot target your own team’s miner';
+    // In PvP a miner belonging to an eliminated participant is still fair game if it exists.
+    if (state.mode === 'team-vs-team' && actor.teamId && targetTeam === actor.teamId) return 'Cannot target your own team’s miner';
+    return null;
+  }
+
+  /** Buys the next offensive missile silo level for the acting player. */
+  upgradeMissileSilo(): { ok: boolean; reason?: string; cost?: number; level?: number; missiles?: number } {
+    if (!this.missileWarfareEnabled()) return { ok: false, reason: 'Missile silos are only available in PvP and Team vs Team modes' };
+    const actor = this.actorParticipant();
+    if (!actor) return { ok: false, reason: 'No commander in this match' };
+    if (!actor.alive) return { ok: false, reason: 'Your base was destroyed — spectating' };
+    const state = this.ensureMissileState(actor.id);
+    const cost = missileSiloUpgradeCost(state.siloLevel);
+    if (cost === null) return { ok: false, reason: 'Missile silo is already at maximum level' };
+    if (this.credits < cost) return { ok: false, reason: `Insufficient credits — need £${Math.ceil(cost - this.credits)} more` };
+    this.credits -= cost;
+    this.stats.creditsSpent += cost;
+    state.siloLevel += 1;
+    state.missiles = missileStockCap(state.siloLevel);
+    state.nextMissileAt = this.time + missileProductionSeconds(state.siloLevel);
+    this.emit({ type: 'missileUpgrade', playerId: actor.id, kind: 'silo', level: state.siloLevel });
+    return { ok: true, cost, level: state.siloLevel, missiles: state.missiles };
+  }
+
+  /** Buys the next surface-to-air missile level for the acting player. */
+  upgradeSam(): { ok: boolean; reason?: string; cost?: number; level?: number; interceptors?: number } {
+    if (!this.missileWarfareEnabled()) return { ok: false, reason: 'Surface-to-air missiles are only available in PvP and Team vs Team modes' };
+    const actor = this.actorParticipant();
+    if (!actor) return { ok: false, reason: 'No commander in this match' };
+    if (!actor.alive) return { ok: false, reason: 'Your base was destroyed — spectating' };
+    const state = this.ensureMissileState(actor.id);
+    const cost = samUpgradeCost(state.samLevel);
+    if (cost === null) return { ok: false, reason: 'Surface-to-air missiles are already at maximum level' };
+    if (this.credits < cost) return { ok: false, reason: `Insufficient credits — need £${Math.ceil(cost - this.credits)} more` };
+    this.credits -= cost;
+    this.stats.creditsSpent += cost;
+    state.samLevel += 1;
+    state.interceptors = samStockCap(state.samLevel);
+    state.nextInterceptorAt = this.time + missileProductionSeconds(state.samLevel);
+    this.emit({ type: 'missileUpgrade', playerId: actor.id, kind: 'sam', level: state.samLevel });
+    return { ok: true, cost, level: state.samLevel, interceptors: state.interceptors };
+  }
+
+  /**
+   * Launches a salvo of offensive missiles at a hostile Resource Miner. The
+   * defender's pooled SAM automatically engages: each interceptor consumes one
+   * incoming missile and wins unless the attacker's silo level is strictly
+   * higher. Leftover missiles hit the miner for silo-scaled damage. Bases and
+   * every non-miner structure are rejected targets.
+   */
+  launchMissileStrike(
+    targetId: number,
+    count: number,
+  ): { ok: boolean; reason?: string; salvo?: number; intercepted?: number; leaked?: number; damage?: number; destroyed?: boolean; targetName?: string } {
+    if (!this.missileWarfareEnabled()) return { ok: false, reason: 'Missile strikes are only available in PvP and Team vs Team modes' };
+    const actor = this.actorParticipant();
+    if (!actor) return { ok: false, reason: 'No commander in this match' };
+    if (!actor.alive) return { ok: false, reason: 'Your base was destroyed — spectating' };
+    const target = this.structures.get(targetId);
+    if (!target) return { ok: false, reason: 'Target no longer exists' };
+    const targetError = this.confirmHostileMinerTarget(target, actor);
+    if (targetError) return { ok: false, reason: targetError };
+    const attacker = this.ensureMissileState(actor.id);
+    if (attacker.siloLevel < 1) return { ok: false, reason: 'Build a Missile Silo first (Base panel → Missile Command)' };
+    if (attacker.missiles < 1) return { ok: false, reason: 'No missiles in the silo — wait for reload' };
+    const requested = Math.floor(Number.isFinite(count) ? count : 1);
+    const salvo = Math.max(1, Math.min(attacker.missiles, requested));
+    const defenders = this.samDefendersFor(target);
+    const pooled = this.pooledSamDefense(defenders.map((p) => p.id));
+    const outcome = resolveMissileVolley(attacker.siloLevel, salvo, pooled.samLevel, pooled.interceptors);
+    attacker.missiles -= outcome.salvo;
+    // Spend defensive interceptors from the team pool (highest SAM level first).
+    let toSpend = outcome.countersUsed;
+    for (const member of [...pooled.members].sort((a, b) => (this.getMissileState(b.id).samLevel - this.getMissileState(a.id).samLevel) || a.id.localeCompare(b.id))) {
+      if (toSpend <= 0) break;
+      const st = this.ensureMissileState(member.id);
+      const take = Math.min(st.interceptors, toSpend);
+      st.interceptors -= take;
+      toSpend -= take;
+    }
+    const tx = target.x + target.w / 2;
+    const ty = target.y + target.h / 2;
+    const actorBase = actor.baseId !== null ? this.structures.get(actor.baseId) : undefined;
+    const fromX = actorBase ? actorBase.x + actorBase.w / 2 : tx;
+    const fromY = actorBase ? actorBase.y + actorBase.h / 2 : ty;
+    this.emit({ type: 'missileLaunch', playerId: actor.id, targetId, fromX, fromY, x: tx, y: ty, count: outcome.salvo });
+    if (outcome.intercepted > 0) this.emit({ type: 'missileIntercept', x: tx, y: ty, count: outcome.intercepted });
+    let damage = 0;
+    let destroyed = false;
+    const targetName = 'Resource Miner';
+    if (outcome.leaked > 0) {
+      damage = outcome.leaked * missileDamagePerHit(attacker.siloLevel);
+      const before = target.hp;
+      this.damageStructure(target, damage, 'missile');
+      destroyed = !this.structures.has(target.id) || target.hp <= 0;
+      this.emit({ type: 'missileImpact', x: tx, y: ty, count: outcome.leaked, damage: Math.max(0, before - Math.max(0, target.hp)) });
+    }
+    return {
+      ok: true,
+      salvo: outcome.salvo,
+      intercepted: outcome.intercepted,
+      leaked: outcome.leaked,
+      damage,
+      destroyed,
+      targetName,
+    };
+  }
+
+  /** Advances missile silo and SAM stockpiles for every participant while the match runs. */
+  private updateMissileProduction(): void {
+    if (!this.missileWarfareEnabled() || !this.modeState) return;
+    for (const p of this.modeState.participants) {
+      if (!p.alive) continue;
+      const st = this.ensureMissileState(p.id);
+      if (st.siloLevel > 0) {
+        const cap = missileStockCap(st.siloLevel);
+        if (st.missiles < cap) {
+          if (st.nextMissileAt <= 0) st.nextMissileAt = this.time + missileProductionSeconds(st.siloLevel);
+          while (st.missiles < cap && this.time >= st.nextMissileAt) {
+            st.missiles += 1;
+            st.nextMissileAt += missileProductionSeconds(st.siloLevel);
+          }
+        } else {
+          st.nextMissileAt = this.time + missileProductionSeconds(st.siloLevel);
+        }
+      }
+      if (st.samLevel > 0) {
+        const cap = samStockCap(st.samLevel);
+        if (st.interceptors < cap) {
+          if (st.nextInterceptorAt <= 0) st.nextInterceptorAt = this.time + missileProductionSeconds(st.samLevel);
+          while (st.interceptors < cap && this.time >= st.nextInterceptorAt) {
+            st.interceptors += 1;
+            st.nextInterceptorAt += missileProductionSeconds(st.samLevel);
+          }
+        } else {
+          st.nextInterceptorAt = this.time + missileProductionSeconds(st.samLevel);
+        }
+      }
+    }
+  }
+
   walletOf(playerId: string): number {
     return this.wallets[playerId] ?? 0;
   }
@@ -684,6 +1023,16 @@ export class Simulation {
       return false;
     }
     return s.ownerId === actor.id;
+  }
+
+  /** True when a structure belongs to another player/team in a divided match. */
+  isHostileStructure(s: Structure): boolean {
+    const state = this.modeState;
+    if (!state || !modeUsesTerritories(state.mode)) return false;
+    if (s.kind === 'wall' && (s.enemyBarricade || s.divider)) return false;
+    const actor = this.actorParticipant();
+    if (!actor) return false;
+    return !this.canControlStructure(s);
   }
 
   private territoryForBase(baseId: number): TerritoryState | null {
@@ -1131,6 +1480,8 @@ export class Simulation {
     if (!def) return fail('Unknown terrain type');
     if (this.deploying) return fail('Deploy the command base first');
     if (this.status !== 'playing') return fail('Mission ended');
+    const terrainLock = this.featureLockedReason(terrainFeature(type));
+    if (terrainLock) return fail(terrainLock);
     const terrBlock = this.actorBuildBlock({ x: cx, y: cy, w: 1, h: 1 });
     if (terrBlock) return fail(terrBlock);
     if (!this.world.isExplored(cx, cy)) return fail('Outside explored area — explore further first');
@@ -1201,6 +1552,8 @@ export class Simulation {
     const fail = (reason: string): PlacementCheck => ({ ok: false, reason, cost, footprint: fp, hp });
     if (this.deploying) return fail('Deploy the command base first');
     if (this.status !== 'playing') return fail('Mission ended');
+    const defLock = this.featureLockedReason(defenseFeature(type));
+    if (defLock) return fail(defLock);
     const terrBlock = this.actorBuildBlock(fp);
     if (terrBlock) return fail(terrBlock);
     if (!this.world.isExplored(cx, cy)) return fail('Outside explored area — explore further first');
@@ -1404,8 +1757,21 @@ export class Simulation {
     const fail = (reason: string): PlacementCheck => ({ ok: false, reason, cost, footprint: fp, hp });
     if (this.deploying) return fail('Deploy the command base first');
     if (this.status !== 'playing') return fail('Mission ended');
+    const feature = this.featureForBuildable(kind, config, trapType);
+    if (feature) {
+      const locked = this.featureLockedReason(feature);
+      if (locked) return fail(locked);
+    }
     const terrBlock = this.actorBuildBlock(fp);
     if (terrBlock) return fail(terrBlock);
+    if (kind === 'turret' && config) {
+      const weaponLock = this.featureLockedReason(weaponFeature(config.weaponId));
+      if (weaponLock) return fail(weaponLock);
+      if (config.ammoId) {
+        const ammoLock = this.featureLockedReason(ammoFeature(config.ammoId));
+        if (ammoLock) return fail(ammoLock);
+      }
+    }
     if (kind === 'airbase' && !this.rules.aircraftEnabled) return fail('Aircraft system is disabled in these rules');
     if (kind === 'airbase' && this.firstAirbase()) return fail('Only one Airbase may be operational');
     if (kind === 'turret' && config && localId(config.weaponId) === 'lava_coater' && !this.touchesLava(fp)) {
@@ -1481,6 +1847,7 @@ export class Simulation {
         kind: 'miner',
         totalCost: check.cost,
         level: 0,
+        prestige: 0,
         depositId: this.world.depositAt(fp.x, fp.y)?.id ?? '',
         buffer: 0,
         extracted: 0,
@@ -1616,18 +1983,20 @@ export class Simulation {
     if (!weapon) return null;
     // Display / unlock order is the sequential chain (cheapest tier first, no wave gating).
     const compatible = ammoUnlockChain(s.config.weaponId, weapon.family);
-    const unlocked = s.ammoUnlocked && s.ammoUnlocked.length > 0 ? [...s.ammoUnlocked] : ['standard'];
-    if (!unlocked.includes('standard')) unlocked.push('standard');
+    // Ammunition availability is persistent research, not purchased per turret.
+    const unlocked = compatible.filter((id) => this.isFeatureUnlocked(ammoFeature(id)));
+    if (!unlocked.includes('standard')) unlocked.unshift('standard');
+    const equipped = unlocked.includes(s.config.ammoId ?? 'standard') ? (s.config.ammoId ?? 'standard') : 'standard';
     return {
       compatible,
       unlocked,
-      equipped: s.config.ammoId ?? 'standard',
+      equipped,
       weaponId: s.config.weaponId,
       prerequisites: ammoPrerequisites(s.config.weaponId, weapon.family),
     };
   }
 
-  /** Equips ammunition. First-time equipping pays a one-time unlock cost; there is no per-shot charge. */
+  /** Equips researched ammunition. Ammunition types unlock via research, never per-turret credit fees. */
   setTurretAmmo(id: number, ammoId: string): { ok: boolean; reason?: string; cost?: number; unlockedNow?: boolean } {
     const s = this.findTurretById(id);
     if (!s) return { ok: false, reason: 'Not a turret' };
@@ -1637,31 +2006,22 @@ export class Simulation {
     if (!ammo || !weapon) return { ok: false, reason: 'Unknown ammunition' };
     const compatible = compatibleAmmoFor(s.config.weaponId, weapon.family);
     if (!compatible.includes(ammoId)) return { ok: false, reason: `${ammo.name} is not compatible with ${weapon.name}` };
+    const feature = ammoFeature(ammoId);
+    if (!this.isFeatureUnlocked(feature)) {
+      const stage = getFeatureStage(feature);
+      return { ok: false, reason: `Locked — research ${stage?.name ?? `${ammo.name} ammo`} in Research first` };
+    }
+    // Keep the legacy per-turret list in sync with researched ammunition for old saves/UI.
     const unlocked = s.ammoUnlocked && s.ammoUnlocked.length > 0 ? s.ammoUnlocked : ['standard'];
     s.ammoUnlocked = unlocked;
-    let cost = 0;
-    let unlockedNow = false;
-    if (!unlocked.includes(ammoId)) {
-      // Sequential unlocks: every earlier round in this weapon's chain must be unlocked first.
-      const gate = ammoUnlockState(s.config.weaponId, weapon.family, unlocked, ammoId);
-      if (!gate.ok) return { ok: false, reason: gate.reason, cost: ammo.unlockCost };
-      cost = ammo.unlockCost;
-      if (this.credits < cost) return { ok: false, reason: `Insufficient credits — need £${cost} to unlock ${ammo.name}`, cost };
-      this.credits -= cost;
-      this.stats.creditsSpent += cost;
-      unlocked.push(ammoId);
-      s.totalCost += cost;
-      const host = this.structures.get(id);
-      if (host && host.kind === 'wall') host.totalCost = (host.totalCost ?? WALL_COST) + cost;
-      unlockedNow = true;
-    }
+    if (!unlocked.includes(ammoId)) unlocked.push(ammoId);
     s.config.ammoId = ammoId;
     this.noteAmmoUsed(ammoId);
     // Fresh magazine when switching ammunition type.
     s.magazineLeft = undefined;
     s.reloadTimer = 0;
     this.emit({ type: 'upgrade', x: s.x, y: s.y, entityId: s.config.weaponId, structureKind: this.structures.get(id)?.kind === 'wall' ? 'wall' : 'turret' });
-    return { ok: true, cost, unlockedNow };
+    return { ok: true, cost: 0, unlockedNow: false };
   }
 
   /** Progressive fortification upgrade for a wall (unlimited levels; cost grows exponentially). */
@@ -1696,6 +2056,12 @@ export class Simulation {
     if (wall.mount) return { ok: false, reason: 'This wall already has a mounted weapon' };
     if (safeUpgradeLevel(wall.level ?? 0) < WALL_MOUNT_MIN_LEVEL) return { ok: false, reason: 'Fortify the wall once before mounting a weapon' };
     if (!canMountWeaponOnWall(config.weaponId) || !WEAPONS[config.weaponId]) return { ok: false, reason: 'This weapon cannot be mounted on a wall' };
+    const mountLock = this.featureLockedReason(weaponFeature(config.weaponId));
+    if (mountLock) return { ok: false, reason: mountLock };
+    if (config.ammoId) {
+      const ammoLock = this.featureLockedReason(ammoFeature(config.ammoId));
+      if (ammoLock) return { ok: false, reason: ammoLock };
+    }
     const cost = this.wallMountCost(config);
     if (this.credits < cost) return { ok: false, reason: `Insufficient credits — need £${cost}` };
     this.credits -= cost;
@@ -1896,7 +2262,8 @@ export class Simulation {
   private updateMiners(dt: number): void {
     for (const s of this.structures.values()) {
       if (s.kind !== 'miner' || s.hp <= 0) continue;
-      const total = (s.buffer ?? 0) + minerYieldPerSec(s.level ?? 0) * dt;
+      // Yield scales with the current wave (capped) and the miner's prestige tier.
+      const total = (s.buffer ?? 0) + minerYieldPerSec(s.level ?? 0, s.prestige ?? 0, this.wave) * dt;
       const whole = Math.floor(total);
       if (whole > 0) {
         s.buffer = total - whole;
@@ -1915,18 +2282,67 @@ export class Simulation {
     if (!s || s.kind !== 'miner') return { ok: false, reason: 'Not a resource miner' };
     if (!this.canControlStructure(s)) return { ok: false, reason: 'You can only upgrade your own miner' };
     const level = Math.max(0, Math.floor(s.level ?? 0));
-    const cost = minerUpgradeCost(level);
-    if (cost === null) return { ok: false, reason: 'Miner is already at maximum level' };
+    const prestige = Math.max(0, Math.floor(s.prestige ?? 0));
+    const cost = minerUpgradeCost(level, prestige);
+    if (cost === null) {
+      return {
+        ok: false,
+        reason: prestige < MINER_MAX_PRESTIGE
+          ? 'Miner is at maximum level — prestige it to raise the upgrade cap'
+          : 'Miner is already at maximum level and prestige',
+      };
+    }
     if (this.credits < cost) return { ok: false, reason: `Insufficient credits — need £${Math.ceil(cost - this.credits)} more` };
     this.credits -= cost;
     this.stats.creditsSpent += cost;
     s.level = level + 1;
     s.totalCost += cost;
-    const gain = Math.round(MINER_HP * 0.1);
+    const gain = Math.round(MINER_HP * 0.1 + prestige * 12);
     s.maxHp += gain;
     s.hp = Math.min(s.maxHp, s.hp + gain);
     this.emit({ type: 'upgrade', x: s.x, y: s.y, structureKind: 'miner' });
     return { ok: true, cost };
+  }
+
+  /**
+   * Promotes a max-level miner to the next prestige tier. Level resets to 0,
+   * the base extraction curve is multiplied (×1.6 at tier 1 … ×4.0 at tier 5)
+   * and upgrades can be bought again at the new tier's prices.
+   */
+  prestigeMiner(id: number): { ok: boolean; reason?: string; cost?: number; prestige?: number } {
+    const s = this.structures.get(id);
+    if (!s || s.kind !== 'miner') return { ok: false, reason: 'Not a resource miner' };
+    if (!this.canControlStructure(s)) return { ok: false, reason: 'You can only promote your own miner' };
+    const level = Math.max(0, Math.floor(s.level ?? 0));
+    const prestige = Math.max(0, Math.floor(s.prestige ?? 0));
+    if (prestige >= MINER_MAX_PRESTIGE) return { ok: false, reason: 'Miner is already at maximum prestige' };
+    if (level < MINER_MAX_LEVEL) return { ok: false, reason: `Reach level ${MINER_MAX_LEVEL} before promoting to prestige tier ${prestige + 1}` };
+    const cost = minerPrestigeCost(level, prestige);
+    if (cost === null) return { ok: false, reason: 'Miner cannot be promoted further' };
+    if (this.credits < cost) return { ok: false, reason: `Insufficient credits — need £${Math.ceil(cost - this.credits)} more` };
+    this.credits -= cost;
+    this.stats.creditsSpent += cost;
+    s.prestige = prestige + 1;
+    s.level = 0;
+    s.totalCost += cost;
+    const gain = Math.round(MINER_HP * 0.15);
+    s.maxHp += gain;
+    s.hp = Math.min(s.maxHp, s.hp + gain);
+    this.emit({ type: 'upgrade', x: s.x, y: s.y, structureKind: 'miner' });
+    return { ok: true, cost, prestige: s.prestige };
+  }
+
+  /** Current credits per second for a miner at the current wave (for UI/snapshots). */
+  minerDisplayYield(level: number, prestige: number, wave = this.wave): number {
+    return minerYieldPerSec(level, prestige, wave);
+  }
+
+  minerPrestigeMultiplierFor(prestige: number): number {
+    return minerPrestigeMultiplier(prestige);
+  }
+
+  minerWaveMultiplierFor(wave = this.wave): number {
+    return minerWaveMultiplier(wave);
   }
 
   /** Nearest living miner within 5 grid squares (Chebyshev) of an enemy, or null. */
@@ -2087,7 +2503,7 @@ export class Simulation {
     e.attackTimer -= dt;
     if (e.attackTimer <= 0) {
       e.attackTimer = Math.max(0.35, e.attackInterval);
-      this.damageStructure(target, e.baseDamage);
+      this.damageStructure(target, e.baseDamage * this.enemyOutgoingFactor(e));
       if (!this.structures.has(target.id)) {
         this.minerRoutes.delete(e.id);
         e.path = null;
@@ -2788,13 +3204,26 @@ export class Simulation {
 
   /** Moves a ground enemy by a displacement vector, stopping at blocking structures/obstacles but allowing hazards. */
   private displaceEnemy(e: Enemy, dx: number, dy: number, distance: number): number {
-    if (!e.alive || e.air || distance <= 0) return 0;
+    return this.displaceEnemyDetailed(e, dx, dy, distance).moved;
+  }
+
+  /** Same as displaceEnemy, also reporting what stopped the push (used for rocket-escape crash impacts). */
+  private displaceEnemyDetailed(
+    e: Enemy,
+    dx: number,
+    dy: number,
+    distance: number,
+  ): { moved: number; blockedBy: Structure | null; blockedByBarrier: boolean; hazard: boolean } {
+    if (!e.alive || e.air || distance <= 0) return { moved: 0, blockedBy: null, blockedByBarrier: false, hazard: false };
     const len = Math.hypot(dx, dy) || 1;
     const ux = dx / len;
     const uy = dy / len;
     let nx = e.x;
     let ny = e.y;
     let remaining = distance;
+    let blockedBy: Structure | null = null;
+    let blockedByBarrier = false;
+    let hazard = false;
     while (remaining > 0.04) {
       const step = Math.min(0.18, remaining);
       const tx = nx + ux * step;
@@ -2803,12 +3232,19 @@ export class Simulation {
       const cy = Math.floor(ty);
       const s = this.structureAtCell(cx, cy);
       const passableStructure = s && (s.kind === 'roadway' || (s.kind === 'defense' && DEFENSE_DEFS[s.defenseType as DefenseType]?.blocksRouting === false));
-      if (s && !passableStructure) break;
-      if (this.world.obstacleAt(cx, cy) || this.world.depositAt(cx, cy)) break;
+      if (s && !passableStructure) {
+        blockedBy = s;
+        break;
+      }
+      if (this.world.obstacleAt(cx, cy) || this.world.depositAt(cx, cy)) {
+        blockedByBarrier = true;
+        break;
+      }
       if (this.terrainBlocks.has(cellKey(cx, cy))) {
         // Stop inside the hazard cell so the caller can resolve the environmental kill.
         nx = cx + 0.5;
         ny = cy + 0.5;
+        hazard = true;
         break;
       }
       nx = tx;
@@ -2824,7 +3260,7 @@ export class Simulation {
       e.pathVersion = -1;
       e.thinkTimer = Math.min(e.thinkTimer, 0.05);
     }
-    return moved;
+    return { moved, blockedBy, blockedByBarrier, hazard };
   }
 
   /** Destroys any ground enemy standing in engineered water/lava (or natural hazard if forced there). */
@@ -3348,7 +3784,7 @@ export class Simulation {
       opts.kind ??
       (weapon ? this.weaponDamageKind(weapon) : opts.modifierId === 'incendiary' ? 'flame' : opts.modifierId === 'cryo' ? 'cryo' : 'kinetic');
     const mutationId = mutationForDamageKind(kind);
-    if (mutationId && e.mutations?.includes(mutationId)) {
+    if (!opts.unavoidable && mutationId && e.mutations?.includes(mutationId)) {
       e.lastDamageSource = opts.sourceName;
       this.emit({ type: 'immune', targetId: e.id, x: e.x, y: e.y, mutation: mutationId, kind });
       return 0;
@@ -3667,19 +4103,19 @@ export class Simulation {
     }
   }
 
-  private damageStructure(s: Structure, amount: number): void {
+  private damageStructure(s: Structure, amount: number, by: 'saboteur' | 'missile' = 'saboteur'): void {
     if (s.kind === 'base' || s.kind === 'wall' || s.kind === 'roadway') return;
     s.hp -= amount;
     const cx = s.x + s.w / 2;
     const cy = s.y + s.h / 2;
-    this.emit({ type: 'structureHit', x: cx, y: cy, by: 'saboteur' });
+    this.emit({ type: 'structureHit', x: cx, y: cy, by });
     if (s.hp > 0) return;
     const name = s.kind === 'airbase' ? 'Airbase' : s.kind === 'runway' ? 'Runway' : s.kind === 'teleporter' ? 'Teleporter' : s.kind === 'receiver' ? 'Receiver' : s.kind === 'miner' ? 'Resource Miner' : s.kind === 'turret' ? WEAPONS[s.config.weaponId].name : s.kind === 'defense' ? DEFENSE_DEFS[s.defenseType as DefenseType]?.name ?? 'Defence' : 'Roadway';
     if (s.kind === 'airbase' || s.kind === 'runway') this.playerAircraft = this.playerAircraft.filter((a) => a.airbaseId !== s.id);
     const kind = s.kind;
     const id = s.id;
     this.removeStructure(id);
-    this.emit({ type: 'structureDestroyed', id, kind, x: cx, y: cy, by: 'saboteur', name });
+    this.emit({ type: 'structureDestroyed', id, kind, x: cx, y: cy, by, name });
   }
 
   // -------------------------------------------------------------------------
@@ -3865,15 +4301,37 @@ export class Simulation {
     return Math.round(ROADWAY_COST * 0.5 * (level + 1));
   }
 
-  /** Threshold for one plate: wave base (5→10), reduced by its upgrade level (down to 5), plus chain tax (+1 per 3×3 neighbour, cap +6). */
-  roadwayThresholdFor(s: RoadwayStructure): number {
-    const base = Math.max(5, this.roadwayBaseThreshold() - (s.level ?? 0));
-    return base + Math.min(6, this.roadwayChain(s));
+  /** Other vanishing roadways within close proximity (Chebyshev distance ≤ 2, a 5×5 footprint). */
+  roadwayProximity(s: RoadwayStructure): number {
+    let near = 0;
+    for (let dy = -2; dy <= 2; dy++) {
+      for (let dx = -2; dx <= 2; dx++) {
+        if (dx === 0 && dy === 0) continue;
+        const other = this.structureAtCell(s.x + dx, s.y + dy);
+        if (other && other.kind === 'roadway' && other.id !== s.id) near++;
+      }
+    }
+    return near;
   }
 
-  /** Chained roadways also take longer to re-arm: 4s base +1s per neighbour in the 3×3 grid (capped at +6). */
+  /**
+   * Stacking nerf for a plate: immediate neighbours (3×3) plus all roadways in close
+   * proximity (5×5). Each nearby stacked plate adds +1 vehicle threshold and +1s
+   * re-arm, capped at +10, so a corridor of 5 stacked roadways is never an active blocker.
+   */
+  roadwayStackPenalty(s: RoadwayStructure): number {
+    return Math.min(10, this.roadwayChain(s) + this.roadwayProximity(s));
+  }
+
+  /** Threshold for one plate: wave base (5→10), reduced by upgrade level (down to 5), plus stacking penalty (cap +10). */
+  roadwayThresholdFor(s: RoadwayStructure): number {
+    const base = Math.max(5, this.roadwayBaseThreshold() - (s.level ?? 0));
+    return base + this.roadwayStackPenalty(s);
+  }
+
+  /** Stacked roadways also take longer to re-arm: 4s base +1s per stacked plate in proximity (capped at +10). */
   roadwayCooldownFor(s: RoadwayStructure): number {
-    return 4 + Math.min(6, this.roadwayChain(s));
+    return 4 + this.roadwayStackPenalty(s);
   }
 
   /** Advances every drivable trap: counts new ground vehicles on the tile and applies its effect. */
@@ -4389,7 +4847,14 @@ export class Simulation {
   }
 
   private effectiveBaseSpeed(e: Enemy): number {
-    return e.baseSpeed * (this.time < e.slowUntil ? e.slowFactor : 1);
+    const slow = this.time < e.slowUntil ? e.slowFactor : 1;
+    const dazed = this.time < (e.dazedUntil ?? 0) ? (e.dazedFactor ?? ROCKET_CRASH_DAZE_SPEED_FACTOR) : 1;
+    return e.baseSpeed * slow * dazed;
+  }
+
+  /** Outgoing damage multiplier while dazed by a high-speed rocket-escape crash. */
+  private enemyOutgoingFactor(e: Enemy): number {
+    return this.time < (e.dazedUntil ?? 0) ? ROCKET_CRASH_DAZE_OUTGOING_FACTOR : 1;
   }
 
   private isArmoredCover(e: Enemy): boolean {
@@ -4492,16 +4957,16 @@ export class Simulation {
         break;
       }
     }
-    // Vehicles inside a Black Hole field burn rockets to break free. Light chassis escape far and quickly;
-    // heavy armour and bosses only manage a short, slow burst. Adaptive fast units also rocket the tower.
-    // Smarter waves engage from further out, hit harder and reload faster; escape bursts improve with wave.
+    // Ground vehicles caught inside a Black Hole field burn escape rockets to jet out.
+    // No vehicle fires offensive rockets at Black Hole Towers — rockets are purely an escape burst.
+    // Lighter chassis jet much farther; higher-intelligence waves jet farther and reload faster.
     let target: DefenseStructure | null = null;
     let bestDist = Infinity;
     for (const s of this.structures.values()) {
       if (s.kind !== 'defense' || s.defenseType !== 'blackhole' || s.hp <= 0) continue;
       const d = Math.hypot(s.x + 0.5 - e.x, s.y + 0.5 - e.y);
       const st = defenseStats('blackhole', (s.upgrades ?? {}) as Record<string, number>);
-      if (d > st.radius + intel.rocketRangeBonus) continue;
+      if (d > st.radius + 0.35) continue;
       if (d < bestDist) {
         bestDist = d;
         target = s;
@@ -4511,18 +4976,6 @@ export class Simulation {
     const tx = target.x + 0.5;
     const ty = target.y + 0.5;
     const mass = enemyDisplacementMass(e.type, false, !!e.boss);
-    if (e.adaptive && this.isFastVehicle(e)) {
-      this.emit({
-        type: 'enemyRocket',
-        x: e.x,
-        y: e.y,
-        targetX: tx,
-        targetY: ty,
-        targetId: target.id,
-        enemyType: e.type,
-      });
-      this.damageTowerByRocket(target, (e.boss ? 120 : 85) * intel.rocketDamageScale);
-    }
     // Rocket-jump away from the gravity core. Lighter chassis get a much bigger escape burst.
     let ax = e.x - tx;
     let ay = e.y - ty;
@@ -4539,12 +4992,35 @@ export class Simulation {
     }
     const fromX = e.x;
     const fromY = e.y;
-    const radius = target ? defenseStats('blackhole', (target.upgrades ?? {}) as Record<string, number>).radius : 2.4;
+    const radius = defenseStats('blackhole', (target.upgrades ?? {}) as Record<string, number>).radius;
     const escapeBase = Math.max(1.2, Math.min(2.8, radius * 0.9));
     const boost = Math.min(4.8, Math.max(0.55, escapeBase * Math.sqrt(1.65 / Math.max(0.55, mass))) * intel.escapeScale);
-    this.displaceEnemy(e, ax, ay, boost);
+    const displacement = this.displaceEnemyDetailed(e, ax, ay, boost);
+    // High-speed escape jumps that slam into a barrier, wall or tower injure the vehicle and daze it.
+    if ((displacement.blockedBy || displacement.blockedByBarrier) && boost > ROCKET_CRASH_SPEED_THRESHOLD) {
+      const crashDamage = Math.round(ROCKET_CRASH_BASE_DAMAGE + (boost - ROCKET_CRASH_SPEED_THRESHOLD) * ROCKET_CRASH_DAMAGE_PER_SPEED);
+      const hx = displacement.blockedBy ? displacement.blockedBy.x + 0.5 : e.x;
+      const hy = displacement.blockedBy ? displacement.blockedBy.y + 0.5 : e.y;
+      this.emit({ type: 'impact', x: hx, y: hy, radius: 0.7, kind: 'explosion' });
+      if (e.alive) {
+        this.applyDamage(e, crashDamage, {
+          armorPen: 0.35,
+          modifierId: 'none',
+          sourceName: 'Rocket escape crash',
+          kind: 'kinetic',
+          crit: false,
+          unavoidable: true,
+        });
+      }
+      if (e.alive) {
+        e.dazedUntil = Math.max(e.dazedUntil ?? 0, this.time + ROCKET_CRASH_DAZE_DURATION);
+        e.dazedFactor = Math.min(e.dazedFactor ?? 1, ROCKET_CRASH_DAZE_SPEED_FACTOR);
+        this.emit({ type: 'grounded', x: e.x, y: e.y, enemyType: e.type });
+      }
+    }
     e.rocketCooldown = Math.max(1.1, (1.5 + mass * 0.55) * intel.rocketReloadScale);
     this.emit({ type: 'rocketEscape', x: fromX, y: fromY, toX: e.x, toY: e.y, enemyType: e.type });
+    if (e.alive && displacement.hazard) this.consumeHazard(e);
   }
 
   /** Enemies deploy occasional cover barricades at critical moments — limited count and cooldown, never spam. */
@@ -4650,21 +5126,6 @@ export class Simulation {
     this.gridVersion++;
     this.enemyBarricadeNextAt = this.time + intel.barricadeCooldown;
     this.emit({ type: 'barricadePlace', x: cell.x, y: cell.y });
-  }
-
-  private damageTowerByRocket(s: DefenseStructure, amount: number): void {
-    if (!s || s.hp <= 0) return;
-    s.hp -= amount;
-    const cx = s.x + 0.5;
-    const cy = s.y + 0.5;
-    this.emit({ type: 'structureHit', x: cx, y: cy, by: 'rocket' });
-    if (s.hp > 0) return;
-    const def = DEFENSE_DEFS[s.defenseType as DefenseType];
-    const name = def?.name ?? 'Defence';
-    const kind = s.kind;
-    const id = s.id;
-    this.removeStructure(id);
-    this.emit({ type: 'structureDestroyed', id, kind, x: cx, y: cy, by: 'rocket', name });
   }
 
   private updateEnemies(dt: number): void {
@@ -4796,8 +5257,8 @@ export class Simulation {
         e.wallAttackTimer -= dt;
         if (e.wallAttackTimer <= 0) {
           e.wallAttackTimer = def.wallInterval;
-          if (sabotageAhead.kind === 'wall') this.damageWall(sabotageAhead, def.wallDamage, 'saboteur');
-          else this.damageStructure(sabotageAhead, def.wallDamage);
+          if (sabotageAhead.kind === 'wall') this.damageWall(sabotageAhead, def.wallDamage * this.enemyOutgoingFactor(e), 'saboteur');
+          else this.damageStructure(sabotageAhead, def.wallDamage * this.enemyOutgoingFactor(e));
         }
       }
       this.recoverIfStuck(e, dt, congestion);
@@ -4817,7 +5278,7 @@ export class Simulation {
         e.obstacleAttackTimer -= dt;
         if (e.obstacleAttackTimer <= 0) {
           e.obstacleAttackTimer = Math.max(0.8, e.attackInterval * 0.65);
-          const dmg = e.baseDamage * (e.type === 'colossus' ? 0.9 : 0.8);
+          const dmg = e.baseDamage * (e.type === 'colossus' ? 0.9 : 0.8) * this.enemyOutgoingFactor(e);
           const res = this.world.damageObstacle(obstacleAhead.id, dmg, 0.15);
           if (res.hit) {
             this.emit({ type: 'obstacleHit', x: ox, y: oy, by: e.type === 'colossus' ? 'colossus' : 'siege' });
@@ -4966,7 +5427,9 @@ export class Simulation {
 
   private speedFactor(e: Enemy): number {
     if (this.time < (e.frozenUntil ?? 0)) return 0.06;
-    return this.time < e.slowUntil ? e.slowFactor : 1;
+    const slow = this.time < e.slowUntil ? e.slowFactor : 1;
+    const dazed = this.time < (e.dazedUntil ?? 0) ? (e.dazedFactor ?? ROCKET_CRASH_DAZE_SPEED_FACTOR) : 1;
+    return slow * dazed;
   }
 
   private enemyAttacksBase(e: Enemy, dt: number): void {
@@ -4981,7 +5444,7 @@ export class Simulation {
     e.attackTimer -= dt;
     if (e.attackTimer <= 0) {
       e.attackTimer = e.attackInterval;
-      this.damageBase(e.baseDamage, e.x, e.y, base.id);
+      this.damageBase(e.baseDamage * this.enemyOutgoingFactor(e), e.x, e.y, base.id);
     }
   }
 
@@ -5668,6 +6131,7 @@ export class Simulation {
     this.stats.timePlayed += dt;
     this.routeBudget = 2;
     this.updateMiners(dt);
+    this.updateMissileProduction();
 
     this.updateSpawns(dt);
     this.updateEnemies(dt);
@@ -5916,6 +6380,8 @@ export class Simulation {
       waveHistory: this.waveHistory.map((w) => ({ ...w })),
       runMetrics: { ...this.runMetrics, ammoUsed: [...this.runMetrics.ammoUsed], killsByCategory: { ...this.runMetrics.killsByCategory } },
       wallets: { ...this.wallets },
+      researchStages: Object.fromEntries(Array.from(this.researchStagesByPlayer.entries()).map(([key, stages]) => [key, Array.from(stages)])),
+      missileStates: Object.fromEntries(Array.from(this.missileStates.entries()).map(([key, st]) => [key, { ...st }])),
       modeState: this.modeState
         ? {
             ...this.modeState,
@@ -5940,6 +6406,29 @@ export class Simulation {
     sim.tick = data.tick;
     sim.wallets = data.wallets && typeof data.wallets === 'object' ? { ...data.wallets } : { [SOLO_WALLET]: data.credits };
     sim.activePlayerId = null;
+    sim.researchStagesByPlayer = new Map(
+      Object.entries(data.researchStages ?? {})
+        .filter(([, ids]) => Array.isArray(ids))
+        .map(([key, ids]) => [key, new Set((ids as unknown[]).filter((id): id is string => typeof id === 'string'))]),
+    );
+    sim.missileStates = new Map();
+    for (const [key, raw] of Object.entries(data.missileStates ?? {})) {
+      if (!raw || typeof raw !== 'object') continue;
+      const base = createMissileState();
+      const r = raw as Partial<PlayerMissileState>;
+      const num = (v: unknown, min: number, max: number, fallback: number): number =>
+        typeof v === 'number' && Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : fallback;
+      const siloLevel = Math.floor(num(r.siloLevel, 0, 5, 0));
+      const samLevel = Math.floor(num(r.samLevel, 0, 5, 0));
+      sim.missileStates.set(key, {
+        siloLevel,
+        missiles: Math.floor(num(r.missiles, 0, missileStockCap(siloLevel), base.missiles)),
+        samLevel,
+        interceptors: Math.floor(num(r.interceptors, 0, samStockCap(samLevel), base.interceptors)),
+        nextMissileAt: num(r.nextMissileAt, 0, Number.MAX_SAFE_INTEGER, 0),
+        nextInterceptorAt: num(r.nextInterceptorAt, 0, Number.MAX_SAFE_INTEGER, 0),
+      });
+    }
     sim.modeState = data.modeState
       ? {
           ...data.modeState,
@@ -6017,6 +6506,7 @@ export class Simulation {
       }
       if (st.kind === 'miner') {
         st.level = Math.max(0, Math.min(MINER_MAX_LEVEL, Math.floor(typeof st.level === 'number' ? st.level : 0)));
+        st.prestige = Math.max(0, Math.min(MINER_MAX_PRESTIGE, Math.floor(typeof st.prestige === 'number' && Number.isFinite(st.prestige) ? st.prestige : 0)));
         st.totalCost = typeof st.totalCost === 'number' ? st.totalCost : MINER_COST;
         st.buffer = typeof st.buffer === 'number' && st.buffer >= 0 ? st.buffer : 0;
         st.extracted = typeof st.extracted === 'number' && st.extracted >= 0 ? Math.floor(st.extracted) : 0;

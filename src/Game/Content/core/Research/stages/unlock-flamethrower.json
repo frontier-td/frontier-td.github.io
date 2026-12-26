@@ -1,0 +1,23 @@
+{
+  "id": "core:unlock-flamethrower",
+  "kind": "stage",
+  "name": "Flamethrower",
+  "description": "Blueprint unlock: build the Flamethrower in any match. Short-range cone of burning fuel. Washes groups in fire and leaves them burning. Ground only. Construction cost £90.",
+  "icon": "tower",
+  "category": "Towers",
+  "cost": 1,
+  "creditCost": 180,
+  "unlocks": [
+    "weapon:flamethrower"
+  ],
+  "effects": [],
+  "positionHint": {
+    "preferredDirection": 0.15,
+    "preferredBranch": "weapon-flamethrower",
+    "priority": 0
+  },
+  "prerequisites": [
+    "core:unlock-autocannon"
+  ],
+  "assets": {}
+}

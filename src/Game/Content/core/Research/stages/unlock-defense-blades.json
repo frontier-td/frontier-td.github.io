@@ -1,0 +1,23 @@
+{
+  "id": "core:unlock-defense-blades",
+  "kind": "stage",
+  "name": "Rotating Blade Tower",
+  "description": "Unlock the Rotating Blade Tower: spinning blades cut enemies that enter its radius.",
+  "icon": "saw",
+  "category": "Defences",
+  "cost": 1,
+  "creditCost": 220,
+  "unlocks": [
+    "defense:blades"
+  ],
+  "effects": [],
+  "positionHint": {
+    "preferredDirection": 0.08,
+    "preferredBranch": "defence-blades",
+    "priority": 0
+  },
+  "prerequisites": [
+    "core:unlock-defense-radiation"
+  ],
+  "assets": {}
+}

@@ -1,0 +1,23 @@
+{
+  "id": "core:unlock-defense-radiation",
+  "kind": "stage",
+  "name": "Radiation Tower",
+  "description": "Unlock the Radiation Tower: emits a persistent radiation field that damages enemies inside its radius.",
+  "icon": "radiation",
+  "category": "Defences",
+  "cost": 1,
+  "creditCost": 180,
+  "unlocks": [
+    "defense:radiation"
+  ],
+  "effects": [],
+  "positionHint": {
+    "preferredDirection": 0.08,
+    "preferredBranch": "defence-radiation",
+    "priority": 0
+  },
+  "prerequisites": [
+    "core:unlock-wall"
+  ],
+  "assets": {}
+}

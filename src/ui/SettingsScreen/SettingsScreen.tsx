@@ -29,18 +29,20 @@ import {
   type SettingsPatch,
   type ShadowTier,
 } from '../../settings';
-import { IconBolt, IconCheck, IconDisplay, IconGauge, IconSettings, IconSoundOn } from '../common/icons';
+import { resetAllLocalData, resetProgressAndStats } from '../../localData';
+import { IconBolt, IconCheck, IconDisplay, IconGauge, IconRefresh, IconSettings, IconSoundOn, IconTrash } from '../common/icons';
 
-type CategoryId = 'graphics' | 'performance' | 'audio' | 'interface';
+type CategoryId = 'graphics' | 'performance' | 'audio' | 'interface' | 'data';
 
 const CATEGORIES: ReadonlyArray<{ id: CategoryId; label: string; blurb: string; icon: typeof IconDisplay }> = [
   { id: 'graphics', label: 'Graphics', blurb: 'Visual quality and rendering detail.', icon: IconDisplay },
   { id: 'performance', label: 'Performance', blurb: 'Frame rate, effects and enemy limits.', icon: IconGauge },
   { id: 'audio', label: 'Audio', blurb: 'Sound cues and interface feedback.', icon: IconSoundOn },
   { id: 'interface', label: 'Interface', blurb: 'HUD feedback, onboarding and motion.', icon: IconSettings },
+  { id: 'data', label: 'Local data', blurb: 'Reset progress, statistics and saved browser data.', icon: IconTrash },
 ];
 
-const CATEGORY_ORDER: CategoryId[] = ['graphics', 'performance', 'audio', 'interface'];
+const CATEGORY_ORDER: CategoryId[] = ['graphics', 'performance', 'audio', 'interface', 'data'];
 
 function Segmented<T extends string | number>({
   label,
@@ -107,7 +109,10 @@ export function SettingsScreen() {
   const settings = useSettings();
   const [category, setCategory] = useState<CategoryId>('graphics');
   const [confirmReset, setConfirmReset] = useState(false);
-  const tabRefs = useRef<Record<CategoryId, HTMLButtonElement | null>>({ graphics: null, performance: null, audio: null, interface: null });
+  const [dataConfirm, setDataConfirm] = useState<'stats' | 'all' | null>(null);
+  const [dataBusy, setDataBusy] = useState(false);
+  const [dataMessage, setDataMessage] = useState<string | null>(null);
+  const tabRefs = useRef<Record<CategoryId, HTMLButtonElement | null>>({ graphics: null, performance: null, audio: null, interface: null, data: null });
 
   const profile = useMemo(() => readDeviceProfile(), []);
   const recommended = useMemo(() => recommendPreset(profile), [profile]);
@@ -443,6 +448,101 @@ export function SettingsScreen() {
                   <Toggle label="Reduce interface motion" checked={settings.reducedMotion} onChange={(reducedMotion) => patch({ reducedMotion })} />
                 </SettingRow>
                 <p className="set-note">Keyboard focus outlines are always shown, and selection never relies on colour alone.</p>
+              </>
+            )}
+
+            {category === 'data' && (
+              <>
+                <div className="set-data-card">
+                  <div className="set-data-head">
+                    <span className="set-data-icon" aria-hidden="true"><IconRefresh size={18} /></span>
+                    <div>
+                      <h3>Reset progress &amp; statistics</h3>
+                      <p>
+                        Clears your profile level, XP, research points and <b>all researched unlocks</b>, achievements, lifetime service record, challenge progress,
+                        the saved campaign run, tutorial tips and the autoplay preference. Graphics, audio and interface settings, card preferences, installed mods and
+                        the server address are kept. Useful for testing research progression from a fresh start.
+                      </p>
+                    </div>
+                  </div>
+                  {dataConfirm === 'stats' ? (
+                    <div className="set-reset-confirm" role="group" aria-label="Confirm reset progress and statistics">
+                      <button
+                        type="button"
+                        className="btn primary small"
+                        disabled={dataBusy}
+                        onClick={() => {
+                          setDataBusy(true);
+                          void resetProgressAndStats()
+                            .then(() => {
+                              setDataConfirm(null);
+                              setDataMessage('Progress and statistics reset. Research, unlocks, achievements and saved run are clean.');
+                            })
+                            .catch((err) => {
+                              setDataMessage(`Reset failed: ${err instanceof Error ? err.message : String(err)}`);
+                            })
+                            .finally(() => setDataBusy(false));
+                        }}
+                      >
+                        {dataBusy ? 'Resetting…' : 'Confirm reset progress'}
+                      </button>
+                      <button type="button" className="btn ghost small" disabled={dataBusy} onClick={() => setDataConfirm(null)}>
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button type="button" className="btn secondary small" onClick={() => { setDataMessage(null); setDataConfirm('stats'); }}>
+                      <IconRefresh size={14} aria-hidden="true" /> Reset progress &amp; stats
+                    </button>
+                  )}
+                </div>
+
+                <div className="set-data-card danger">
+                  <div className="set-data-head">
+                    <span className="set-data-icon" aria-hidden="true"><IconTrash size={18} /></span>
+                    <div>
+                      <h3>Factory reset local data</h3>
+                      <p>
+                        Erases <b>everything</b> FRONTIER stores in this browser: profile and research, achievements, service record, challenges, saved campaign,
+                        settings, tutorial/UI preferences, player card and server address, installed mods and cached assets. The page reloads into a clean install.
+                        This cannot be undone.
+                      </p>
+                    </div>
+                  </div>
+                  {dataConfirm === 'all' ? (
+                    <div className="set-reset-confirm" role="group" aria-label="Confirm factory reset local data">
+                      <button
+                        type="button"
+                        className="btn danger small"
+                        disabled={dataBusy}
+                        onClick={() => {
+                          setDataBusy(true);
+                          void resetAllLocalData()
+                            .then(() => {
+                              setDataMessage('All local data cleared. Reloading a clean install…');
+                              if (typeof window !== 'undefined') window.setTimeout(() => window.location.reload(), 250);
+                            })
+                            .catch((err) => {
+                              setDataMessage(`Reset failed: ${err instanceof Error ? err.message : String(err)}`);
+                              setDataBusy(false);
+                            });
+                        }}
+                      >
+                        {dataBusy ? 'Clearing local data…' : 'Confirm factory reset'}
+                      </button>
+                      <button type="button" className="btn ghost small" disabled={dataBusy} onClick={() => setDataConfirm(null)}>
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button type="button" className="btn danger small" onClick={() => { setDataMessage(null); setDataConfirm('all'); }}>
+                      <IconTrash size={14} aria-hidden="true" /> Factory reset local data
+                    </button>
+                  )}
+                </div>
+                {dataMessage && (
+                  <p className="set-note set-data-message" role="status">{dataMessage}</p>
+                )}
               </>
             )}
           </div>

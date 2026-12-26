@@ -1,0 +1,23 @@
+{
+  "id": "core:unlock-ammo-incendiary",
+  "kind": "stage",
+  "name": "Incendiary Ammo",
+  "description": "Ammunition research (conventional ammunition): Impact ignites targets, adding burning damage over time.",
+  "icon": "projectile",
+  "category": "Weapons & Projectiles",
+  "cost": 1,
+  "creditCost": 160,
+  "unlocks": [
+    "ammo:incendiary"
+  ],
+  "effects": [],
+  "positionHint": {
+    "preferredDirection": -0.1,
+    "preferredBranch": "ammo-0",
+    "priority": 0
+  },
+  "prerequisites": [
+    "core:unlock-ammo-hollow_point"
+  ],
+  "assets": {}
+}

@@ -1,0 +1,23 @@
+{
+  "id": "core:unlock-trap-magnet_mine",
+  "kind": "stage",
+  "name": "Magnet Mine Trap",
+  "description": "Trap unlock: lay Magnet Mine on open cells in any match. Blasts nearby ground vehicles and throws survivors back. Cost £55.",
+  "icon": "trap",
+  "category": "Traps",
+  "cost": 1,
+  "creditCost": 120,
+  "unlocks": [
+    "trap:magnet_mine"
+  ],
+  "effects": [],
+  "positionHint": {
+    "preferredDirection": 0.05,
+    "preferredBranch": "traps-magnet_mine",
+    "priority": 0
+  },
+  "prerequisites": [
+    "core:unlock-trap-caltrops"
+  ],
+  "assets": {}
+}

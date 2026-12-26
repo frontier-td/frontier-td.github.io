@@ -1,0 +1,23 @@
+{
+  "id": "core:unlock-ammo-corrosive_rounds",
+  "kind": "stage",
+  "name": "Corrosive Rounds Ammo",
+  "description": "Ammunition research (experimental ammunition): Acid doses stack damage over time and eat through heavy armour.",
+  "icon": "projectile",
+  "category": "Weapons & Projectiles",
+  "cost": 1,
+  "creditCost": 390,
+  "unlocks": [
+    "ammo:corrosive_rounds"
+  ],
+  "effects": [],
+  "positionHint": {
+    "preferredDirection": -0.1,
+    "preferredBranch": "ammo-1",
+    "priority": 0
+  },
+  "prerequisites": [
+    "core:unlock-ammo-cryo_rounds"
+  ],
+  "assets": {}
+}

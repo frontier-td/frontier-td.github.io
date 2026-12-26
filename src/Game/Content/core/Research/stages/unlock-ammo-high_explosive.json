@@ -1,0 +1,23 @@
+{
+  "id": "core:unlock-ammo-high_explosive",
+  "kind": "stage",
+  "name": "High Explosive Ammo",
+  "description": "Ammunition research (conventional ammunition): Detonates on impact with a much larger blast radius and stronger area damage.",
+  "icon": "projectile",
+  "category": "Weapons & Projectiles",
+  "cost": 1,
+  "creditCost": 180,
+  "unlocks": [
+    "ammo:high_explosive"
+  ],
+  "effects": [],
+  "positionHint": {
+    "preferredDirection": -0.1,
+    "preferredBranch": "ammo-0",
+    "priority": 0
+  },
+  "prerequisites": [
+    "core:unlock-ammo-incendiary"
+  ],
+  "assets": {}
+}

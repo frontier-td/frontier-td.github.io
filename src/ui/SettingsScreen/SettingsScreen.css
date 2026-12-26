@@ -430,3 +430,35 @@ button.set-preset:hover {
   flex-wrap: wrap;
   gap: 8px;
 }
+.set-data-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid rgba(210, 222, 198, 0.14);
+  border-radius: 13px;
+  background: rgba(255, 255, 255, 0.025);
+}
+.set-data-card + .set-data-card { margin-top: 12px; }
+.set-data-card.danger {
+  border-color: rgba(255, 110, 120, 0.32);
+  background: rgba(255, 90, 100, 0.055);
+}
+.set-data-head { display: flex; align-items: flex-start; gap: 11px; }
+.set-data-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.05);
+  color: #cfe0bd;
+}
+.set-data-card.danger .set-data-icon { color: #ff9fa8; background: rgba(255, 110, 120, 0.12); }
+.set-data-head h3 { margin: 0 0 4px; font-size: 14px; color: #f1f6eb; }
+.set-data-head p { margin: 0; font-size: 11.5px; line-height: 1.55; color: var(--text-2); }
+.set-data-head p b { color: #f3d9a4; }
+.set-data-card .set-reset-confirm,
+.set-data-card > .btn { align-self: flex-start; }
+.set-data-message { color: #cfe0bd; }

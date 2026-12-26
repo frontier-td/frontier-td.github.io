@@ -1,0 +1,23 @@
+{
+  "id": "core:unlock-ammo-fragmentation",
+  "kind": "stage",
+  "name": "Fragmentation Ammo",
+  "description": "Ammunition research (conventional ammunition): Bursts into multiple damaging fragments around the impact point.",
+  "icon": "projectile",
+  "category": "Weapons & Projectiles",
+  "cost": 1,
+  "creditCost": 200,
+  "unlocks": [
+    "ammo:fragmentation"
+  ],
+  "effects": [],
+  "positionHint": {
+    "preferredDirection": -0.1,
+    "preferredBranch": "ammo-0",
+    "priority": 0
+  },
+  "prerequisites": [
+    "core:unlock-ammo-high_explosive"
+  ],
+  "assets": {}
+}

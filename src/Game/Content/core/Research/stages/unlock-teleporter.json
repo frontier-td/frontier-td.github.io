@@ -1,0 +1,21 @@
+{
+  "id": "core:unlock-teleporter",
+  "kind": "stage",
+  "name": "Teleporter Gate",
+  "description": "Unlock the Teleporter Gate: a drivable warp pad that sends ground vehicles crossing it to a linked receiver.",
+  "icon": "portal",
+  "category": "General",
+  "cost": 1,
+  "creditCost": 260,
+  "unlocks": [
+    "structure:teleporter"
+  ],
+  "effects": [],
+  "positionHint": {
+    "preferredDirection": 0,
+    "preferredBranch": "teleport-root",
+    "priority": 0
+  },
+  "prerequisites": [],
+  "assets": {}
+}
