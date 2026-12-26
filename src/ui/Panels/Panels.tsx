@@ -377,12 +377,16 @@ function TurretDetails({
         <p className="field-help">{selectedPolicy.description}</p>
       </div>
 
-      {/* ---- Ammunition configuration ---- */}
-      <section className="upgrade-section ammo-section" aria-label="Ammunition">
-        <div className="section-line">
+      {/* ---- Ammunition configuration (collapsed accordion by default) ---- */}
+      <details className="upgrade-section upgrade-accordion ammo-section" aria-label="Ammunition">
+        <summary className="section-line accordion-summary">
           <h3>Ammunition</h3>
-          <span className="helper">{t.ammo.unlocked.length} / {t.ammo.compatible.length} unlocked</span>
-        </div>
+          <span className="accordion-meta">
+            <span className="helper">{equippedAmmo.name} · {t.ammo.unlocked.length}/{t.ammo.compatible.length} rounds</span>
+            <i className="accordion-chevron" aria-hidden="true" />
+          </span>
+        </summary>
+        <div className="accordion-body">
         <div className="ammo-list">
           {t.ammo.compatible.map((id) => {
             const a = AMMUNITION[id];
@@ -432,14 +436,19 @@ function TurretDetails({
           })}
         </div>
         <p className="field-help">Ammunition types are researched permanently with Research Points on the Research tree, shared by every weapon that can fire them and persisted across sessions. Prefer to test first? Trial a round for this game only with credits — trials and their equipped rounds reset next game. Switching between available rounds is free.</p>
-      </section>
-
-      {/* ---- Unlimited progressive upgrades ---- */}
-      <section className="upgrade-section" aria-label="Upgrades">
-        <div className="section-line">
-          <h3>Upgrades</h3>
-          <span className="helper">Unlimited levels · rising costs</span>
         </div>
+      </details>
+
+      {/* ---- Unlimited progressive upgrades (collapsed accordion by default) ---- */}
+      <details className="upgrade-section upgrade-accordion" aria-label="Upgrades">
+        <summary className="section-line accordion-summary">
+          <h3>Upgrades</h3>
+          <span className="accordion-meta">
+            <span className="helper">Unlimited · rising costs</span>
+            <i className="accordion-chevron" aria-hidden="true" />
+          </span>
+        </summary>
+        <div className="accordion-body">
         <div className="upgrade-list">
           {applicableUpgrades.map((key) => {
             const level = safeUpgradeLevel((t.upgrades as unknown as Record<string, number | undefined>)[key] ?? 0);
@@ -466,7 +475,8 @@ function TurretDetails({
           })}
         </div>
         <p className="field-help">Cost of each next upgrade = base cost × growth rate ^ current level. There is no maximum level.</p>
-      </section>
+        </div>
+      </details>
 
       <div className="panel-actions">
         {!mounted && t.repairCost > 0 && (

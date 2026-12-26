@@ -756,3 +756,61 @@
 .option-card.locked { opacity: 0.62; cursor: not-allowed; border-style: dashed; }
 .option-card.locked .mini-tag.locked-tag { margin-top: 5px; }
 .action-btn.locked { opacity: 0.8; border-style: dashed; }
+
+/* Collapsible tower panel accordions (Ammunition / Upgrades) */
+.upgrade-accordion {
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: rgba(17, 20, 17, 0.45);
+  overflow: hidden;
+}
+.upgrade-accordion > summary.accordion-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 10px;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  transition: background var(--transition);
+}
+.upgrade-accordion > summary.accordion-summary::-webkit-details-marker { display: none; }
+.upgrade-accordion > summary.accordion-summary::marker { content: ''; }
+.upgrade-accordion > summary.accordion-summary:hover { background: rgba(255, 255, 255, 0.035); }
+.upgrade-accordion > summary.accordion-summary:focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: -2px;
+  border-radius: 9px;
+}
+.upgrade-accordion .accordion-meta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+}
+.upgrade-accordion .helper {
+  font-size: 10.5px;
+  color: var(--muted);
+  text-align: right;
+  line-height: 1.3;
+}
+.accordion-chevron {
+  width: 7px;
+  height: 7px;
+  margin: 0 2px 3px 0;
+  border-right: 1.8px solid var(--cyan);
+  border-bottom: 1.8px solid var(--cyan);
+  transform: rotate(45deg);
+  transition: transform 160ms ease;
+  flex: none;
+}
+.upgrade-accordion[open] .accordion-chevron { transform: rotate(-135deg) translate(-1px, -1px); }
+.upgrade-accordion > .accordion-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 9px 10px;
+  border-top: 1px solid var(--border-soft);
+}
