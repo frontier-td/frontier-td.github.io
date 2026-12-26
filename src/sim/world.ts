@@ -1,5 +1,5 @@
 import type { BiomeId, Coord, Deposit, Obstacle, ObstacleKind, ResourceType, SerializedWorld, TerrainKind } from './types';
-import { RNG } from './rng';
+import { RNG } from '../engine/math/rng';
 import { coreRegistry } from '../Game/Content/coreContent';
 import { localId } from '../Game/Content/ContentIdentifier';
 

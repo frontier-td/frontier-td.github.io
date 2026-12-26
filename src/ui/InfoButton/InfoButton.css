@@ -1,0 +1,22 @@
+.info-btn:hover {
+  color: var(--cyan);
+  border-color: var(--cyan-line);
+  background: var(--cyan-soft);
+}
+.section-line h3 .info-btn {
+  margin-left: 2px;
+  vertical-align: middle;
+}
+.section-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.pop-head-actions,
+.context-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}

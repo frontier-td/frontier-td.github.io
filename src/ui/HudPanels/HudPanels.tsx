@@ -1,0 +1,906 @@
+import type { ReactNode } from 'react';
+import type { TrapKind, TurretConfig, WeaponFamily, WeaponId } from '../../sim/types';
+import { AIRBASE_COST, MODIFIERS, TRAP_DEFS, TRAP_ORDER, WEAPONS, turretCost, waveBonus } from '../../sim/content';
+import { DEFENSE_DEFS, DEFENSE_ORDER, TERRAIN_DEFS, type DefenseType, type EngineeredTerrain } from '../../sim/arsenal';
+import type { Snapshot } from '../../session';
+import { formatCredits, formatNumber } from '../../engine/format';
+import { InfoButton } from '../InfoButton/InfoButton';
+import {
+  IconAirbase,
+  IconClose,
+  IconInfo,
+  IconLock,
+  IconPlay,
+  IconSave,
+  IconSettings,
+  IconSoundOff,
+  IconSoundOn,
+  IconSurvey,
+  IconTurret,
+  IconWall,
+} from '../common/icons';
+
+// ---------------------------------------------------------------------------
+// Shared bits
+// ---------------------------------------------------------------------------
+
+function PanelHeader({ id, title, subtitle, onClose, infoTopic }: { id: string; title: string; subtitle?: string; onClose: () => void; infoTopic?: string }) {
+  return (
+    <header className="pop-head">
+      <div>
+        <h2 id={id}>{title}</h2>
+        {subtitle && <p>{subtitle}</p>}
+      </div>
+      <div className="pop-head-actions">
+        {infoTopic && <InfoButton topic={infoTopic} label={`About ${title}`} />}
+        <button type="button" className="icon-btn" onClick={onClose} aria-label={`Close ${title}`}>
+          <IconClose size={18} />
+        </button>
+      </div>
+    </header>
+  );
+}
+
+function PanelShell({
+  kind,
+  labelId,
+  title,
+  subtitle,
+  infoTopic,
+  onClose,
+  children,
+}: {
+  kind: string;
+  labelId: string;
+  title: string;
+  subtitle?: string;
+  infoTopic?: string;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <section className={`popover-panel panel-frame panel-${kind}`} role="dialog" aria-modal="false" aria-labelledby={labelId}>
+      <div className="sheet-grabber" aria-hidden="true" />
+      <PanelHeader id={labelId} title={title} subtitle={subtitle} infoTopic={infoTopic} onClose={onClose} />
+      <div className="pop-body">{children}</div>
+    </section>
+  );
+}
+
+function SectionLabel({ children, topic }: { children: ReactNode; topic?: string }) {
+  return (
+    <div className="section-label-row">
+      <h3 className="section-label">{children}</h3>
+      {topic && <InfoButton topic={topic} label={`About ${String(children).toLowerCase()}`} />}
+    </div>
+  );
+}
+
+function MiniBar({ value, max, tone = 'cyan' }: { value: number; max: number; tone?: 'green' | 'amber' | 'red' | 'cyan' }) {
+  const pct = max > 0 ? Math.max(0, Math.min(1, value / max)) : 0;
+  return (
+    <div className="health-bar" role="presentation">
+      <span className={`tone-${tone}`} style={{ width: `${pct * 100}%` }} />
+    </div>
+  );
+}
+
+function healthTone(ratio: number): 'green' | 'amber' | 'red' {
+  if (ratio > 0.55) return 'green';
+  if (ratio > 0.28) return 'amber';
+  return 'red';
+}
+
+// ---------------------------------------------------------------------------
+// Build panel
+// ---------------------------------------------------------------------------
+
+export interface TurretPreset {
+  id: string;
+  name: string;
+  config: TurretConfig;
+  description: string;
+  tags: string[];
+  family: WeaponFamily;
+}
+
+export const TURRET_PRESETS: TurretPreset[] = [
+  {
+    id: 'autocannon',
+    name: 'Autocannon',
+    config: { frameId: 'sentry', weaponId: 'autocannon', modifierId: 'none', policy: 'closest' },
+    description: 'Rapid tracer fire — reliable against swarms, scouts and aircraft.',
+    tags: ['Anti-air'],
+    family: 'kinetic',
+  },
+  {
+    id: 'flame',
+    name: 'Flamethrower',
+    config: { frameId: 'sentry', weaponId: 'flamethrower', modifierId: 'none', policy: 'closest' },
+    description: 'Short-range cone of burning fuel. Sets groups alight and leaves them burning; ground only.',
+    tags: ['Burn', 'Splash', 'Ground only'],
+    family: 'flame',
+  },
+  {
+    id: 'cryo',
+    name: 'Ice Tower',
+    config: { frameId: 'sentry', weaponId: 'cryo_emitter', modifierId: 'none', policy: 'closest' },
+    description: 'Freezing beam that chills enemies to 55% speed so walls and guns can finish them. Tracks aircraft.',
+    tags: ['Slows', 'Anti-air'],
+    family: 'cryo',
+  },
+  {
+    id: 'laser',
+    name: 'Laser Tower',
+    config: { frameId: 'sentry', weaponId: 'pulse_laser', modifierId: 'none', policy: 'closest' },
+    description: 'Pulse laser beam that cuts through armour and tracks aircraft.',
+    tags: ['Beam', 'Anti-air'],
+    family: 'laser',
+  },
+  {
+    id: 'saw',
+    name: 'Saw Blade Tower',
+    config: { frameId: 'sentry', weaponId: 'saw_blades', modifierId: 'none', policy: 'closest' },
+    description: 'Spins out a serrated blade that slices through every enemy in its lane. Damage upgrades fit hardened and diamond-tipped teeth.',
+    tags: ['Pierces lanes', 'Ground only'],
+    family: 'saw',
+  },
+  {
+    id: 'lava',
+    name: 'Lava Coater',
+    config: { frameId: 'sentry', weaponId: 'lava_coater', modifierId: 'none', policy: 'closest' },
+    description: 'Lobs molten rock that coats the target and nearby vehicles in lava, burning them hard over time. Ground only.',
+    tags: ['Lava coating', 'Splash'],
+    family: 'flame',
+  },
+  {
+    id: 'tesla',
+    name: 'Tesla Coil',
+    config: { frameId: 'sentry', weaponId: 'tesla_coil', modifierId: 'none', policy: 'closest' },
+    description: 'Chain lightning arcs between up to four enemies with falling damage. Tracks aircraft.',
+    tags: ['Chain', 'Anti-air'],
+    family: 'laser',
+  },
+  {
+    id: 'rocket',
+    name: 'Rocket Battery',
+    config: { frameId: 'sentry', weaponId: 'rocket_battery', modifierId: 'none', policy: 'closest' },
+    description: 'Homing rockets that arc over walls and burst in a small blast. Ground only.',
+    tags: ['Splash', 'Arcs over walls'],
+    family: 'plasma',
+  },
+  {
+    id: 'raygun',
+    name: 'Ray Gun',
+    config: { frameId: 'sentry', weaponId: 'ray_gun', modifierId: 'none', policy: 'closest' },
+    description: 'Piercing green ray that scorches every enemy along a line. Sweeps aircraft too.',
+    tags: ['Piercing beam', 'Anti-air'],
+    family: 'laser',
+  },
+  {
+    id: 'tornado',
+    name: 'Tornado Tower',
+    config: { frameId: 'sentry', weaponId: 'tornado_tower', modifierId: 'none', policy: 'closest' },
+    description: 'Whirlwind that lifts nearby ground vehicles and carries them back away from the base. Colossi resist; upgrades push farther.',
+    tags: ['Pushes back', 'Splash'],
+    family: 'wind',
+  },
+  {
+    id: 'rail',
+    name: 'Rail Cannon',
+    config: { frameId: 'sentry', weaponId: 'railcannon', modifierId: 'none', policy: 'closest' },
+    description: 'Long-range armour piercing rounds for siege units. Ground targets only.',
+    tags: ['Ground only', 'Long range'],
+    family: 'kinetic',
+  },
+  {
+    id: 'mortar',
+    name: 'Plasma Mortar',
+    config: { frameId: 'sentry', weaponId: 'plasma_mortar', modifierId: 'none', policy: 'closest' },
+    description: 'Lobs an explosive shell over walls. Strong against groups; ground only.',
+    tags: ['Splash', 'Arcs over walls'],
+    family: 'plasma',
+  },
+];
+
+interface BuildPanelProps {
+  snap: Snapshot;
+  onClose: () => void;
+  onPickTurret: (config: TurretConfig) => void;
+  onPickAirbase: () => void;
+  onPickTrap: (trap: TrapKind) => void;
+  onPickDefense: (defenseType: DefenseType) => void;
+  onPickTerrain: (terrain: EngineeredTerrain) => void;
+  onOpenWorkshop: () => void;
+  onExplore: () => void;
+}
+
+export function BuildPanel({ snap, onClose, onPickTurret, onPickAirbase, onPickTrap, onPickDefense, onPickTerrain, onOpenWorkshop, onExplore }: BuildPanelProps) {
+  const credits = snap.credits;
+  const airbaseAffordable = credits >= AIRBASE_COST;
+  // Air-capable turrets are only offered when the optional aircraft system is enabled.
+  const visiblePresets = TURRET_PRESETS.filter((preset) => snap.aircraftEnabled || !WEAPONS[preset.config.weaponId].airSpecialist);
+
+  return (
+    <PanelShell kind="build" labelId="panel-build-title" title="Build" subtitle="Pick something to place on the grid." infoTopic="build" onClose={onClose}>
+      <div className="panel-section">
+        <SectionLabel topic="workshop">Defence</SectionLabel>
+        {snap.towerCostMult > 1.001 && (
+          <p className="field-help tower-demand-note" role="note">
+            Tower demand surcharge: <b>+{Math.round((snap.towerCostMult - 1) * 100)}%</b> on new turrets and defensive towers (each built tower adds 3%).
+          </p>
+        )}
+        <div className="build-list">
+          {visiblePresets.map((preset) => {
+            const cost = Math.round(turretCost(preset.config) * snap.towerCostMult);
+            const affordable = credits >= cost;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                className={`build-item family-${preset.family} ${affordable ? '' : 'unaffordable'}`}
+                onClick={() => onPickTurret(preset.config)}
+                title={affordable ? `Place ${preset.name} (${formatCredits(cost)})` : `Need ${formatCredits(cost - credits)} more`}
+              >
+                <span className="build-item-icon">
+                  <IconTurret size={20} />
+                </span>
+                <span className="build-item-text">
+                  <span className="build-item-title">
+                    <b>{preset.name}</b>
+                    <em>{formatCredits(cost)}</em>
+                  </span>
+                  <span className="build-item-desc">{preset.description}</span>
+                  <span className="build-item-tags">
+                    {preset.tags.map((t) => (
+                      <span className="mini-tag" key={t}>
+                        {t}
+                      </span>
+                    ))}
+                  </span>
+                </span>
+              </button>
+            );
+          })}
+
+          <button type="button" className="build-item workshop" onClick={onOpenWorkshop}>
+            <span className="build-item-icon violet">
+              <IconTurret size={20} />
+            </span>
+            <span className="build-item-text">
+              <span className="build-item-title">
+                <b>Custom turret</b>
+                <em>Turret Workshop</em>
+              </span>
+              <span className="build-item-desc">Combine a chassis, weapon and payload for a specialised role.</span>
+            </span>
+          </button>
+        </div>
+      </div>
+
+      {snap.modTowers.length > 0 && (
+        <div className="panel-section">
+          <SectionLabel topic="workshop">Mod towers</SectionLabel>
+          <p className="field-help">Community and custom towers registered through the content managers. Their definitions, stats, abilities and assets come from the installed mod packages.</p>
+          <div className="build-list">
+            {snap.modTowers.map((mt) => {
+              const affordable = credits >= mt.cost;
+              return (
+                <button
+                  key={mt.id}
+                  type="button"
+                  className={`build-item mod-tower family-${mt.family} origin-${mt.origin} ${affordable ? '' : 'unaffordable'}`}
+                  onClick={() => onPickTurret(mt.config)}
+                  title={affordable ? `Place ${mt.name} (${formatCredits(mt.cost)})` : `Need ${formatCredits(mt.cost - credits)} more`}
+                >
+                  <span className="build-item-icon violet">
+                    <IconTurret size={20} />
+                  </span>
+                  <span className="build-item-text">
+                    <span className="build-item-title">
+                      <b>{mt.name}</b>
+                      <em>{formatCredits(mt.cost)}</em>
+                    </span>
+                    <span className="build-item-desc">{mt.description || 'Registered mod tower.'}</span>
+                    <span className="build-item-tags">
+                      {mt.tags.map((t) => (
+                        <span className="mini-tag" key={t}>
+                          {t}
+                        </span>
+                      ))}
+                    </span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      <div className="panel-section">
+        <SectionLabel topic="traps">Traps</SectionLabel>
+        <p className="field-help">Traps can be placed on any open cell. Line narrow paths with them to catch the biggest columns of enemies.</p>
+        <div className="build-list">
+          {TRAP_ORDER.map((trapId) => {
+            const trap = TRAP_DEFS[trapId];
+            const affordable = credits >= trap.cost;
+            return (
+              <button
+                key={trapId}
+                type="button"
+                className={`build-item trap trap-${trapId} ${affordable ? '' : 'unaffordable'}`}
+                onClick={() => onPickTrap(trapId)}
+                title={affordable ? `Lay a ${trap.name} (${formatCredits(trap.cost)})` : `Need ${formatCredits(trap.cost - credits)} more`}
+              >
+                <span className="build-item-icon wind">
+                  <IconWall size={20} />
+                </span>
+                <span className="build-item-text">
+                  <span className="build-item-title">
+                    <b>{trap.name}</b>
+                    <em>{formatCredits(trap.cost)}</em>
+                  </span>
+                  <span className="build-item-desc">{trap.description}</span>
+                  <span className="build-item-tags">
+                    {trap.tags.map((tag) => (
+                      <span className="mini-tag" key={tag}>
+                        {tag}
+                      </span>
+                    ))}
+                  </span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="panel-section">
+        <SectionLabel topic="aircraft">Support</SectionLabel>
+        {snap.aircraftEnabled ? (
+          snap.hasAirbase ? (
+            <div className="build-item static done">
+              <span className="build-item-icon amber">
+                <IconAirbase size={20} />
+              </span>
+              <span className="build-item-text">
+                <span className="build-item-title">
+                  <b>Airbase</b>
+                  <em>Operational</em>
+                </span>
+                <span className="build-item-desc">{snap.aircraftCount} of {snap.aircraftCapacity} interceptors airborne. Select the Airbase on the grid to build more.</span>
+              </span>
+            </div>
+          ) : (
+            <button
+              type="button"
+              className={`build-item air ${airbaseAffordable ? '' : 'unaffordable'}`}
+              onClick={onPickAirbase}
+              title={airbaseAffordable ? `Place an Airbase (${formatCredits(AIRBASE_COST)})` : `Need ${formatCredits(AIRBASE_COST - credits)} more`}
+            >
+              <span className="build-item-icon amber">
+                <IconAirbase size={20} />
+              </span>
+              <span className="build-item-text">
+                <span className="build-item-title">
+                  <b>Airbase</b>
+                  <em>{formatCredits(AIRBASE_COST)}</em>
+                </span>
+                <span className="build-item-desc">Launches autonomous interceptors that defend the installation. One per base.</span>
+                <span className="build-item-tags">
+                  <span className="mini-tag">Aircraft enabled</span>
+                </span>
+              </span>
+            </button>
+          )
+        ) : (
+          <div className="build-item static locked">
+            <span className="build-item-icon">
+              <IconLock size={18} />
+            </span>
+            <span className="build-item-text">
+              <span className="build-item-title">
+                <b>Aircraft</b>
+                <em>Off</em>
+              </span>
+              <span className="build-item-desc">Optional system. Enable aircraft in Custom rules when starting a new game.</span>
+            </span>
+          </div>
+        )}
+      </div>
+
+      <div className="panel-section">
+        <SectionLabel>Engineering structures</SectionLabel>
+        <p className="field-help">Non-projectile defences that shape the battlefield. Select one for interactive placement and range preview.</p>
+        <div className="build-list engineering-list">
+          {DEFENSE_ORDER.map((type) => {
+            const def = DEFENSE_DEFS[type];
+            const cost = Math.round(def.cost * snap.towerCostMult);
+            const affordable = credits >= cost;
+            return (
+              <button
+                key={type}
+                type="button"
+                className={`build-item engineering-item def-${type} ${affordable ? '' : 'unaffordable'}`}
+                onClick={() => onPickDefense(type)}
+                title={affordable ? `Place ${def.name} (${formatCredits(cost)})` : `Need ${formatCredits(cost - credits)} more`}
+              >
+                <span className={`build-item-icon eng-${type}`} aria-hidden="true">{type === 'radiation' ? '☢' : type === 'blades' ? '✹' : type === 'push' ? '➤' : type === 'gate' ? 'ϟ' : '◉'}</span>
+                <span className="build-item-text">
+                  <span className="build-item-title">
+                    <b>{def.name}</b>
+                    <em>{formatCredits(cost)}</em>
+                  </span>
+                  <span className="build-item-desc">{def.description}</span>
+                  <span className="build-item-tags">
+                    {def.tags.map((t) => <span className="mini-tag" key={t}>{t}</span>)}
+                    {type === 'blackhole' && <span className="mini-tag warn-tag">Interference warning</span>}
+                  </span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="panel-section">
+        <SectionLabel>Terrain engineering</SectionLabel>
+        <p className="field-help">Place connected water or lava channels. Channels are impassable to normal routing and cannot seal the last route to the base. Push enemies into them to destroy them.</p>
+        <div className="build-list terrain-list">
+          {(Object.keys(TERRAIN_DEFS) as EngineeredTerrain[]).map((terrain) => {
+            const def = TERRAIN_DEFS[terrain];
+            const affordable = credits >= def.cost;
+            return (
+              <button
+                key={terrain}
+                type="button"
+                className={`build-item terrain-item terrain-${terrain} ${affordable ? '' : 'unaffordable'}`}
+                onClick={() => onPickTerrain(terrain)}
+                title={affordable ? `Place ${def.name} (${formatCredits(def.cost)} per cell)` : `Need ${formatCredits(def.cost - credits)} more`}
+              >
+                <span className={`build-item-icon terrain-swatch terrain-${terrain}`} aria-hidden="true" />
+                <span className="build-item-text">
+                  <span className="build-item-title">
+                    <b>{def.name}</b>
+                    <em>{formatCredits(def.cost)} / cell</em>
+                  </span>
+                  <span className="build-item-desc">{def.description}</span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="panel-section">
+        <SectionLabel topic="waves">Infrastructure</SectionLabel>
+        <button type="button" className="build-item explore" onClick={onExplore} title="Reveal more of the world in every direction — always free">
+          <span className="build-item-icon cyan">
+            <IconSurvey size={20} />
+          </span>
+          <span className="build-item-text">
+            <span className="build-item-title">
+              <b>Explore surroundings</b>
+              <em>Free</em>
+            </span>
+            <span className="build-item-desc">Reveal more territory in every direction. {snap.exploration.label} explored so far.</span>
+          </span>
+        </button>
+      </div>
+    </PanelShell>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Research panel
+// ---------------------------------------------------------------------------
+
+const WEAPON_ORDER: WeaponId[] = ['autocannon', 'flamethrower', 'lava_coater', 'cryo_emitter', 'pulse_laser', 'ray_gun', 'saw_blades', 'tesla_coil', 'rocket_battery', 'tornado_tower', 'railcannon', 'plasma_mortar'];
+
+interface ResearchPanelProps {
+  snap: Snapshot;
+  onClose: () => void;
+  onManageTurret: (id: number) => void;
+  onOpenWorkshop: () => void;
+}
+
+export function ResearchPanel({ snap, onClose, onManageTurret, onOpenWorkshop }: ResearchPanelProps) {
+  const counts = new Map<WeaponId, number>();
+  for (const t of snap.turrets) counts.set(t.weaponId, (counts.get(t.weaponId) ?? 0) + 1);
+
+  return (
+    <PanelShell kind="research" labelId="panel-research-title" title="Research" subtitle="Weapon systems, field upgrades and payloads." infoTopic="upgrades" onClose={onClose}>
+      <div className="panel-section">
+        <SectionLabel topic="workshop">Weapon systems</SectionLabel>
+        <div className="research-list">
+          {WEAPON_ORDER.filter((id) => snap.aircraftEnabled || !WEAPONS[id].airSpecialist).map((id) => {
+            const w = WEAPONS[id];
+            const count = counts.get(id) ?? 0;
+            return (
+              <div className={`research-row family-${w.family}`} key={id}>
+                <span className="research-dot" aria-hidden="true" />
+                <div className="research-text">
+                  <div className="research-title">
+                    <b>{w.name}</b>
+                    <em>{w.techBand}</em>
+                  </div>
+                  <p>{w.description}</p>
+                </div>
+                <span className={`mini-tag ${count > 0 ? 'good' : ''}`}>{count > 0 ? `In service ×${count}` : 'Available'}</span>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="panel-section">
+        <SectionLabel topic="tower-performance">Field upgrades</SectionLabel>
+        {snap.turrets.length === 0 ? (
+          <p className="panel-empty">No turrets built yet. Once a turret is placed, select it to buy Damage, Fire Rate and Range upgrades.</p>
+        ) : (
+          <div className="research-list">
+            {snap.turrets.map((t) => (
+              <div className={`upgrade-summary-row ${t.warning ? 'warned' : ''}`} key={t.id}>
+                <div className="upgrade-summary-text">
+                  <b>
+                    {t.weaponName}
+                    {t.warning && <span className="inline-warning" title={t.warning.detail}> · {t.warning.title}</span>}
+                  </b>
+                  <em>
+                    {t.frameName} · Damage {t.upgrades.damage}/3 · Fire rate {t.upgrades.rate}/3 · Range {t.upgrades.range}/3
+                  </em>
+                </div>
+                <button type="button" className="btn ghost small" onClick={() => onManageTurret(t.id)}>
+                  Manage
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="panel-section">
+        <SectionLabel topic="workshop">Payloads</SectionLabel>
+        <div className="research-list">
+          {(['incendiary', 'cryo'] as const).map((id) => {
+            const m = MODIFIERS[id];
+            return (
+              <div className={`research-row family-${id === 'cryo' ? 'laser' : 'kinetic'}`} key={id}>
+                <span className="research-dot" aria-hidden="true" />
+                <div className="research-text">
+                  <div className="research-title">
+                    <b>{m.name}</b>
+                    <em>{formatCredits(m.cost)}</em>
+                  </div>
+                  <p>{m.description}</p>
+                </div>
+                <span className="mini-tag">Workshop</span>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="panel-callout">
+        <div>
+          <b>Want a specialised loadout?</b>
+          <p>Combine a chassis, weapon and payload in the Turret Workshop, or select a placed turret to buy upgrades.</p>
+        </div>
+        <button type="button" className="btn secondary small" onClick={onOpenWorkshop}>
+          Open Workshop
+        </button>
+      </div>
+    </PanelShell>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Base panel
+// ---------------------------------------------------------------------------
+
+interface BasePanelProps {
+  snap: Snapshot;
+  onClose: () => void;
+  onRepairBase: () => void;
+  onOpenCredits: () => void;
+  onOpenMenu: () => void;
+}
+
+export function BasePanel({ snap, onClose, onRepairBase, onOpenCredits, onOpenMenu }: BasePanelProps) {
+  const ratio = snap.baseMaxHp > 0 ? snap.baseHp / snap.baseMaxHp : 0;
+  const canRepair = snap.repairBaseCost > 0 && snap.credits >= snap.repairBaseCost;
+  return (
+    <PanelShell kind="base" labelId="panel-base-title" title="Base" subtitle="Keep the command base standing." infoTopic="base" onClose={onClose}>
+      <div className="base-health-card">
+        <div className="base-health-top">
+          <div>
+            <span className="metric-label">Base health</span>
+            <b className="metric-big">
+              {formatNumber(Math.ceil(snap.baseHp))} <em>/ {formatNumber(snap.baseMaxHp)}</em>
+            </b>
+          </div>
+          <button
+            type="button"
+            className="btn cyan small"
+            onClick={onRepairBase}
+            disabled={!canRepair}
+            title={snap.repairBaseCost <= 0 ? 'The base is at full health' : !canRepair ? 'Not enough credits' : 'Restore the base to full health'}
+          >
+            {snap.repairBaseCost <= 0 ? 'Fully repaired' : `Repair · ${formatCredits(snap.repairBaseCost)}`}
+          </button>
+        </div>
+        <MiniBar value={snap.baseHp} max={snap.baseMaxHp} tone={healthTone(ratio)} />
+        <p className="field-help">Repairs restore the base to full health. If its health reaches zero, the mission ends.</p>
+      </div>
+
+      <div className="panel-section">
+        <SectionLabel>Installation</SectionLabel>
+        <div className="overview-grid">
+          <div>
+            <span>Credits</span>
+            <b>{formatCredits(snap.credits)}</b>
+          </div>
+          <div>
+            <span>Explored area</span>
+            <b>{snap.exploration.span} × {snap.exploration.span}</b>
+          </div>
+          <div>
+            <span>Turrets</span>
+            <b>{snap.turretCount}</b>
+          </div>
+          <div>
+            <span>Walls</span>
+            <b>{snap.wallCount}</b>
+          </div>
+          {snap.aircraftEnabled && (
+            <div>
+              <span>Aircraft</span>
+              <b>{snap.aircraftCount} <em>/ {snap.aircraftCapacity}</em></b>
+            </div>
+          )}
+          <div>
+            <span>Wave starting cost</span>
+            <b>Free</b>
+          </div>
+        </div>
+        <p className="field-help">
+          Starting a wave is always free — there are no wave fees or upkeep charges. Expand territory with <b>Build → Explore surroundings</b>. Manage upgrades from <b>Research</b>.
+        </p>
+      </div>
+
+      <div className="panel-actions">
+        <button type="button" className="btn secondary small" onClick={onOpenCredits}>
+          View credits
+        </button>
+        <button type="button" className="btn ghost small" onClick={onOpenMenu}>
+          Command menu
+        </button>
+      </div>
+    </PanelShell>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Credits panel
+// ---------------------------------------------------------------------------
+
+export function CreditsPanel({ snap, onClose }: { snap: Snapshot; onClose: () => void }) {
+  const otherEarned = Math.max(0, snap.stats.creditsEarned - snap.stats.killCredits);
+  return (
+    <PanelShell kind="credits" labelId="panel-credits-title" title="Credits" subtitle="Your primary resource." infoTopic="waves" onClose={onClose}>
+      <div className="credits-hero">
+        <span className="credit-badge">£</span>
+        <div>
+          <b>{formatCredits(snap.credits)}</b>
+          <em>available now</em>
+        </div>
+      </div>
+      <p className="field-help">
+        Destroy enemies to earn bounties — tougher models pay more. Clearing a wave pays a bonus. Starting a wave is always free: there are no wave fees and no upkeep charges. Credits pay only for construction, upgrades and repairs.
+      </p>
+      <dl className="ledger">
+        <div>
+          <dt>Starting credits</dt>
+          <dd>{formatCredits(snap.startingCredits)}</dd>
+        </div>
+        <div>
+          <dt>Enemy bounties</dt>
+          <dd className="positive">+{formatCredits(snap.stats.killCredits)}</dd>
+        </div>
+        <div>
+          <dt>Wave bonuses &amp; refunds</dt>
+          <dd className="positive">+{formatCredits(otherEarned)}</dd>
+        </div>
+        <div>
+          <dt>Spent on construction &amp; upgrades</dt>
+          <dd className="negative">−{formatCredits(snap.stats.creditsSpent)}</dd>
+        </div>
+      </dl>
+      <div className="ledger-next single">
+        <div>
+          <span>Next wave clear bonus</span>
+          <b className="positive">+{formatCredits(waveBonus(snap.wave))}</b>
+        </div>
+      </div>
+      <p className="field-help">Wave start cost: <b>£0</b>. Wave upkeep: <b>£0</b>.</p>
+    </PanelShell>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Wave panel
+// ---------------------------------------------------------------------------
+
+interface WavePanelProps {
+  snap: Snapshot;
+  onClose: () => void;
+  onStartWave: () => void;
+}
+
+export function WavePanel({ snap, onClose, onStartWave }: WavePanelProps) {
+  const endless = snap.totalWaves === 0;
+  const bonus = waveBonus(snap.wave);
+  return (
+    <PanelShell
+      kind="wave"
+      labelId="panel-wave-title"
+      title={`Wave ${snap.wave}`}
+      subtitle={endless ? 'Endless campaign' : `Wave ${snap.wave} of ${snap.totalWaves}`}
+      infoTopic="waves"
+      onClose={onClose}
+    >
+      <div className={`wave-status-line ${snap.waveActive ? 'active' : ''}`}>
+        <span className="status-dot" aria-hidden="true" />
+        <b>{snap.waveActive ? 'In progress' : 'Waiting to launch'}</b>
+        {snap.preview.boss && <span className="boss-tag">Boss wave</span>}
+      </div>
+      {snap.waveActive ? (
+        <p className="field-help">
+          {snap.waveRemaining} {snap.waveRemaining === 1 ? 'enemy remains' : 'enemies remain'}. The next wave begins once the field is clear. Clearing it expands explored territory and pays a bonus.
+        </p>
+      ) : (
+        <p className="field-help">
+          {snap.preview.boss ? 'A Siege Colossus leads this assault. Select its components and use Focus Target to strip its systems.' : 'Launch when your defences are ready. Enemies emerge beyond the explored frontier in every direction and choose their own routes.'} Starting this wave is free.
+        </p>
+      )}
+      <div className="panel-section">
+        <h3 className="section-label">{snap.waveActive ? 'Current wave' : 'Next wave'}</h3>
+        <div className="roster-list">
+          {snap.preview.entries.map((e) => (
+            <div className={`roster-row ${e.type === 'colossus' ? 'boss' : ''}`} key={e.type}>
+              <span className="roster-count">{e.count}×</span>
+              <span className="roster-name">{e.name}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+      <div className="ledger-next single">
+        <div>
+          <span>Wave clear bonus</span>
+          <b className="positive">+{formatCredits(bonus)}</b>
+        </div>
+      </div>
+      {!snap.waveActive && (
+        <button type="button" className="btn primary full" onClick={onStartWave} disabled={snap.status !== 'playing'}>
+          <IconPlay size={16} /> Start wave {snap.wave} · Free
+        </button>
+      )}
+    </PanelShell>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Settings panel
+// ---------------------------------------------------------------------------
+
+interface SettingsPanelProps {
+  snap: Snapshot;
+  tutorialEnabled: boolean;
+  onToggleTutorial: (enabled: boolean) => void;
+  onToggleSound: () => void;
+  onToggleDamageNumbers: () => void;
+  onOpenGuide: () => void;
+  onClose: () => void;
+  onOpenMenu: () => void;
+  onSave: () => void;
+}
+
+const TOUCH_MANUAL_KEYS = new Set(['Click / tap', 'Drag', 'Wheel / pinch']);
+
+const MANUAL_ROWS: [string, string][] = [
+  ['Click / tap', 'Select an enemy, structure, deposit or obstacle, or place a structure'],
+  ['Drag', 'Pan the battlefield'],
+  ['Wheel / pinch', 'Zoom in and out'],
+  ['B', 'Open or close Build'],
+  ['Q', 'Walls — click or drag to place'],
+  ['R', 'Open or close Research'],
+  ['C', 'Open or close Base'],
+  ['E', 'Open the Turret Workshop'],
+  ['F', 'Focus Target on the selected enemy'],
+  ['X', 'Cancel the global focus order'],
+  ['Space', 'Pause or resume'],
+  ['Enter', 'Start the next wave'],
+  ['Esc / right-click', 'Cancel placement or close a panel'],
+];
+
+export function SettingsPanel({ snap, tutorialEnabled, onToggleTutorial, onToggleSound, onToggleDamageNumbers, onOpenGuide, onClose, onOpenMenu, onSave }: SettingsPanelProps) {
+  return (
+    <PanelShell kind="settings" labelId="panel-settings-title" title="Settings" infoTopic="getting-started" onClose={onClose}>
+      <div className="panel-section">
+        <h3 className="section-label">Preferences</h3>
+        <div className="setting-row">
+          <div className="setting-copy">
+            <b>Sound</b>
+            <span>Weapon fire, impacts, alarms and interface cues.</span>
+          </div>
+          <div className="setting-control">
+            {snap.audioEnabled ? <IconSoundOn size={16} /> : <IconSoundOff size={16} />}
+            <button type="button" role="switch" aria-checked={snap.audioEnabled} aria-label="Sound" className={`switch ${snap.audioEnabled ? 'on' : ''}`} onClick={onToggleSound}>
+              <span />
+            </button>
+          </div>
+        </div>
+        <div className="setting-row">
+          <div className="setting-copy">
+            <b>Damage numbers</b>
+            <span>Floating numbers over enemies hit by your turrets.</span>
+          </div>
+          <div className="setting-control">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={snap.damageNumbersEnabled}
+              aria-label="Damage numbers"
+              className={`switch ${snap.damageNumbersEnabled ? 'on' : ''}`}
+              onClick={onToggleDamageNumbers}
+            >
+              <span />
+            </button>
+          </div>
+        </div>
+        <div className="setting-row">
+          <div className="setting-copy">
+            <b>Tutorial tips</b>
+            <span>Short contextual hints for new players. Completed tips stay remembered.</span>
+          </div>
+          <div className="setting-control">
+            <button type="button" role="switch" aria-checked={tutorialEnabled} aria-label="Tutorial tips" className={`switch ${tutorialEnabled ? 'on' : ''}`} onClick={() => onToggleTutorial(!tutorialEnabled)}>
+              <span />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div className="panel-section">
+        <h3 className="section-label">Field manual</h3>
+        <div className="manual-list">
+          {MANUAL_ROWS.map(([keys, text]) => (
+            <div className={`manual-row ${TOUCH_MANUAL_KEYS.has(keys) ? 'touch-row' : 'key-row'}`} key={keys}>
+              <kbd>{keys}</kbd>
+              <span>{text}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div className="panel-section">
+        <h3 className="section-label">This game</h3>
+        <div className="setting-actions">
+          <button type="button" className="btn secondary" onClick={onOpenGuide}>
+            <IconInfo size={16} /> Field guide
+          </button>
+          <button type="button" className="btn secondary" onClick={onSave} disabled={snap.deploy.active}>
+            <IconSave size={16} /> Save game
+          </button>
+          <button type="button" className="btn ghost" onClick={onOpenMenu}>
+            <IconSettings size={16} /> Command menu
+          </button>
+        </div>
+        <p className="field-help">
+          {snap.rules.presetName} · Wave {snap.wave}
+          {snap.totalWaves > 0 ? ` of ${snap.totalWaves}` : ' · Endless'}. Saves stay on this device. Autosave runs after each cleared wave.
+        </p>
+      </div>
+    </PanelShell>
+  );
+}

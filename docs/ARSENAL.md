@@ -1,6 +1,6 @@
 # Advanced Arsenal Reference
 
-This document summarizes the data-driven weapon, ammunition, upgrade, defensive-structure and terrain systems. The single source of catalogue data is `src/sim/arsenal.ts`; authoritative runtime behaviour lives in `src/sim/simulation.ts`, with presentation in `src/render/Renderer.ts` and configuration UI in `src/ui/Panels.tsx` / `src/ui/HudPanels.tsx`.
+This document summarizes the data-driven weapon, ammunition, upgrade, defensive-structure and terrain systems. The single source of catalogue data is `src/sim/arsenal.ts`; authoritative runtime behaviour lives in `src/sim/simulation.ts`, with presentation in `src/engine/render/Renderer.ts` and configuration UI in `src/ui/Panels/Panels.tsx` / `src/ui/HudPanels/HudPanels.tsx`.
 
 ## Ammunition
 
@@ -12,7 +12,7 @@ This document summarizes the data-driven weapon, ammunition, upgrade, defensive-
 
 ## Upgrades
 
-Turret upgrades are unlimited. `UPGRADE_ORDER` / `UPGRADE_DEFS` define cost factor, exponential growth and effect per level:
+Turret upgrades are unlimited. Tower-type construction costs escalate by 3% compounding per existing tower (`TOWER_COST_ESCALATION` / `towerCostMultiplier`), affecting turrets, wall-mounted weapons and static defences but not walls, traps or Airbases. Build-panel and placement hints show the current multiplier. `UPGRADE_ORDER` / `UPGRADE_DEFS` define cost factor, exponential growth and effect per level:
 
 `nextCost = round(max(5, baseWeaponConstructionCost × baseFactor) × growth^currentLevel)`
 

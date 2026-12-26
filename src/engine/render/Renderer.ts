@@ -1,0 +1,2388 @@
+import * as THREE from 'three';
+import type { Enemy, FocusOrder, FrameId, SimEvent, SimStatus, Structure, TrapKind, WeaponId } from '../../sim/types';
+import { ENEMIES, WEAPONS } from '../../sim/content';
+import { AMMUNITION, defenseStats } from '../../sim/arsenal';
+import { bossComponentWorldPos, type Simulation } from '../../sim/simulation';
+import { CHUNK_SIZE, DEPLOY_REVEAL_RADIUS, RESOURCE_INFO, WORLD_PAN_LIMIT } from '../../sim/world';
+import { createTextures, type SpriteTextures } from './textures';
+import { localId } from '../../Game/Content/ContentIdentifier';
+import { renderProfile, type GameSettings, type RenderProfile } from '../../settings';
+
+export type EntityTextureKind = 'turretHead' | 'turretBase' | 'enemy' | 'trap';
+
+export interface GhostInfo {
+  tool: 'wall' | 'turret' | 'airbase' | 'base' | 'roadway' | 'trap' | 'defense' | 'terrain';
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  valid: boolean;
+  range: number;
+  cx: number;
+  cy: number;
+  /** Preview artwork hints for the translucent ghost structure. */
+  frameId?: FrameId;
+  weaponId?: WeaponId;
+  trap?: TrapKind;
+  defenseType?: string;
+  terrain?: 'water' | 'lava';
+}
+
+export interface RenderSelection {
+  kind: 'enemy' | 'structure' | 'deposit' | 'obstacle';
+  id: number | string;
+  componentId?: string | null;
+}
+
+export interface RenderState {
+  ghost: GhostInfo | null;
+  selection: RenderSelection | null;
+  focus: FocusOrder | null;
+  warningHoverId: number | null;
+}
+
+interface StructureView {
+  group: THREE.Group;
+  kind: Structure['kind'];
+  head?: THREE.Mesh;
+  baseMat?: THREE.MeshBasicMaterial;
+  headMat?: THREE.MeshBasicMaterial;
+  warning?: THREE.Mesh;
+  warningMat?: THREE.MeshBasicMaterial;
+  /** 3×3 cluster of upgrade pips: rows = damage / rate / range, columns = level 1-3. */
+  pipGroup?: THREE.Group;
+  pips?: { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; row: number; col: number; filled: boolean }[];
+  pipBackingMat?: THREE.MeshBasicMaterial;
+  frameId?: string;
+  weaponId?: string;
+  trapType?: string;
+  /** Static defence visual extras. */
+  bladeGroup?: THREE.Group;
+  blades?: THREE.Mesh[];
+  fieldRing?: THREE.Mesh;
+  fieldMat?: THREE.MeshBasicMaterial;
+  coreMesh?: THREE.Mesh;
+  coreMat?: THREE.MeshBasicMaterial;
+  extraMats?: THREE.MeshBasicMaterial[];
+  /** Animated turret feedback */
+  muzzle?: THREE.Mesh;
+  muzzleMat?: THREE.MeshBasicMaterial;
+  halo?: THREE.Mesh;
+  haloMat?: THREE.MeshBasicMaterial;
+  recoil?: number;
+  flash?: number;
+}
+
+const UPGRADE_ROW_COLORS = [0xffb547, 0x5fe3ff, 0x74e39a] as const;
+
+interface EnemyView {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  hpBg: THREE.Mesh;
+  hpFg: THREE.Mesh;
+  hpMat: THREE.MeshBasicMaterial;
+  comps: Map<string, { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial }>;
+  lastHp: number;
+  flash: number;
+  displaySize: number;
+  enemyType?: string;
+}
+
+interface BeamFx {
+  line: THREE.Line;
+  mat: THREE.LineBasicMaterial;
+  ttl: number;
+  max: number;
+  opacity: number;
+}
+
+interface RingFx {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  ttl: number;
+  max: number;
+  from: number;
+  to: number;
+  opacity: number;
+}
+
+interface ParticleFx {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  vx: number;
+  vy: number;
+  ttl: number;
+  max: number;
+  size0: number;
+  size1: number;
+  drag: number;
+  active: boolean;
+}
+
+interface ChunkGroundView {
+  mesh: THREE.Mesh;
+  mat: THREE.ShaderMaterial;
+  data: Uint8Array;
+  tex: THREE.DataTexture;
+  key: string;
+  version: number;
+  active: boolean;
+}
+
+interface DamageNumber {
+  el: HTMLSpanElement;
+  ttl: number;
+  max: number;
+  x: number;
+  y: number;
+  rise: number;
+  drift: number;
+  active: boolean;
+}
+
+const CAM_MIN_ZOOM = 0.3;
+const CAM_MAX_ZOOM = 2.6;
+const MAX_CHUNK_VIEWS = 48;
+const ROCK_CAP = 1600;
+const DEPOSIT_CAP = 600;
+
+const GROUND_VERT = /* glsl */ `
+  varying vec2 vWorld;
+  void main() {
+    vec4 wp = modelMatrix * vec4(position, 1.0);
+    vWorld = wp.xy;
+    gl_Position = projectionMatrix * viewMatrix * wp;
+  }
+`;
+
+const GROUND_FRAG = /* glsl */ `
+  precision highp float;
+  uniform sampler2D uData;
+  uniform float uSize;
+  uniform vec2 uOrigin;
+  uniform float uTime;
+  uniform float uLineWidth;
+  uniform vec2 uExploreCenter;
+  uniform float uExploreRadius;
+  uniform float uHasBase;
+  uniform vec2 uBaseWorld;
+  varying vec2 vWorld;
+
+  float hash21(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+  }
+
+  vec3 biomeGround(int b) {
+    if (b == 0) return vec3(0.050, 0.130, 0.100);
+    if (b == 1) return vec3(0.200, 0.140, 0.070);
+    if (b == 2) return vec3(0.120, 0.190, 0.260);
+    if (b == 3) return vec3(0.130, 0.145, 0.175);
+    if (b == 4) return vec3(0.125, 0.105, 0.090);
+    if (b == 5) return vec3(0.085, 0.070, 0.078);
+    return vec3(0.060, 0.105, 0.075);
+  }
+
+  vec3 biomeRough(int b) {
+    if (b == 0) return vec3(0.100, 0.140, 0.085);
+    if (b == 1) return vec3(0.300, 0.205, 0.100);
+    if (b == 2) return vec3(0.085, 0.150, 0.230);
+    if (b == 3) return vec3(0.080, 0.090, 0.115);
+    if (b == 4) return vec3(0.190, 0.165, 0.140);
+    if (b == 5) return vec3(0.140, 0.105, 0.095);
+    return vec3(0.075, 0.070, 0.045);
+  }
+
+  vec3 biomeHazard(int b) {
+    vec2 cell = floor(vWorld);
+    if (b == 5) {
+      float pulse = 0.72 + 0.28 * sin(uTime * 2.1 + hash21(cell) * 6.28);
+      return mix(vec3(0.50, 0.09, 0.02), vec3(1.0, 0.52, 0.12), pulse);
+    }
+    float shimmer = 0.5 + 0.5 * sin(uTime * 1.2 + vWorld.x * 1.2 + vWorld.y * 0.8);
+    return mix(vec3(0.018, 0.065, 0.085), vec3(0.055, 0.175, 0.165), shimmer * 0.55);
+  }
+
+  void main() {
+    vec2 local = vWorld - uOrigin;
+    vec2 lcell = clamp(floor(local), vec2(0.0), vec2(uSize - 1.0));
+    vec2 cuv = (lcell + 0.5) / uSize;
+    vec4 info = texture2D(uData, cuv);
+    int biome = int(floor(info.r * 255.0 / 30.0 + 0.5));
+    int terrain = int(floor(info.g * 255.0 / 85.0 + 0.5));
+    float variant = floor(info.b * 255.0 / 80.0 + 0.5);
+    float flags = info.a * 255.0;
+    float hasObstacle = step(127.5, flags);
+    float hasDeposit = step(63.5, flags);
+    vec2 cell = floor(vWorld);
+    vec2 f = fract(vWorld);
+    float h = hash21(cell);
+    float exploredX = step(abs(cell.x - uExploreCenter.x), uExploreRadius);
+    float exploredY = step(abs(cell.y - uExploreCenter.y), uExploreRadius);
+    float explored = exploredX * exploredY;
+    float boundaryD = max(abs(cell.x - uExploreCenter.x), abs(cell.y - uExploreCenter.y));
+    float edgeGlow = explored * step(uExploreRadius - 0.85, boundaryD);
+
+    vec3 col = biomeGround(biome);
+    if (terrain == 1) {
+      col = biomeRough(biome);
+      float ripple = sin(vWorld.x * 3.4 + vWorld.y * 2.6 + h * 6.28) * 0.016;
+      col += vec3(ripple, ripple * 0.8, ripple * 0.6);
+    } else if (terrain == 2) {
+      col = biomeHazard(biome);
+    }
+    col *= 0.9 + variant * 0.045 + (h - 0.5) * 0.05;
+    float edge = min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y));
+    col += smoothstep(0.085, 0.0, edge) * vec3(0.018, 0.028, 0.034);
+    col *= 1.0 - hasObstacle * 0.32;
+    col *= 1.0 - hasDeposit * 0.12;
+
+    vec3 unexplored = vec3(0.020, 0.034, 0.050) + biomeGround(biome) * 0.10;
+    unexplored *= 0.85 + 0.3 * h;
+    vec3 outCol = mix(unexplored, col, explored);
+
+    if (uHasBase > 0.5) {
+      float db = length(vWorld - uBaseWorld);
+      outCol += vec3(0.018, 0.075, 0.095) * exp(-db * db / 80.0) * explored;
+    }
+
+    // Grid lines drawn in global coordinates so they stay seamless across chunk boundaries.
+    vec2 gf = abs(fract(vWorld) - 0.5);
+    vec2 distLine = vec2(0.5) - gf;
+    vec2 line = 1.0 - smoothstep(vec2(0.0), vec2(uLineWidth), distLine);
+    float grid = max(line.x, line.y);
+    vec3 gridCol = mix(vec3(0.18, 0.36, 0.44), vec3(0.42, 0.80, 0.92), explored);
+    float gridAlpha = mix(0.30, 0.34, explored);
+    outCol = mix(outCol, gridCol, grid * gridAlpha);
+
+    vec2 mv = fract(vWorld / 8.0);
+    vec2 mdist = min(mv, 1.0 - mv) * 8.0;
+    vec2 mline = 1.0 - smoothstep(vec2(0.0), vec2(uLineWidth * 1.9), mdist);
+    float major = max(mline.x, mline.y);
+    outCol = mix(outCol, vec3(0.42, 0.82, 0.95), major * mix(0.22, 0.34, explored));
+
+    outCol += vec3(0.09, 0.50, 0.62) * edgeGlow * 0.55;
+    gl_FragColor = vec4(outCol, 1.0);
+  }
+`;
+
+function cellKeyFor(x: number, y: number): string {
+  return `${x},${y}`;
+}
+
+function hashCell(x: number, y: number): number {
+  const s = Math.sin(x * 12.9898 + y * 78.233) * 43758.5453;
+  return s - Math.floor(s);
+}
+
+export class Renderer {
+  readonly webgl: THREE.WebGLRenderer;
+  readonly scene: THREE.Scene;
+  readonly camera: THREE.OrthographicCamera;
+  readonly canvas: HTMLCanvasElement;
+  private container: HTMLElement;
+  private tex: SpriteTextures;
+  /** Custom textures resolved from installed entity asset declarations (mods override procedural fallbacks). */
+  private readonly customTextures = new Map<string, THREE.Texture>();
+  /** Compact device profile (phones/tablets): lower pixel ratio, no MSAA, lighter effects, closer camera. */
+  private readonly lite: boolean;
+  private readonly pixelRatioCap: number;
+  /** Live performance/quality profile, updated through applySettings without recreating the renderer. */
+  private settings: GameSettings;
+  private profile: RenderProfile;
+  private enemySyncCounter = 0;
+
+  // Camera (global world coordinates)
+  camX = 0;
+  camY = 0;
+  camZoom = 1;
+  private halfW = 16;
+  private halfH = 11;
+  private width = 1;
+  private height = 1;
+  private shake = 0;
+  private resizeObserver: ResizeObserver;
+
+  // Chunked ground pool
+  private chunkViews: ChunkGroundView[] = [];
+  private chunkViewByKey = new Map<string, ChunkGroundView>();
+
+  // Instanced terrain props
+  private rockMesh: THREE.InstancedMesh;
+  private crystalMesh: THREE.InstancedMesh;
+  private glowMesh: THREE.InstancedMesh;
+  private lastPropKey = '';
+
+  // Scene object caches
+  private structureViews = new Map<number, StructureView>();
+  private terrainViews = new Map<string, { type: 'water' | 'lava'; group: THREE.Group; edges: THREE.Mesh[] }>();
+  private terrainMats!: {
+    water: THREE.MeshBasicMaterial;
+    lava: THREE.MeshBasicMaterial;
+    waterBank: THREE.MeshBasicMaterial;
+    lavaBank: THREE.MeshBasicMaterial;
+    waterTex: THREE.CanvasTexture;
+    lavaTex: THREE.CanvasTexture;
+  };
+  private enemyViews = new Map<number, EnemyView>();
+  private aircraftViews = new Map<number, THREE.Mesh>();
+  private projectileViews = new Map<number, { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial }>();
+
+  private plane = new THREE.PlaneGeometry(1, 1);
+  private barGeo = new THREE.PlaneGeometry(1, 1);
+  private hpBgMat = new THREE.MeshBasicMaterial({ color: 0x061018, transparent: true, opacity: 0.8, depthTest: false, depthWrite: false });
+  private dummy = new THREE.Object3D();
+  private tmpColor = new THREE.Color();
+
+  // Overlays
+  private ghostCells: THREE.Mesh[] = [];
+  private ghostMat: THREE.MeshBasicMaterial;
+  private ghostRange: THREE.LineLoop;
+  private ghostRangeMat: THREE.LineBasicMaterial;
+  private ghostBase: THREE.Mesh;
+  private ghostBaseMat: THREE.MeshBasicMaterial;
+  private ghostPreviewBase: THREE.Mesh;
+  private ghostPreviewBaseMat: THREE.MeshBasicMaterial;
+  private ghostPreviewHead: THREE.Mesh;
+  private ghostPreviewHeadMat: THREE.MeshBasicMaterial;
+  private selectionRing: THREE.Mesh;
+  private selectionMat: THREE.MeshBasicMaterial;
+  private focusRing: THREE.Mesh;
+  private focusMat: THREE.MeshBasicMaterial;
+  private compRing: THREE.Mesh;
+  private compMat: THREE.MeshBasicMaterial;
+
+  // Feedback overlays
+  private damageLayer: HTMLDivElement;
+  private damageNumbers: DamageNumber[] = [];
+  private pendingDamage: Array<{ x: number; y: number; targetId: number; amount: number; kind: string; crit: boolean; isDot?: boolean }> = [];
+  private damagePoolCursor = 0;
+  private damageNumbersEnabled = true;
+  private tooltipEl: HTMLDivElement;
+  private tooltipKey = '';
+  private tooltipTitle: HTMLElement;
+  private tooltipDetail: HTMLElement;
+  private tooltipSuggest: HTMLElement;
+
+  // Effects
+  private beams: BeamFx[] = [];
+  private rings: RingFx[] = [];
+  private ringPool: RingFx[] = [];
+  private particles: ParticleFx[] = [];
+  private particleCursor = 0;
+
+  // Contact shadows (pooled, instanced) — enabled and scaled by the shadow quality setting.
+  private shadowMesh: THREE.InstancedMesh;
+  private shadowMat: THREE.MeshBasicMaterial;
+
+  constructor(container: HTMLElement, settings: GameSettings) {
+    this.container = container;
+    this.settings = settings;
+    this.profile = renderProfile(settings);
+    this.tex = createTextures();
+    this.terrainMats = this.createTerrainMaterials();
+    // Phones get a lighter renderer profile: MSAA is expensive on mobile GPUs and 1.5× DPR is already crisp.
+    const coarse = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+    this.lite = coarse || Math.min(window.innerWidth, window.innerHeight) < 700;
+    this.pixelRatioCap = this.lite ? 1.5 : 2;
+    this.webgl = new THREE.WebGLRenderer({ antialias: !this.lite, alpha: false, powerPreference: 'high-performance' });
+    this.webgl.setClearColor(0x040a10, 1);
+    this.configureTextureQuality();
+    this.webgl.setPixelRatio(this.effectivePixelRatio());
+    this.canvas = this.webgl.domElement;
+    this.canvas.style.display = 'block';
+    this.canvas.style.width = '100%';
+    this.canvas.style.height = '100%';
+    this.canvas.style.touchAction = 'none';
+    this.canvas.style.outline = 'none';
+    this.canvas.setAttribute('aria-label', 'FRONTIER battlefield grid');
+    container.appendChild(this.canvas);
+
+    // DOM overlay for damage numbers and warning tooltip.
+    this.damageLayer = document.createElement('div');
+    this.damageLayer.className = 'damage-layer';
+    container.appendChild(this.damageLayer);
+    this.tooltipEl = document.createElement('div');
+    this.tooltipEl.className = 'indicator-tip';
+    this.tooltipEl.setAttribute('role', 'tooltip');
+    this.tooltipTitle = document.createElement('strong');
+    this.tooltipDetail = document.createElement('span');
+    this.tooltipSuggest = document.createElement('em');
+    this.tooltipEl.append(this.tooltipTitle, this.tooltipDetail, this.tooltipSuggest);
+    container.appendChild(this.tooltipEl);
+
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.OrthographicCamera(-this.halfW, this.halfW, this.halfH, -this.halfH, 0.1, 200);
+    this.camera.position.set(this.camX, this.camY, 50);
+
+    // Instanced terrain props (rebuilt when visible chunks / modifications change).
+    this.rockMesh = new THREE.InstancedMesh(this.plane, new THREE.MeshBasicMaterial({ map: this.tex.rock, transparent: true, depthTest: false, depthWrite: false }), ROCK_CAP);
+    this.crystalMesh = new THREE.InstancedMesh(this.plane, new THREE.MeshBasicMaterial({ map: this.tex.crystal, transparent: true, depthTest: false, depthWrite: false }), DEPOSIT_CAP);
+    this.glowMesh = new THREE.InstancedMesh(
+      this.plane,
+      new THREE.MeshBasicMaterial({ map: this.tex.glow, transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthTest: false, depthWrite: false }),
+      DEPOSIT_CAP,
+    );
+    for (const [mesh, order] of [
+      [this.rockMesh, 2],
+      [this.crystalMesh, 3],
+      [this.glowMesh, 3],
+    ] as [THREE.InstancedMesh, number][]) {
+      mesh.count = 0;
+      mesh.frustumCulled = false;
+      mesh.renderOrder = order;
+      mesh.visible = false;
+      this.scene.add(mesh);
+    }
+
+    // Pooled contact shadows sit above the ground (0) and below props (2+) and structures (4+).
+    this.shadowMat = new THREE.MeshBasicMaterial({
+      map: this.tex.glow,
+      color: 0x000000,
+      transparent: true,
+      opacity: 0.5,
+      depthTest: false,
+      depthWrite: false,
+    });
+    this.shadowMesh = new THREE.InstancedMesh(this.plane, this.shadowMat, 640);
+    this.shadowMesh.count = 0;
+    this.shadowMesh.frustumCulled = false;
+    this.shadowMesh.renderOrder = 1;
+    this.shadowMesh.visible = false;
+    this.scene.add(this.shadowMesh);
+
+    // Ghost overlays
+    this.ghostMat = new THREE.MeshBasicMaterial({ color: 0x4dffc3, transparent: true, opacity: 0.4, depthTest: false, depthWrite: false });
+    const ghostGeo = new THREE.PlaneGeometry(0.96, 0.96);
+    for (let i = 0; i < 16; i++) {
+      const m = new THREE.Mesh(ghostGeo, this.ghostMat);
+      m.visible = false;
+      m.renderOrder = 9;
+      this.ghostCells.push(m);
+      this.scene.add(m);
+    }
+    const rangePts: THREE.Vector3[] = [];
+    for (let i = 0; i < 72; i++) {
+      const a = (i / 72) * Math.PI * 2;
+      rangePts.push(new THREE.Vector3(Math.cos(a), Math.sin(a), 0));
+    }
+    this.ghostRangeMat = new THREE.LineBasicMaterial({ color: 0x6fe7ff, transparent: true, opacity: 0.6, depthTest: false });
+    this.ghostRange = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(rangePts), this.ghostRangeMat);
+    this.ghostRange.visible = false;
+    this.ghostRange.renderOrder = 9;
+    this.scene.add(this.ghostRange);
+
+    this.ghostBaseMat = new THREE.MeshBasicMaterial({ map: this.tex.base, transparent: true, opacity: 0.62, depthTest: false, depthWrite: false });
+    this.ghostBase = new THREE.Mesh(this.plane, this.ghostBaseMat);
+    this.ghostBase.visible = false;
+    this.ghostBase.renderOrder = 9;
+    this.scene.add(this.ghostBase);
+
+    // Translucent preview of the actual tower / wall / trap being placed (moves with the ghost).
+    this.ghostPreviewBaseMat = new THREE.MeshBasicMaterial({ map: this.tex.wall, transparent: true, opacity: 0.72, depthTest: false, depthWrite: false });
+    this.ghostPreviewBase = new THREE.Mesh(this.plane, this.ghostPreviewBaseMat);
+    this.ghostPreviewBase.visible = false;
+    this.ghostPreviewBase.renderOrder = 8;
+    this.scene.add(this.ghostPreviewBase);
+    this.ghostPreviewHeadMat = new THREE.MeshBasicMaterial({ map: this.tex.turretHeads.autocannon, transparent: true, opacity: 0.72, depthTest: false, depthWrite: false });
+    this.ghostPreviewHead = new THREE.Mesh(this.plane, this.ghostPreviewHeadMat);
+    this.ghostPreviewHead.visible = false;
+    this.ghostPreviewHead.renderOrder = 8;
+    this.scene.add(this.ghostPreviewHead);
+
+    // Selection, focus and component rings
+    this.selectionMat = new THREE.MeshBasicMaterial({ color: 0x6fe7ff, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthTest: false, depthWrite: false });
+    this.selectionRing = new THREE.Mesh(new THREE.RingGeometry(0.55, 0.63, 48), this.selectionMat);
+    this.selectionRing.visible = false;
+    this.selectionRing.renderOrder = 9;
+    this.scene.add(this.selectionRing);
+
+    this.focusMat = new THREE.MeshBasicMaterial({ color: 0xff5a66, transparent: true, opacity: 0.95, blending: THREE.AdditiveBlending, depthTest: false, depthWrite: false });
+    this.focusRing = new THREE.Mesh(new THREE.RingGeometry(0.66, 0.72, 40), this.focusMat);
+    this.focusRing.visible = false;
+    this.focusRing.renderOrder = 9;
+    this.scene.add(this.focusRing);
+
+    this.compMat = new THREE.MeshBasicMaterial({ color: 0xffd166, transparent: true, opacity: 0.95, blending: THREE.AdditiveBlending, depthTest: false, depthWrite: false });
+    this.compRing = new THREE.Mesh(new THREE.RingGeometry(0.44, 0.52, 40), this.compMat);
+    this.compRing.visible = false;
+    this.compRing.renderOrder = 10;
+    this.scene.add(this.compRing);
+
+    // Particle pool
+    for (let i = 0; i < 300; i++) {
+      const mat = new THREE.MeshBasicMaterial({ map: this.tex.glow, transparent: true, opacity: 1, blending: THREE.AdditiveBlending, depthTest: false, depthWrite: false });
+      const mesh = new THREE.Mesh(this.plane, mat);
+      mesh.visible = false;
+      mesh.renderOrder = 9;
+      this.scene.add(mesh);
+      this.particles.push({ mesh, mat, vx: 0, vy: 0, ttl: 0, max: 1, size0: 0.2, size1: 0, drag: 3, active: false });
+    }
+
+    this.resizeObserver = new ResizeObserver(() => this.resize());
+    this.resizeObserver.observe(container);
+    this.resize();
+  }
+
+  // -------------------------------------------------------------------------
+  // Camera
+  // -------------------------------------------------------------------------
+
+  private effectivePixelRatio(): number {
+    const capped = Math.min(window.devicePixelRatio || 1, this.pixelRatioCap);
+    return Math.max(0.35, capped * this.profile.renderScale);
+  }
+
+  private configureTexture(tex: THREE.Texture): void {
+    const quality = this.settings.textureQuality;
+    if (quality === 'low') {
+      tex.generateMipmaps = false;
+      tex.minFilter = THREE.LinearFilter;
+      tex.magFilter = THREE.LinearFilter;
+      tex.anisotropy = 1;
+    } else if (quality === 'medium') {
+      tex.generateMipmaps = true;
+      tex.minFilter = THREE.LinearMipmapLinearFilter;
+      tex.magFilter = THREE.LinearFilter;
+      tex.anisotropy = 1;
+    } else {
+      tex.generateMipmaps = true;
+      tex.minFilter = THREE.LinearMipmapLinearFilter;
+      tex.magFilter = THREE.LinearFilter;
+      tex.anisotropy = Math.min(8, Math.max(4, this.webgl.capabilities.getMaxAnisotropy()));
+    }
+    tex.needsUpdate = true;
+  }
+
+  /** Applies texture filtering quality to every procedural and mod-supplied sprite texture. */
+  private configureTextureQuality(): void {
+    for (const tex of this.tex.all) this.configureTexture(tex);
+    for (const tex of this.customTextures.values()) this.configureTexture(tex);
+  }
+
+  /** Applies live settings changes without rebuilding the WebGL context. */
+  applySettings(next: GameSettings): void {
+    const prev = this.settings;
+    this.settings = next;
+    this.profile = renderProfile(next);
+    if (prev.textureQuality !== next.textureQuality) this.configureTextureQuality();
+    if (prev.renderScale !== next.renderScale) this.resize();
+  }
+
+  private resize(): void {
+    const w = Math.max(1, this.container.clientWidth);
+    const h = Math.max(1, this.container.clientHeight);
+    this.width = w;
+    this.height = h;
+    this.webgl.setPixelRatio(this.effectivePixelRatio());
+    this.webgl.setSize(w, h, false);
+    const aspect = w / h;
+    // Portrait phones frame fewer cells so towers and enemies read clearly at arm's length.
+    const viewHeight = this.lite && aspect < 0.85 ? 19.5 : aspect < 1 ? 24 : 22;
+    this.halfH = viewHeight / 2;
+    this.halfW = this.halfH * aspect;
+    this.camera.left = -this.halfW;
+    this.camera.right = this.halfW;
+    this.camera.top = this.halfH;
+    this.camera.bottom = -this.halfH;
+    this.camera.updateProjectionMatrix();
+    this.clampCamera();
+  }
+
+  clampCamera(): void {
+    this.camX = Math.max(-WORLD_PAN_LIMIT, Math.min(WORLD_PAN_LIMIT, this.camX));
+    this.camY = Math.max(-WORLD_PAN_LIMIT, Math.min(WORLD_PAN_LIMIT, this.camY));
+  }
+
+  screenToWorld(clientX: number, clientY: number): { x: number; y: number } {
+    const rect = this.canvas.getBoundingClientRect();
+    const nx = ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+    const ny = -(((clientY - rect.top) / Math.max(1, rect.height)) * 2 - 1);
+    return {
+      x: this.camX + nx * (this.halfW / this.camZoom),
+      y: this.camY + ny * (this.halfH / this.camZoom),
+    };
+  }
+
+  /** Convert a world position to container-relative CSS pixels. */
+  worldToClient(wx: number, wy: number): { x: number; y: number } {
+    const nx = ((wx - this.camX) * this.camZoom) / this.halfW;
+    const ny = ((wy - this.camY) * this.camZoom) / this.halfH;
+    return { x: (nx * 0.5 + 0.5) * this.width, y: (0.5 - ny * 0.5) * this.height };
+  }
+
+  panByScreen(dxPx: number, dyPx: number): void {
+    const ux = (this.halfW * 2) / this.camZoom / this.width;
+    const uy = (this.halfH * 2) / this.camZoom / this.height;
+    this.camX -= dxPx * ux;
+    this.camY += dyPx * uy;
+    this.clampCamera();
+  }
+
+  zoomAt(clientX: number, clientY: number, factor: number): void {
+    const rect = this.canvas.getBoundingClientRect();
+    const nx = ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+    const ny = -(((clientY - rect.top) / Math.max(1, rect.height)) * 2 - 1);
+    const before = this.screenToWorld(clientX, clientY);
+    const next = Math.max(CAM_MIN_ZOOM, Math.min(CAM_MAX_ZOOM, this.camZoom * factor));
+    this.camZoom = next;
+    this.camX = before.x - nx * (this.halfW / next);
+    this.camY = before.y - ny * (this.halfH / next);
+    this.clampCamera();
+  }
+
+  cameraState(): { x: number; y: number; zoom: number } {
+    return { x: this.camX, y: this.camY, zoom: this.camZoom };
+  }
+
+  setCameraState(x: number, y: number, zoom: number): void {
+    this.camZoom = Math.max(CAM_MIN_ZOOM, Math.min(CAM_MAX_ZOOM, zoom));
+    this.camX = x;
+    this.camY = y;
+    this.clampCamera();
+  }
+
+  invalidate(): void {
+    this.lastPropKey = '';
+  }
+
+  setDamageNumbers(enabled: boolean): void {
+    this.damageNumbersEnabled = enabled;
+    if (!enabled) {
+      for (const n of this.damageNumbers) {
+        n.active = false;
+        n.el.style.display = 'none';
+      }
+      this.pendingDamage.length = 0;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Picking
+  // -------------------------------------------------------------------------
+
+  pick(worldX: number, worldY: number, sim: Simulation, ignoreEnemies = false): RenderSelection | null {
+    if (!ignoreEnemies) {
+      for (const e of sim.enemies.values()) {
+        if (!e.alive) continue;
+        if (e.boss) {
+          for (const c of e.boss.components) {
+            if (c.destroyed) continue;
+            const def = sim.componentDef(e, c.id);
+            if (!def) continue;
+            const pos = bossComponentWorldPos(e, c.id);
+            if (!pos) continue;
+            if (Math.hypot(pos.x - worldX, pos.y - worldY) <= Math.max(0.42, def.radius * 1.15)) {
+              return { kind: 'enemy', id: e.id, componentId: c.id };
+            }
+          }
+        }
+        const radius = Math.max(0.42, e.size * 0.68);
+        if (Math.hypot(e.x - worldX, e.y - worldY) <= radius) return { kind: 'enemy', id: e.id };
+      }
+    }
+    const cx = Math.floor(worldX);
+    const cy = Math.floor(worldY);
+    const s = sim.structureAtCell(cx, cy);
+    if (s) return { kind: 'structure', id: s.id };
+    if (sim.world.isExplored(cx, cy)) {
+      const dep = sim.world.depositAt(cx, cy);
+      if (dep) return { kind: 'deposit', id: dep.id };
+      const obs = sim.world.obstacleAt(cx, cy);
+      if (obs) return { kind: 'obstacle', id: obs.id };
+    }
+    return null;
+  }
+
+  pickWarning(worldX: number, worldY: number, sim: Simulation): number | null {
+    for (const s of sim.structures.values()) {
+      if (s.kind !== 'turret') continue;
+      if (!sim.getTurretWarning(s)) continue;
+      if (Math.abs(worldX - (s.x + 0.5)) <= 0.36 && Math.abs(worldY - (s.y + 0.5 + 0.68)) <= 0.36) return s.id;
+    }
+    return null;
+  }
+
+  // -------------------------------------------------------------------------
+  // Chunked ground
+  // -------------------------------------------------------------------------
+
+  private acquireChunkView(key: string): ChunkGroundView {
+    const existing = this.chunkViewByKey.get(key);
+    if (existing) return existing;
+    let view: ChunkGroundView | undefined;
+    if (this.chunkViews.length < MAX_CHUNK_VIEWS) {
+      const data = new Uint8Array(CHUNK_SIZE * CHUNK_SIZE * 4);
+      const tex = new THREE.DataTexture(data, CHUNK_SIZE, CHUNK_SIZE, THREE.RGBAFormat, THREE.UnsignedByteType);
+      tex.magFilter = THREE.NearestFilter;
+      tex.minFilter = THREE.NearestFilter;
+      tex.wrapS = THREE.ClampToEdgeWrapping;
+      tex.wrapT = THREE.ClampToEdgeWrapping;
+      tex.generateMipmaps = false;
+      const mat = new THREE.ShaderMaterial({
+        vertexShader: GROUND_VERT,
+        fragmentShader: GROUND_FRAG,
+        uniforms: {
+          uData: { value: tex },
+          uSize: { value: CHUNK_SIZE },
+          uOrigin: { value: new THREE.Vector2(0, 0) },
+          uTime: { value: 0 },
+          uLineWidth: { value: 0.05 },
+          uExploreCenter: { value: new THREE.Vector2(0, 0) },
+          uExploreRadius: { value: DEPLOY_REVEAL_RADIUS },
+          uHasBase: { value: 0 },
+          uBaseWorld: { value: new THREE.Vector2(0, 0) },
+        },
+        depthTest: false,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(CHUNK_SIZE, CHUNK_SIZE), mat);
+      mesh.frustumCulled = false;
+      mesh.renderOrder = 0;
+      this.scene.add(mesh);
+      view = { mesh, mat, data, tex, key, version: -1, active: false };
+      this.chunkViews.push(view);
+    } else {
+      view = this.chunkViews.find((v) => !v.active && this.chunkViewByKey.get(v.key) === v);
+      if (view) this.chunkViewByKey.delete(view.key);
+    }
+    if (!view) return this.chunkViews[0];
+    view.key = key;
+    view.version = -1;
+    view.mat.uniforms.uOrigin.value.set(0, 0);
+    this.chunkViewByKey.set(key, view);
+    return view;
+  }
+
+  private fillChunkData(view: ChunkGroundView, sim: Simulation, cx: number, cy: number): void {
+    const chunk = sim.world.getChunk(cx, cy);
+    const d = view.data;
+    for (let i = 0; i < CHUNK_SIZE * CHUNK_SIZE; i++) {
+      const flags = (chunk.obstacleCells.has(i) ? 128 : 0) | (chunk.depositCells.has(i) ? 64 : 0);
+      d[i * 4] = chunk.biome[i] * 30;
+      d[i * 4 + 1] = chunk.terrain[i] * 85;
+      d[i * 4 + 2] = chunk.variant[i] * 80;
+      d[i * 4 + 3] = flags;
+    }
+    view.version = chunk.version;
+    view.tex.needsUpdate = true;
+  }
+
+  private visibleChunkCoords(sim: Simulation): { cx: number; cy: number; key: string }[] {
+    const pad = 8;
+    const x0 = this.camX - this.halfW / this.camZoom - pad;
+    const x1 = this.camX + this.halfW / this.camZoom + pad;
+    const y0 = this.camY - this.halfH / this.camZoom - pad;
+    const y1 = this.camY + this.halfH / this.camZoom + pad;
+    const c0x = Math.floor(x0 / CHUNK_SIZE);
+    const c1x = Math.floor(x1 / CHUNK_SIZE);
+    const c0y = Math.floor(y0 / CHUNK_SIZE);
+    const c1y = Math.floor(y1 / CHUNK_SIZE);
+    const out: { cx: number; cy: number; key: string }[] = [];
+    for (let cy = c0y; cy <= c1y; cy++) {
+      for (let cx = c0x; cx <= c1x; cx++) out.push({ cx, cy, key: `${cx},${cy}` });
+    }
+    void sim;
+    return out;
+  }
+
+  private syncChunks(sim: Simulation, worldTime: number, lineWidth: number): void {
+    const world = sim.world;
+    const coords = this.visibleChunkCoords(sim);
+    const active = new Set<string>();
+    const ecx = world.deploying ? 0 : world.exploreCenterX;
+    const ecy = world.deploying ? 0 : world.exploreCenterY;
+    const er = world.deploying ? DEPLOY_REVEAL_RADIUS : world.exploreRadius;
+    const base = world.baseX !== null && world.baseY !== null ? sim.structures.get(sim.baseId) : undefined;
+    for (const c of coords) {
+      active.add(c.key);
+      const v = this.acquireChunkView(c.key);
+      const chunk = world.getChunk(c.cx, c.cy);
+      if (v.version !== chunk.version) this.fillChunkData(v, sim, c.cx, c.cy);
+      const ox = c.cx * CHUNK_SIZE;
+      const oy = c.cy * CHUNK_SIZE;
+      v.mesh.position.set(ox + CHUNK_SIZE / 2, oy + CHUNK_SIZE / 2, 0);
+      v.mesh.visible = true;
+      v.active = true;
+      const u = v.mat.uniforms;
+      u.uOrigin.value.set(ox, oy);
+      u.uTime.value = worldTime;
+      u.uLineWidth.value = lineWidth;
+      u.uExploreCenter.value.set(ecx, ecy);
+      u.uExploreRadius.value = er;
+      u.uHasBase.value = base ? 1 : 0;
+      u.uBaseWorld.value.set(base ? base.x + base.w / 2 : 0, base ? base.y + base.h / 2 : 0);
+    }
+    for (const v of this.chunkViews) {
+      if (!active.has(v.key)) {
+        v.mesh.visible = false;
+        v.active = false;
+      }
+    }
+    this.rebuildPropsIfNeeded(sim, coords);
+  }
+
+  private rebuildPropsIfNeeded(sim: Simulation, coords: { cx: number; cy: number; key: string }[]): void {
+    const world = sim.world;
+    const base = sim.structures.get(sim.baseId);
+    let key = `${world.worldVersion}|${world.deploying ? 'd' : `${world.exploreCenterX},${world.exploreCenterY},${world.exploreRadius}`}|${base ? `${base.x},${base.y}` : 'nobase'}`;
+    for (const c of coords) key += `|${c.key}:${world.getChunk(c.cx, c.cy).version}`;
+    key += `|${world.obstacles.size}|${world.obstacleMods.size}`;
+    if (key === this.lastPropKey) return;
+    this.lastPropKey = key;
+
+    const kindTint: Record<string, [number, number, number]> = {
+      rock: [0.95, 0.95, 0.98],
+      ice: [0.7, 0.9, 1.05],
+      crater_rock: [0.92, 0.84, 0.72],
+      obsidian: [0.62, 0.48, 0.86],
+      vegetation: [0.5, 0.86, 0.6],
+    };
+
+    let rockCount = 0;
+    let crystalCount = 0;
+    for (const c of coords) {
+      const chunk = world.getChunk(c.cx, c.cy);
+      const ox = c.cx * CHUNK_SIZE;
+      const oy = c.cy * CHUNK_SIZE;
+      for (const [li, obsId] of chunk.obstacleCells) {
+        if (rockCount >= ROCK_CAP) break;
+        const lx = li % CHUNK_SIZE;
+        const ly = Math.floor(li / CHUNK_SIZE);
+        const gx = ox + lx;
+        const gy = oy + ly;
+        if (!world.isExplored(gx, gy)) continue;
+        const obs = world.obstacles.get(obsId);
+        if (!obs) continue;
+        const h = hashCell(gx, gy);
+        const sc = 0.98 + h * 0.2;
+        this.dummy.position.set(gx + 0.5, gy + 0.5, 0.16);
+        this.dummy.rotation.set(0, 0, h * Math.PI * 2);
+        this.dummy.scale.set(sc, sc, 1);
+        this.dummy.updateMatrix();
+        this.rockMesh.setMatrixAt(rockCount, this.dummy.matrix);
+        const tint = kindTint[obs.kind] ?? kindTint.rock;
+        this.tmpColor.setRGB(tint[0] * (0.9 + h * 0.2), tint[1] * (0.9 + h * 0.2), tint[2] * (0.9 + h * 0.2));
+        this.rockMesh.setColorAt(rockCount, this.tmpColor);
+        rockCount++;
+      }
+      for (const [li, depId] of chunk.depositCells) {
+        if (crystalCount >= DEPOSIT_CAP) break;
+        const lx = li % CHUNK_SIZE;
+        const ly = Math.floor(li / CHUNK_SIZE);
+        const gx = ox + lx;
+        const gy = oy + ly;
+        if (!world.isExplored(gx, gy)) continue;
+        const dep = world.deposits.get(depId);
+        if (!dep) continue;
+        const info = RESOURCE_INFO[dep.resource];
+        const h = hashCell(gx + 7, gy - 3);
+        const sc = 0.92 + h * 0.22;
+        this.dummy.position.set(gx + 0.5, gy + 0.5, 0.2);
+        this.dummy.rotation.set(0, 0, h * Math.PI * 2);
+        this.dummy.scale.set(sc, sc, 1);
+        this.dummy.updateMatrix();
+        this.crystalMesh.setMatrixAt(crystalCount, this.dummy.matrix);
+        this.tmpColor.setHex(info.color);
+        this.crystalMesh.setColorAt(crystalCount, this.tmpColor);
+
+        this.dummy.position.set(gx + 0.5, gy + 0.5, 0.14);
+        this.dummy.rotation.set(0, 0, 0);
+        const gs = 1.55 + h * 0.35;
+        this.dummy.scale.set(gs, gs, 1);
+        this.dummy.updateMatrix();
+        this.glowMesh.setMatrixAt(crystalCount, this.dummy.matrix);
+        this.tmpColor.setHex(info.color);
+        this.glowMesh.setColorAt(crystalCount, this.tmpColor);
+        crystalCount++;
+      }
+    }
+    this.rockMesh.count = rockCount;
+    this.rockMesh.visible = rockCount > 0;
+    this.rockMesh.instanceMatrix.needsUpdate = true;
+    if (this.rockMesh.instanceColor) this.rockMesh.instanceColor.needsUpdate = true;
+    this.crystalMesh.count = crystalCount;
+    this.crystalMesh.visible = crystalCount > 0;
+    this.crystalMesh.instanceMatrix.needsUpdate = true;
+    if (this.crystalMesh.instanceColor) this.crystalMesh.instanceColor.needsUpdate = true;
+    this.glowMesh.count = crystalCount;
+    this.glowMesh.visible = crystalCount > 0;
+    this.glowMesh.instanceMatrix.needsUpdate = true;
+    if (this.glowMesh.instanceColor) this.glowMesh.instanceColor.needsUpdate = true;
+  }
+
+  // -------------------------------------------------------------------------
+  // Structures, warnings
+  // -------------------------------------------------------------------------
+
+  private textureFor(kind: EntityTextureKind, id: string, fallback: THREE.Texture): THREE.Texture {
+    return this.customTextures.get(`${kind}:${id}`) ?? this.customTextures.get(`${kind}:${localId(id)}`) ?? fallback;
+  }
+
+  /**
+   * Registers a validated custom texture for an entity id (canonical or core
+   * alias) and updates any existing views using it. Entity asset references are
+   * resolved dynamically from content definitions, never hardcoded.
+   */
+  setEntityTexture(kind: EntityTextureKind, id: string, texture: THREE.Texture): void {
+    this.customTextures.set(`${kind}:${id}`, texture);
+    this.customTextures.set(`${kind}:${localId(id)}`, texture);
+    const matches = (value: string | undefined): boolean => !!value && (value === id || localId(value) === localId(id));
+    if (kind === 'turretHead' || kind === 'turretBase') {
+      for (const view of this.structureViews.values()) {
+        if (view.kind !== 'turret') continue;
+        if (kind === 'turretHead' && matches(view.weaponId) && view.headMat) {
+          view.headMat.map = texture;
+          view.headMat.needsUpdate = true;
+        }
+        if (kind === 'turretBase' && matches(view.frameId) && view.baseMat) {
+          view.baseMat.map = texture;
+          view.baseMat.needsUpdate = true;
+        }
+      }
+    } else if (kind === 'enemy') {
+      for (const view of this.enemyViews.values()) {
+        if (matches(view.enemyType)) {
+          view.mat.map = texture;
+          view.mat.needsUpdate = true;
+        }
+      }
+    } else if (kind === 'trap') {
+      for (const view of this.structureViews.values()) {
+        if (view.kind === 'roadway' && matches(view.trapType) && view.baseMat) {
+          view.baseMat.map = texture;
+          view.baseMat.needsUpdate = true;
+        }
+      }
+    }
+  }
+
+  /**
+   * Loads an image from a validated asset object URL (served from the local
+   * browser cache) and binds it as the entity's texture.
+   */
+  async loadEntityTexture(kind: EntityTextureKind, id: string, url: string): Promise<void> {
+    const loader = new THREE.TextureLoader();
+    const texture = await new Promise<THREE.Texture>((resolve, reject) => {
+      loader.load(
+        url,
+        (loaded) => resolve(loaded),
+        undefined,
+        () => reject(new Error(`Could not decode texture for ${kind} ${id}`)),
+      );
+    });
+    texture.colorSpace = THREE.SRGBColorSpace;
+    this.configureTexture(texture);
+    this.setEntityTexture(kind, id, texture);
+    if (url.startsWith('blob:') && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  private createStructureView(s: Structure): StructureView {
+    const group = new THREE.Group();
+    if (s.kind === 'base') {
+      const mat = new THREE.MeshBasicMaterial({ map: this.tex.base, transparent: true, depthTest: false, depthWrite: false });
+      const mesh = new THREE.Mesh(this.plane, mat);
+      mesh.scale.set(s.w, s.h, 1);
+      mesh.renderOrder = 4;
+      group.add(mesh);
+      group.position.set(s.x + s.w / 2, s.y + s.h / 2, 0.3);
+      return { group, kind: s.kind, baseMat: mat };
+    }
+    if (s.kind === 'airbase') {
+      const mat = new THREE.MeshBasicMaterial({ map: this.tex.airbase, transparent: true, depthTest: false, depthWrite: false });
+      const mesh = new THREE.Mesh(this.plane, mat);
+      mesh.scale.set(s.w, s.h, 1);
+      mesh.renderOrder = 4;
+      group.add(mesh);
+      group.position.set(s.x + s.w / 2, s.y + s.h / 2, 0.3);
+      return { group, kind: s.kind, baseMat: mat };
+    }
+    if (s.kind === 'roadway') {
+      const fallbackTrap =
+        s.trapType === 'tar_pit'
+          ? this.tex.tarpit
+          : s.trapType === 'caltrops'
+            ? this.tex.caltrops
+            : s.trapType === 'magnet_mine'
+              ? this.tex.magnetMine
+              : this.tex.roadway;
+      const trapTex = this.textureFor('trap', s.trapType ?? 'roadway', fallbackTrap);
+      const mat = new THREE.MeshBasicMaterial({ map: trapTex, transparent: true, depthTest: false, depthWrite: false });
+      const mesh = new THREE.Mesh(this.plane, mat);
+      mesh.scale.set(0.96, 0.96, 1);
+      mesh.renderOrder = 3;
+      group.add(mesh);
+      group.position.set(s.x + 0.5, s.y + 0.5, 0.2);
+      return { group, kind: s.kind, baseMat: mat, trapType: s.trapType ?? 'roadway' };
+    }
+    if (s.kind === 'wall') {
+      const mat = new THREE.MeshBasicMaterial({ map: this.tex.wall, transparent: true, depthTest: false, depthWrite: false });
+      const mesh = new THREE.Mesh(this.plane, mat);
+      mesh.scale.set(0.98, 0.98, 1);
+      mesh.renderOrder = 4;
+      group.add(mesh);
+      group.position.set(s.x + 0.5, s.y + 0.5, 0.3);
+      return { group, kind: s.kind, baseMat: mat };
+    }
+    if (s.kind === 'turret') {
+      const fallbackBase = this.tex.turretBases[s.config.frameId] ?? this.tex.turretBases.sentry;
+      const fallbackHead = this.tex.turretHeads[s.config.weaponId] ?? this.tex.turretHeads.autocannon;
+      const baseMat = new THREE.MeshBasicMaterial({ map: this.textureFor('turretBase', s.config.frameId, fallbackBase), transparent: true, depthTest: false, depthWrite: false });
+      const base = new THREE.Mesh(this.plane, baseMat);
+      base.scale.set(0.98, 0.98, 1);
+      base.renderOrder = 4;
+      group.add(base);
+      const headMat = new THREE.MeshBasicMaterial({ map: this.textureFor('turretHead', s.config.weaponId, fallbackHead), transparent: true, depthTest: false, depthWrite: false });
+      const head = new THREE.Mesh(this.plane, headMat);
+      head.scale.set(1.14, 1.14, 1);
+      head.position.z = 0.01;
+      head.renderOrder = 5;
+      group.add(head);
+      // Always-present upgrade markers; hidden until the tower has at least one upgrade.
+      // Top row = Damage (amber), middle = Fire Rate (cyan), bottom = Range (green).
+      const pipGroup = new THREE.Group();
+      pipGroup.position.z = 0.035;
+      pipGroup.visible = false;
+      // Dark backing plate keeps the markers legible over turret art, walls or the base.
+      const pipBackingMat = new THREE.MeshBasicMaterial({ color: 0x06121b, transparent: true, opacity: 0.78, depthTest: false, depthWrite: false });
+      const pipBacking = new THREE.Mesh(this.plane, pipBackingMat);
+      pipBacking.position.set(0, -0.325, -0.012);
+      pipBacking.scale.set(0.48, 0.37, 1);
+      pipBacking.renderOrder = 6;
+      pipGroup.add(pipBacking);
+      const pips: { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; row: number; col: number; filled: boolean }[] = [];
+      for (let row = 0; row < 3; row++) {
+        for (let col = 0; col < 3; col++) {
+          const mat = new THREE.MeshBasicMaterial({ map: this.tex.pipEmpty, transparent: true, opacity: 0.7, depthTest: false, depthWrite: false, color: 0x91a3b0 });
+          const mesh = new THREE.Mesh(this.plane, mat);
+          mesh.renderOrder = 7;
+          mesh.position.set((col - 1) * 0.135, -0.21 - row * 0.115, 0);
+          mesh.scale.set(0.125, 0.125, 1);
+          pipGroup.add(mesh);
+          pips.push({ mesh, mat, row, col, filled: false });
+        }
+      }
+      group.add(pipGroup);
+      // Animated upgrade halo: dim at level 0, brightens and speeds up as the tower is upgraded.
+      const accentNum = s.config.frameId === 'bastion' ? 0xffb648 : s.config.frameId === 'aegis' ? 0x9f8cff : 0x5fe3ff;
+      const haloMat = new THREE.MeshBasicMaterial({ color: accentNum, transparent: true, opacity: 0.16, blending: THREE.AdditiveBlending, depthTest: false, depthWrite: false, side: THREE.DoubleSide });
+      const halo = new THREE.Mesh(new THREE.RingGeometry(0.58, 0.65, 40), haloMat);
+      halo.position.z = 0.012;
+      halo.renderOrder = 5;
+      group.add(halo);
+      // Muzzle flash sprite, positioned at the barrel tip while firing.
+      const muzzleMat = new THREE.MeshBasicMaterial({ map: this.tex.glow, color: 0xfff3c4, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthTest: false, depthWrite: false });
+      const muzzle = new THREE.Mesh(this.plane, muzzleMat);
+      muzzle.visible = false;
+      muzzle.renderOrder = 8;
+      group.add(muzzle);
+      group.position.set(s.x + 0.5, s.y + 0.5, 0.3);
+      return { group, kind: s.kind, head, baseMat, headMat, pipGroup, pips, pipBackingMat, frameId: s.config.frameId, weaponId: s.config.weaponId, halo, haloMat, muzzle, muzzleMat, recoil: 0, flash: 0 };
+    }
+    if (s.kind === 'defense') {
+      const type = s.defenseType;
+      const palette: Record<string, number> = {
+        radiation: 0xb9ff5c, blades: 0xdbe8f2, push: 0x6fe7ff, gate: 0x8fdcff, blackhole: 0xa06bff,
+      };
+      const color = palette[type] ?? 0xa4bd70;
+      const extraMats: THREE.MeshBasicMaterial[] = [];
+      const coreMat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.92, depthTest: false, depthWrite: false });
+      const coreMesh = new THREE.Mesh(new THREE.CircleGeometry(type === 'blackhole' ? 0.36 : 0.42, 24), coreMat);
+      coreMesh.position.z = 0.36;
+      coreMesh.renderOrder = 5;
+      group.add(coreMesh);
+      extraMats.push(coreMat);
+      if (type === 'blackhole') {
+        const coreDarkMat = new THREE.MeshBasicMaterial({ color: 0x08040f, transparent: true, opacity: 0.96, depthTest: false, depthWrite: false });
+        const coreDark = new THREE.Mesh(new THREE.CircleGeometry(0.25, 24), coreDarkMat);
+        coreDark.position.z = 0.37;
+        coreDark.renderOrder = 6;
+        group.add(coreDark);
+        extraMats.push(coreDarkMat);
+      }
+      const fieldMat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.24, blending: THREE.AdditiveBlending, depthTest: false, depthWrite: false, side: THREE.DoubleSide });
+      const fieldRing = new THREE.Mesh(new THREE.RingGeometry(0.94, 1.0, 56), fieldMat);
+      fieldRing.position.z = 0.33;
+      fieldRing.renderOrder = 2;
+      fieldRing.scale.set(1, 1, 1);
+      group.add(fieldRing);
+      extraMats.push(fieldMat);
+      let bladeGroup: THREE.Group | undefined;
+      const blades: THREE.Mesh[] = [];
+      if (type === 'blades') {
+        bladeGroup = new THREE.Group();
+        bladeGroup.position.z = 0.4;
+        const bladeMat = new THREE.MeshBasicMaterial({ color: 0xf2f8ff, transparent: true, opacity: 0.9, depthTest: false, depthWrite: false, side: THREE.DoubleSide });
+        extraMats.push(bladeMat);
+        const bladeGeo = new THREE.PlaneGeometry(1, 0.085);
+        bladeGeo.translate(0.5, 0, 0);
+        for (let i = 0; i < 8; i++) {
+          const blade = new THREE.Mesh(bladeGeo, bladeMat);
+          blade.renderOrder = 6;
+          bladeGroup.add(blade);
+          blades.push(blade);
+        }
+        group.add(bladeGroup);
+      }
+      group.position.set(s.x + 0.5, s.y + 0.5, 0.3);
+      return { group, kind: s.kind, coreMesh, coreMat, fieldRing, fieldMat, bladeGroup, blades, extraMats };
+    }
+    // Every Structure kind is handled above; this satisfies the return type.
+    return { group, kind: 'wall' };
+  }
+
+  /** Builds seamless, tileable procedural textures and shared materials for engineered water and lava channels. */
+  private createTerrainMaterials(): Renderer['terrainMats'] {
+    const TAU = Math.PI * 2;
+    const makeTex = (kind: 'water' | 'lava'): THREE.CanvasTexture => {
+      const size = 64;
+      const canvas = document.createElement('canvas');
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        const img = ctx.createImageData(size, size);
+        for (let py = 0; py < size; py++) {
+          for (let px = 0; px < size; px++) {
+            const u = px / size;
+            const v = py / size;
+            let r: number; let g: number; let b: number;
+            if (kind === 'water') {
+              // Seamless periodic wave field: adjacent cells line up into a continuous river.
+              const w1 = Math.sin(TAU * (u * 2 + 0.14 * Math.sin(TAU * v) + 0.08 * Math.sin(TAU * (v + u))));
+              const w2 = Math.sin(TAU * (v * 3 - 0.12 * Math.sin(TAU * (u * 2))));
+              const w3 = Math.sin(TAU * (u * 1 + v * 1 + 0.2 * Math.sin(TAU * v)));
+              const ripple = Math.max(0, w1 * 0.5 + w2 * 0.3 + w3 * 0.2);
+              const foam = Math.max(0, w1 * 0.6 + w3 * 0.55 - 0.72);
+              r = 6 + ripple * 26 + foam * 175;
+              g = 58 + ripple * 96 + foam * 165;
+              b = 104 + ripple * 110 + foam * 140;
+            } else {
+              // Seamless glowing magma veins flowing between dark basalt crust plates.
+              const v1 = Math.sin(TAU * (u * 2 + 0.2 * Math.sin(TAU * (v * 2))));
+              const v2 = Math.sin(TAU * (v * 2 - 0.22 * Math.sin(TAU * (u * 2)) + 0.15));
+              const field = v1 * 0.55 + v2 * 0.45;
+              const crack = Math.max(0, 1 - Math.abs(field) * 3.6);
+              const crust = 0.5 + 0.5 * Math.sin(TAU * (u * 3 - v * 2 + 0.14 * Math.sin(TAU * v)));
+              r = 48 + crust * 46 + crack * 190;
+              g = 14 + crust * 30 + crack * 168;
+              b = 5 + crust * 12 + crack * 60;
+            }
+            const i = (py * size + px) * 4;
+            img.data[i] = Math.max(0, Math.min(255, r));
+            img.data[i + 1] = Math.max(0, Math.min(255, g));
+            img.data[i + 2] = Math.max(0, Math.min(255, b));
+            img.data[i + 3] = 255;
+          }
+        }
+        ctx.putImageData(img, 0, 0);
+      }
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.magFilter = THREE.LinearFilter;
+      tex.minFilter = THREE.LinearMipmapLinearFilter;
+      tex.needsUpdate = true;
+      return tex;
+    };
+    const waterTex = makeTex('water');
+    const lavaTex = makeTex('lava');
+    return {
+      waterTex,
+      lavaTex,
+      water: new THREE.MeshBasicMaterial({ map: waterTex, transparent: true, opacity: 0.96, depthTest: false, depthWrite: false }),
+      lava: new THREE.MeshBasicMaterial({ map: lavaTex, transparent: true, opacity: 0.97, depthTest: false, depthWrite: false }),
+      waterBank: new THREE.MeshBasicMaterial({ color: 0x03131f, transparent: true, opacity: 0.92, depthTest: false, depthWrite: false }),
+      lavaBank: new THREE.MeshBasicMaterial({ color: 0x260804, transparent: true, opacity: 0.95, depthTest: false, depthWrite: false }),
+    };
+  }
+
+  /**
+   * Renders engineered water/lava cells as full grid-square tiles with seamless animated flow.
+   * Adjacent cells of the same type hide their shared edge, so connected placements read as a river,
+   * while a dark bank line is drawn only where the channel meets another terrain type or open ground.
+   */
+  private syncTerrain(sim: Simulation, time: number): void {
+    const mats = this.terrainMats;
+    // Flow the seamless textures; all cells share one map per terrain type so motion is continuous across cells.
+    mats.waterTex.offset.set((time * 0.045) % 1, (time * 0.022) % 1);
+    mats.lavaTex.offset.set((-time * 0.026) % 1, (time * 0.018) % 1);
+    const seen = new Set<string>();
+    for (const [key, type] of sim.terrainBlocks) {
+      seen.add(key);
+      const [x, y] = key.split(',').map(Number);
+      let v = this.terrainViews.get(key);
+      if (v && v.type !== type) {
+        this.scene.remove(v.group);
+        this.terrainViews.delete(key);
+        v = undefined;
+      }
+      if (!v) {
+        const group = new THREE.Group();
+        const tile = new THREE.Mesh(this.plane, type === 'lava' ? mats.lava : mats.water);
+        tile.position.z = 0.17;
+        tile.scale.set(1, 1, 1);
+        tile.renderOrder = 2;
+        group.add(tile);
+        const edges: THREE.Mesh[] = [];
+        const bankMat = type === 'lava' ? mats.lavaBank : mats.waterBank;
+        // top / right / bottom / left bank strips sitting just inside the cell boundary
+        for (let i = 0; i < 4; i++) {
+          const edge = new THREE.Mesh(this.plane, bankMat);
+          edge.renderOrder = 3;
+          edge.position.z = 0.18;
+          if (i === 0) { edge.position.y = 0.5 - 0.035; edge.scale.set(1, 0.07, 1); }
+          else if (i === 1) { edge.position.x = 0.5 - 0.035; edge.scale.set(0.07, 1, 1); }
+          else if (i === 2) { edge.position.y = -0.5 + 0.035; edge.scale.set(1, 0.07, 1); }
+          else { edge.position.x = -0.5 + 0.035; edge.scale.set(0.07, 1, 1); }
+          edges.push(edge);
+          group.add(edge);
+        }
+        this.scene.add(group);
+        v = { type, group, edges };
+        this.terrainViews.set(key, v);
+      }
+      v.group.position.set(x + 0.5, y + 0.5, 0);
+      // Draw banks only along edges that border a different terrain type or open ground.
+      const same = (nx: number, ny: number): boolean => sim.terrainBlocks.get(cellKeyFor(nx, ny)) === type;
+      v.edges[0].visible = !same(x, y + 1);
+      v.edges[1].visible = !same(x + 1, y);
+      v.edges[2].visible = !same(x, y - 1);
+      v.edges[3].visible = !same(x - 1, y);
+    }
+    for (const [key, v] of this.terrainViews) {
+      if (seen.has(key)) continue;
+      this.scene.remove(v.group);
+      this.terrainViews.delete(key);
+    }
+  }
+
+  /** Applies recoil, muzzle flash and upgrade-halo animation to a turret or wall-mounted weapon. */
+  private animateTurretView(view: StructureView, angle: number, dt: number, time: number, accent: number, upgradeLevels: number): void {
+    view.recoil = Math.max(0, (view.recoil ?? 0) - dt * 10);
+    view.flash = Math.max(0, (view.flash ?? 0) - dt * 14);
+    const kick = (view.recoil ?? 0) * 0.12;
+    if (view.head) {
+      view.head.rotation.z = angle;
+      view.head.position.x = -Math.cos(angle) * kick;
+      view.head.position.y = -Math.sin(angle) * kick;
+    }
+    if (view.muzzle) {
+      const active = (view.flash ?? 0) > 0.02;
+      view.muzzle.visible = active;
+      if (active && view.muzzleMat) {
+        const f = view.flash ?? 0;
+        view.muzzle.position.set(Math.cos(angle) * 0.5, Math.sin(angle) * 0.5, 0.42);
+        const size = 0.36 + f * 0.55;
+        view.muzzle.scale.set(size, size, 1);
+        view.muzzle.rotation.z = time * 5.5;
+        view.muzzleMat.opacity = Math.min(1, f * 1.35);
+      }
+    }
+    if (view.halo && view.haloMat) {
+      const load = Math.min(1, upgradeLevels / 12);
+      view.halo.rotation.z = time * (0.35 + load * 0.55);
+      view.haloMat.opacity = 0.13 + load * 0.27 + 0.05 * Math.sin(time * 2.6 + view.group.position.x);
+      view.haloMat.color.setHex(load >= 0.999 ? 0xffd166 : accent);
+      const hs = 1.04 + load * 0.26 + 0.03 * Math.sin(time * 3 + view.group.position.y);
+      view.halo.scale.set(hs, hs, 1);
+    }
+  }
+
+  private syncStructures(sim: Simulation, dt: number, time: number): void {
+    for (const s of sim.structures.values()) {
+      let view = this.structureViews.get(s.id);
+      if (!view) {
+        view = this.createStructureView(s);
+        this.scene.add(view.group);
+        this.structureViews.set(s.id, view);
+      }
+      if (s.kind === 'roadway' && view.baseMat) {
+        // Fades while re-arming after a snap, so players can see which traps are live.
+        view.baseMat.opacity = s.cooldown > 0 ? 0.32 : 0.96;
+        view.baseMat.color.setHex(s.cooldown > 0 ? 0x7d8a93 : 0xffffff);
+      }
+      if (s.kind === 'wall' && view.baseMat) {
+        // Show structural wear: undamaged walls stay steel-blue, damaged walls shift toward hot orange.
+        const ratio = s.maxHp > 0 ? Math.max(0, Math.min(1, s.hp / s.maxHp)) : 0;
+        view.baseMat.color.setRGB(1, 0.48 + 0.52 * ratio, 0.42 + 0.58 * ratio);
+        // Fortified walls gain a brighter, thicker-looking rim as they are upgraded.
+        const lvl = s.level ?? 0;
+        view.baseMat.opacity = Math.min(1, 0.82 + lvl * 0.04);
+        if (s.mount) {
+          if (!view.head) {
+            const fallbackHead = this.tex.turretHeads[s.mount.config.weaponId] ?? this.tex.turretHeads.autocannon;
+            view.headMat = new THREE.MeshBasicMaterial({ map: this.textureFor('turretHead', s.mount.config.weaponId, fallbackHead), transparent: true, depthTest: false, depthWrite: false });
+            view.head = new THREE.Mesh(this.plane, view.headMat);
+            view.head.scale.set(0.94, 0.94, 1);
+            view.head.position.z = 0.02;
+            view.head.renderOrder = 5;
+            view.group.add(view.head);
+            if (!view.muzzle) {
+              view.muzzleMat = new THREE.MeshBasicMaterial({ map: this.tex.glow, color: 0xfff3c4, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthTest: false, depthWrite: false });
+              view.muzzle = new THREE.Mesh(this.plane, view.muzzleMat);
+              view.muzzle.visible = false;
+              view.muzzle.renderOrder = 8;
+              view.group.add(view.muzzle);
+            }
+          }
+          const mountLevels = Object.values(s.mount.upgrades ?? {}).reduce((sum, lv) => sum + (typeof lv === 'number' ? lv : 0), 0);
+          this.animateTurretView(view, s.mount.angle, dt, time, 0x74e39a, mountLevels);
+        }
+      }
+      if (s.kind === 'defense' && view.fieldRing && view.fieldMat) {
+        const type = s.defenseType;
+        const st = defenseStats(type as 'radiation' | 'blades' | 'push' | 'gate' | 'blackhole', s.upgrades ?? {});
+        const wear = s.maxHp > 0 ? Math.max(0.2, Math.min(1, s.hp / s.maxHp)) : 1;
+        view.fieldRing.scale.set(st.radius, st.radius, 1);
+        view.fieldRing.rotation.z = time * (type === 'blackhole' ? 0.22 : type === 'radiation' ? 0.4 : 0.12);
+        view.fieldMat.opacity = (type === 'blackhole' ? 0.3 : 0.16) + 0.08 * Math.sin(time * 3 + s.id) * wear;
+        if (view.bladeGroup && view.blades) {
+          view.bladeGroup.rotation.z = s.spin ?? 0;
+          for (let i = 0; i < view.blades.length; i++) {
+            const blade = view.blades[i];
+            blade.visible = i < st.bladeCount;
+            const angle = (i * Math.PI * 2) / st.bladeCount;
+            blade.rotation.z = angle;
+            blade.scale.set(st.radius, 1, 1);
+          }
+          if (view.fieldRing) view.fieldRing.visible = false;
+        }
+        if (view.coreMat) view.coreMat.opacity = 0.72 + 0.2 * Math.sin(time * 2.4 + s.id);
+      }
+      if (s.kind === 'turret') {
+        const accentNum = s.config.frameId === 'bastion' ? 0xffb648 : s.config.frameId === 'aegis' ? 0x9f8cff : 0x5fe3ff;
+        const upgradeTotal = (Object.values(s.upgrades ?? {}) as unknown[]).reduce<number>((sum, lv) => sum + (typeof lv === 'number' ? lv : 0), 0);
+        this.animateTurretView(view, s.angle, dt, time, accentNum, upgradeTotal);
+        if (view.pipGroup && view.pips) {
+          const levels = [s.upgrades.damage, s.upgrades.rate, s.upgrades.range];
+          const total = levels[0] + levels[1] + levels[2];
+          view.pipGroup.visible = total > 0;
+          if (total > 0) {
+            for (const pip of view.pips) {
+              const filled = pip.col < levels[pip.row];
+              if (pip.filled !== filled) {
+                pip.filled = filled;
+                pip.mat.map = filled ? this.tex.pipFilled : this.tex.pipEmpty;
+                pip.mat.needsUpdate = true;
+              }
+              pip.mat.color.setHex(filled ? UPGRADE_ROW_COLORS[pip.row] : 0x91a3b0);
+              pip.mat.opacity = filled ? 1 : 0.7;
+            }
+          }
+        }
+        const warning = sim.getTurretWarning(s);
+        if (warning) {
+          if (!view.warning) {
+            const wm = new THREE.MeshBasicMaterial({ map: this.tex.warning, transparent: true, depthTest: false, depthWrite: false });
+            const wMesh = new THREE.Mesh(this.plane, wm);
+            wMesh.renderOrder = 8;
+            this.scene.add(wMesh);
+            view.warning = wMesh;
+            view.warningMat = wm;
+          }
+          view.warning.visible = true;
+          view.warning.position.set(s.x + 0.5, s.y + 0.5 + 0.68 + 0.025 * Math.sin(time * 5 + s.id), 0.86);
+          const ws = 0.34 + 0.03 * Math.sin(time * 6 + s.id);
+          view.warning.scale.set(ws, ws, 1);
+          view.warningMat?.color.setHex(warning.critical ? 0xff5c6e : 0xffb547);
+          if (view.warningMat) view.warningMat.opacity = 0.82 + 0.18 * Math.sin(time * 5 + s.id * 0.7);
+        } else if (view.warning) {
+          view.warning.visible = false;
+        }
+      }
+    }
+    for (const [id, view] of this.structureViews) {
+      if (!sim.structures.has(id)) {
+        this.scene.remove(view.group);
+        view.baseMat?.dispose();
+        view.headMat?.dispose();
+        if (view.pips) for (const pip of view.pips) pip.mat.dispose();
+        view.pipBackingMat?.dispose();
+        view.muzzleMat?.dispose();
+        view.haloMat?.dispose();
+        if (view.halo) view.halo.geometry.dispose();
+        if (view.extraMats) for (const m of view.extraMats) m.dispose();
+        if (view.coreMesh) view.coreMesh.geometry.dispose();
+        if (view.fieldRing) view.fieldRing.geometry.dispose();
+        if (view.blades && view.blades.length > 0) view.blades[0].geometry.dispose();
+        if (view.warning) {
+          this.scene.remove(view.warning);
+          view.warningMat?.dispose();
+        }
+        this.structureViews.delete(id);
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Enemies and player aircraft
+  // -------------------------------------------------------------------------
+
+  private createEnemyView(e: Enemy): EnemyView {
+    const mat = new THREE.MeshBasicMaterial({ map: this.textureFor('enemy', e.type, this.tex.enemies[e.type] ?? this.tex.enemies.scout), transparent: true, depthTest: false, depthWrite: false });
+    const mesh = new THREE.Mesh(this.plane, mat);
+    mesh.renderOrder = 6;
+    this.scene.add(mesh);
+    const hpBg = new THREE.Mesh(this.barGeo, this.hpBgMat);
+    hpBg.renderOrder = 8;
+    this.scene.add(hpBg);
+    const hpMat = new THREE.MeshBasicMaterial({ color: 0x62ff9e, transparent: true, opacity: 0.95, depthTest: false, depthWrite: false });
+    const hpFg = new THREE.Mesh(this.barGeo, hpMat);
+    hpFg.renderOrder = 8;
+    this.scene.add(hpFg);
+    return { mesh, mat, hpBg, hpFg, hpMat, comps: new Map(), lastHp: e.hp, flash: 0, displaySize: e.size * 1.22, enemyType: e.type };
+  }
+
+  private removeEnemyView(v: EnemyView): void {
+    this.scene.remove(v.mesh);
+    this.scene.remove(v.hpBg);
+    this.scene.remove(v.hpFg);
+    v.mat.dispose();
+    v.hpMat.dispose();
+    for (const c of v.comps.values()) {
+      this.scene.remove(c.mesh);
+      c.mat.dispose();
+    }
+    v.comps.clear();
+  }
+
+  private syncEnemies(sim: Simulation, dt: number, time: number): void {
+    for (const e of sim.enemies.values()) {
+      if (!e.alive) continue;
+      let v = this.enemyViews.get(e.id);
+      if (!v) {
+        v = this.createEnemyView(e);
+        this.enemyViews.set(e.id, v);
+      }
+      if (e.hp < v.lastHp - 0.01) v.flash = Math.min(1, v.flash + 0.55);
+      v.lastHp = e.hp;
+      const size = v.displaySize;
+      v.mesh.position.set(e.x, e.y, 0.6);
+      v.mesh.rotation.z = e.angle;
+      v.mesh.scale.set(size, size, 1);
+      v.flash = Math.max(0, v.flash - dt * 5);
+
+      let r = 1;
+      let g = 1;
+      let b = 1;
+      if (sim.time < e.slowUntil) {
+        r *= 0.62;
+        g *= 0.9;
+        b *= 1.25;
+      }
+      if (sim.time < e.burnUntil) {
+        // High detail flickers the burn tint; lower detail keeps a steady, cheaper colour cue.
+        const f = this.settings.enemyDetail === 'high' ? 0.5 + 0.5 * Math.sin(time * 24 + e.id) : 0.72;
+        r *= 1.12 + 0.18 * f;
+        g *= 0.88;
+        b *= 0.8;
+      }
+      if (v.flash > 0) {
+        r += v.flash * 1.2;
+        g += v.flash * 1.0;
+        b += v.flash * 0.9;
+      }
+      v.mat.color.setRGB(r, g, b);
+
+      const ratio = Math.max(0, Math.min(1, e.hp / e.maxHp));
+      const bw = Math.max(0.58, size * (e.boss ? 0.72 : 0.62));
+      const bh = e.boss ? 0.1 : 0.068;
+      const by = e.y + size * (e.boss ? 0.42 : 0.48) + (e.boss ? 0.24 : 0.16);
+      v.hpBg.position.set(e.x, by, 0.82);
+      v.hpBg.scale.set(bw + 0.05, bh + 0.04, 1);
+      v.hpFg.position.set(e.x - bw / 2 + (bw * ratio) / 2, by, 0.83);
+      v.hpFg.scale.set(Math.max(0.0001, bw * ratio), bh, 1);
+      if (ratio > 0.55) v.hpMat.color.setHex(0x62ff9e);
+      else if (ratio > 0.28) v.hpMat.color.setHex(0xffc857);
+      else v.hpMat.color.setHex(0xff5a66);
+
+      if (e.boss) {
+        for (const comp of e.boss.components) {
+          let cv = v.comps.get(comp.id);
+          if (!cv) {
+            const cMat = new THREE.MeshBasicMaterial({ map: this.tex.bossComponents[comp.id], transparent: true, depthTest: false, depthWrite: false });
+            const cMesh = new THREE.Mesh(this.plane, cMat);
+            cMesh.renderOrder = 7;
+            this.scene.add(cMesh);
+            cv = { mesh: cMesh, mat: cMat };
+            v.comps.set(comp.id, cv);
+          }
+          const def = sim.componentDef(e, comp.id);
+          const pos = bossComponentWorldPos(e, comp.id);
+          if (!def || !pos || comp.destroyed) {
+            cv.mesh.visible = false;
+          } else {
+            cv.mesh.visible = true;
+            const pulse =
+              e.boss.shieldActive && comp.id === 'shield' && this.settings.enemyDetail === 'high' ? 1 + 0.06 * Math.sin(time * 5 + 1.3) : 1;
+            cv.mesh.position.set(pos.x, pos.y, 0.7);
+            cv.mesh.rotation.z = e.angle;
+            cv.mesh.scale.set(def.radius * 2.75 * pulse, def.radius * 2.75 * pulse, 1);
+          }
+        }
+      }
+    }
+    for (const [id, v] of this.enemyViews) {
+      if (!sim.enemies.has(id)) {
+        this.removeEnemyView(v);
+        this.enemyViews.delete(id);
+      }
+    }
+  }
+
+  private syncAircraft(sim: Simulation): void {
+    const seen = new Set<number>();
+    for (const a of sim.playerAircraft) {
+      seen.add(a.id);
+      let mesh = this.aircraftViews.get(a.id);
+      if (!mesh) {
+        const mat = new THREE.MeshBasicMaterial({ map: this.tex.playerAircraft, transparent: true, depthTest: false, depthWrite: false });
+        mesh = new THREE.Mesh(this.plane, mat);
+        mesh.renderOrder = 6;
+        this.scene.add(mesh);
+        this.aircraftViews.set(a.id, mesh);
+      }
+      mesh.position.set(a.x, a.y, 0.66);
+      mesh.rotation.z = a.angle;
+      mesh.scale.set(1.22, 1.22, 1);
+    }
+    for (const [id, mesh] of this.aircraftViews) {
+      if (!seen.has(id)) {
+        this.scene.remove(mesh);
+        (mesh.material as THREE.MeshBasicMaterial).dispose();
+        this.aircraftViews.delete(id);
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Projectiles
+  // -------------------------------------------------------------------------
+
+  private syncProjectiles(sim: Simulation, time: number): void {
+    const seen = new Set<number>();
+    for (const p of sim.projectiles) {
+      seen.add(p.id);
+      let v = this.projectileViews.get(p.id);
+      const ammo = p.ammoId ? AMMUNITION[p.ammoId] : undefined;
+      if (!v) {
+        const isSaw = p.family === 'saw';
+        const ammoColor = ammo
+          ? ammo.effect === 'tracer' && p.tracerAlt && ammo.altColor
+            ? ammo.altColor
+            : ammo.color
+          : undefined;
+        const mat = new THREE.MeshBasicMaterial({
+          map: isSaw ? this.tex.sawBlade : this.tex.glow,
+          color: new THREE.Color(isSaw ? 0xffffff : (ammoColor ?? WEAPONS[p.weaponId]?.color ?? '#ffffff')),
+          transparent: true,
+          blending: isSaw ? THREE.NormalBlending : THREE.AdditiveBlending,
+          depthTest: false,
+          depthWrite: false,
+        });
+        const mesh = new THREE.Mesh(this.plane, mat);
+        mesh.renderOrder = 8;
+        this.scene.add(mesh);
+        v = { mesh, mat };
+        this.projectileViews.set(p.id, v);
+      }
+      const ang = Math.atan2(p.ty - p.y, p.tx - p.x);
+      v.mesh.position.set(p.x, p.y, 0.8);
+      if (p.family === 'saw') {
+        // Spinning saw blade disc.
+        v.mesh.rotation.z = time * 17 + p.id * 1.7;
+        v.mesh.scale.set(0.78, 0.78, 1);
+      } else {
+        v.mesh.rotation.z = ang;
+        const sizeMult = ammo?.sizeMult ?? 1;
+        if (p.family === 'flame') v.mesh.scale.set(0.46 * sizeMult, 0.46 * sizeMult, 1);
+        else if (p.splash > 0) v.mesh.scale.set(0.42 * sizeMult, 0.42 * sizeMult, 1);
+        else if (p.family === 'kinetic') v.mesh.scale.set(0.56 * sizeMult, 0.14 * (ammo?.glow ? 1.8 : 1) * sizeMult, 1);
+        else v.mesh.scale.set(0.36 * sizeMult, 0.16 * (ammo?.glow ? 1.8 : 1) * sizeMult, 1);
+        // Glowing ammunition leaves a lightweight pooled particle trail (visual only; no gameplay authority).
+        if (ammo?.glow && this.profile.effectsEnabled && this.profile.particleDensity > 0 && Math.random() < (this.lite ? 0.22 : 0.42)) {
+          this.spawnParticle(p.x, p.y, new THREE.Color(ammo.trailColor), -Math.cos(ang) * 0.5, -Math.sin(ang) * 0.5, 0.2, 0.25 * sizeMult, 0.03, 2.4);
+        }
+      }
+    }
+    for (const [id, v] of this.projectileViews) {
+      if (!seen.has(id)) {
+        this.scene.remove(v.mesh);
+        v.mat.dispose();
+        this.projectileViews.delete(id);
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Overlays
+  // -------------------------------------------------------------------------
+
+  private syncOverlays(sim: Simulation, state: RenderState, time: number): void {
+    const ghost = state.ghost;
+    let gi = 0;
+    this.ghostBase.visible = false;
+    this.ghostPreviewBase.visible = false;
+    this.ghostPreviewHead.visible = false;
+    if (ghost) {
+      const ghostTint = ghost.tool === 'terrain' ? (ghost.valid ? (ghost.terrain === 'lava' ? 0xff6a2a : 0x3bb6ff) : 0xff5566) : ghost.valid ? 0x57ffc4 : 0xff5566;
+      this.ghostMat.color.setHex(ghostTint);
+      this.ghostMat.opacity = 0.28 + 0.1 * Math.sin(time * 7);
+      for (let yy = ghost.y; yy < ghost.y + ghost.h; yy++) {
+        for (let xx = ghost.x; xx < ghost.x + ghost.w; xx++) {
+          const m = this.ghostCells[gi++];
+          if (!m) break;
+          m.visible = true;
+          m.position.set(xx + 0.5, yy + 0.5, 0.75);
+        }
+      }
+      if (ghost.tool === 'base') {
+        this.ghostBase.visible = true;
+        this.ghostBase.position.set(ghost.x + ghost.w / 2, ghost.y + ghost.h / 2, 0.83);
+        this.ghostBase.scale.set(ghost.w, ghost.h, 1);
+        this.ghostBaseMat.color.setHex(ghost.valid ? 0x9fffe0 : 0xff6a7a);
+        this.ghostBaseMat.opacity = 0.55 + 0.12 * Math.sin(time * 4);
+      }
+      if (ghost.tool !== 'base') {
+        const tint = ghost.valid ? 0x9fffe0 : 0xff7b8a;
+        const pulse = 0.66 + 0.12 * Math.sin(time * 5);
+        const setTex = (mat: THREE.MeshBasicMaterial, tex: THREE.Texture) => {
+          if (mat.map !== tex) {
+            mat.map = tex;
+            mat.needsUpdate = true;
+          }
+        };
+        this.ghostPreviewBaseMat.color.setHex(tint);
+        this.ghostPreviewBaseMat.opacity = pulse;
+        this.ghostPreviewHeadMat.color.setHex(tint);
+        this.ghostPreviewHeadMat.opacity = pulse;
+        if (ghost.tool === 'turret' && ghost.frameId && ghost.weaponId) {
+          setTex(this.ghostPreviewBaseMat, this.textureFor('turretBase', ghost.frameId, this.tex.turretBases[ghost.frameId] ?? this.tex.turretBases.sentry));
+          setTex(this.ghostPreviewHeadMat, this.textureFor('turretHead', ghost.weaponId, this.tex.turretHeads[ghost.weaponId] ?? this.tex.turretHeads.autocannon));
+          this.ghostPreviewBase.visible = true;
+          this.ghostPreviewBase.position.set(ghost.cx, ghost.cy, 0.8);
+          this.ghostPreviewBase.scale.set(0.98, 0.98, 1);
+          this.ghostPreviewHead.visible = true;
+          this.ghostPreviewHead.position.set(ghost.cx, ghost.cy, 0.81);
+          this.ghostPreviewHead.scale.set(1.14, 1.14, 1);
+        } else if (ghost.tool === 'airbase') {
+          setTex(this.ghostPreviewBaseMat, this.tex.airbase);
+          this.ghostPreviewBase.visible = true;
+          this.ghostPreviewBase.position.set(ghost.cx, ghost.cy, 0.8);
+          this.ghostPreviewBase.scale.set(ghost.w, ghost.h, 1);
+        } else if (ghost.tool === 'wall') {
+          setTex(this.ghostPreviewBaseMat, this.tex.wall);
+          this.ghostPreviewBase.visible = true;
+          this.ghostPreviewBase.position.set(ghost.cx, ghost.cy, 0.8);
+          this.ghostPreviewBase.scale.set(0.96, 0.96, 1);
+        } else if (ghost.tool === 'defense') {
+          setTex(this.ghostPreviewBaseMat, this.tex.wall);
+          this.ghostPreviewBase.visible = true;
+          this.ghostPreviewBase.position.set(ghost.cx, ghost.cy, 0.8);
+          this.ghostPreviewHead.visible = false;
+          this.ghostPreviewBase.scale.set(0.9, 0.9, 1);
+          const defColor = ghost.defenseType === 'radiation' ? 0xb9ff5c : ghost.defenseType === 'blades' ? 0xdbe8f2 : ghost.defenseType === 'push' ? 0x6fe7ff : ghost.defenseType === 'gate' ? 0x8fdcff : 0xa06bff;
+          this.ghostPreviewBaseMat.color.setHex(ghost.valid ? defColor : 0xff7b8a);
+        } else if (ghost.tool === 'terrain') {
+          this.ghostPreviewBase.visible = false;
+          this.ghostPreviewHead.visible = false;
+        } else if (ghost.tool === 'trap' || ghost.tool === 'roadway') {
+          const trap = ghost.trap ?? 'roadway';
+          const fallbackTrap =
+            trap === 'tar_pit'
+              ? this.tex.tarpit
+              : trap === 'caltrops'
+                ? this.tex.caltrops
+                : trap === 'magnet_mine'
+                  ? this.tex.magnetMine
+                  : this.tex.roadway;
+          setTex(this.ghostPreviewBaseMat, this.textureFor('trap', trap, fallbackTrap));
+          this.ghostPreviewBase.visible = true;
+          this.ghostPreviewBase.position.set(ghost.cx, ghost.cy, 0.8);
+          this.ghostPreviewBase.scale.set(0.96, 0.96, 1);
+        }
+      }
+      if (ghost.range > 0) {
+        this.ghostRange.visible = true;
+        this.ghostRange.position.set(ghost.cx, ghost.cy, 0.5);
+        this.ghostRange.scale.set(ghost.range, ghost.range, 1);
+        this.ghostRangeMat.color.setHex(ghost.valid ? 0x6fe7ff : 0xff5566);
+        this.ghostRangeMat.opacity = 0.45 + 0.15 * Math.sin(time * 5);
+      } else {
+        this.ghostRange.visible = false;
+      }
+    } else {
+      this.ghostRange.visible = false;
+    }
+    for (let i = gi; i < this.ghostCells.length; i++) this.ghostCells[i].visible = false;
+
+    // Selection ring
+    this.selectionRing.visible = false;
+    this.compRing.visible = false;
+    const sel = state.selection;
+    if (sel) {
+      if (sel.kind === 'enemy') {
+        const e = sim.enemies.get(Number(sel.id));
+        if (e && e.alive) {
+          const size = e.size * 1.22;
+          const baseR = e.boss ? size * 0.56 : Math.max(0.52, size * 0.6);
+          this.selectionRing.visible = true;
+          this.selectionRing.position.set(e.x, e.y, 0.9);
+          const s = (baseR / 0.63) * (1 + 0.03 * Math.sin(time * 6));
+          this.selectionRing.scale.set(s, s, 1);
+          this.selectionMat.color.setHex(0x6fe7ff);
+          if (sel.componentId && e.boss) {
+            const comp = e.boss.components.find((c) => c.id === sel.componentId);
+            const def = sim.componentDef(e, sel.componentId);
+            const pos = bossComponentWorldPos(e, sel.componentId);
+            if (comp && !comp.destroyed && def && pos) {
+              this.compRing.visible = true;
+              this.compRing.position.set(pos.x, pos.y, 0.92);
+              const cs = (def.radius * 1.55) / 0.52;
+              this.compRing.scale.set(cs, cs, 1);
+              this.compMat.opacity = 0.75 + 0.2 * Math.sin(time * 6);
+            }
+          }
+        }
+      } else if (sel.kind === 'structure') {
+        const st = sim.structures.get(Number(sel.id));
+        if (st) {
+          const dim = Math.max(st.w, st.h);
+          const s = (dim * 0.68 + 0.28) / 0.63;
+          this.selectionRing.visible = true;
+          this.selectionRing.position.set(st.x + st.w / 2, st.y + st.h / 2, 0.9);
+          this.selectionRing.scale.set(s, s, 1);
+          if (st.kind === 'base') this.selectionMat.color.setHex(0xffb547);
+          else this.selectionMat.color.setHex(0x6fe7ff);
+        }
+      } else {
+        const cells = sel.kind === 'deposit' ? sim.world.deposits.get(String(sel.id))?.cells : sim.world.obstacles.get(String(sel.id))?.cells;
+        if (cells && cells.length > 0) {
+          let sx = 0;
+          let sy = 0;
+          for (const c of cells) {
+            sx += c.x + 0.5;
+            sy += c.y + 0.5;
+          }
+          const cx = sx / cells.length;
+          const cy = sy / cells.length;
+          let radius = 0.7;
+          for (const c of cells) radius = Math.max(radius, Math.hypot(c.x + 0.5 - cx, c.y + 0.5 - cy) + 0.45);
+          const s = (radius / 0.63) * (1 + 0.03 * Math.sin(time * 5));
+          this.selectionRing.visible = true;
+          this.selectionRing.position.set(cx, cy, 0.9);
+          this.selectionRing.scale.set(s, s, 1);
+          this.selectionMat.color.setHex(sel.kind === 'deposit' ? 0x6fe7ff : 0xffb547);
+        }
+      }
+    }
+
+    // Focus order marker
+    this.focusRing.visible = false;
+    const focus = state.focus ?? sim.focus;
+    if (focus) {
+      const e = sim.enemies.get(focus.enemyId);
+      if (e && e.alive) {
+        let fx = e.x;
+        let fy = e.y;
+        let radius = e.boss ? e.size * 1.22 * 0.58 : Math.max(0.55, e.size * 1.22 * 0.58);
+        if (focus.componentId) {
+          const pos = bossComponentWorldPos(e, focus.componentId);
+          const def = sim.componentDef(e, focus.componentId);
+          if (pos && def) {
+            fx = pos.x;
+            fy = pos.y;
+            radius = def.radius * 1.7;
+          }
+        }
+        this.focusRing.visible = true;
+        this.focusRing.position.set(fx, fy, 0.91);
+        this.focusRing.rotation.z = time * 1.6;
+        const s = (radius / 0.72) * (1 + 0.04 * Math.sin(time * 7));
+        this.focusRing.scale.set(s, s, 1);
+        this.focusMat.opacity = 0.7 + 0.25 * Math.sin(time * 7);
+        this.focusMat.color.setHex(focus.mode === 'exclusive' ? 0xff3355 : 0xff8a4d);
+      }
+    }
+  }
+
+  private updateTooltip(sim: Simulation, warningHoverId: number | null): void {
+    if (warningHoverId === null) {
+      this.tooltipEl.style.display = 'none';
+      this.tooltipKey = '';
+      return;
+    }
+    const s = sim.structures.get(warningHoverId);
+    if (!s || s.kind !== 'turret') {
+      this.tooltipEl.style.display = 'none';
+      return;
+    }
+    const w = sim.getTurretWarning(s);
+    if (!w) {
+      this.tooltipEl.style.display = 'none';
+      return;
+    }
+    const key = `${s.id}:${w.code}:${w.critical}:${w.detail}`;
+    if (key !== this.tooltipKey) {
+      this.tooltipKey = key;
+      this.tooltipEl.classList.toggle('critical', w.critical);
+      this.tooltipTitle.textContent = `${w.title} — ${WEAPONS[s.config.weaponId]?.name ?? s.config.weaponId}`;
+      this.tooltipDetail.textContent = w.detail;
+      this.tooltipSuggest.textContent = `Suggested action: ${w.suggestion}`;
+    }
+    const pt = this.worldToClient(s.x + 0.5, s.y + 0.5 + 0.68);
+    const tipW = 268;
+    const left = Math.max(8, Math.min(this.width - tipW - 8, pt.x + 16));
+    const top = Math.max(8, Math.min(this.height - 110, pt.y - 22));
+    this.tooltipEl.style.display = 'block';
+    this.tooltipEl.style.left = `${Math.round(left)}px`;
+    this.tooltipEl.style.top = `${Math.round(top)}px`;
+  }
+
+  // -------------------------------------------------------------------------
+  // Damage numbers (DOM overlay, independent of WebGL)
+  // -------------------------------------------------------------------------
+
+  private spawnDamageNumber(x: number, y: number, amount: number, kind: string, crit: boolean): void {
+    if (!this.damageNumbersEnabled || amount < 0.5) return;
+    const pt = this.worldToClient(x, y);
+    // Pooled DOM nodes: grow up to 64 simultaneous indicators, then recycle the oldest slot.
+    let slot: DamageNumber | undefined = this.damageNumbers.find((n) => !n.active);
+    if (!slot && this.damageNumbers.length < 64) {
+      const el = document.createElement('span');
+      el.className = 'damage-number';
+      el.setAttribute('aria-hidden', 'true');
+      this.damageLayer.appendChild(el);
+      slot = { el, ttl: 0, max: 0.72, x: 0, y: 0, rise: 0, drift: 0, active: false };
+      this.damageNumbers.push(slot);
+    }
+    if (!slot) {
+      for (let i = 0; i < this.damageNumbers.length; i++) {
+        const candidate = this.damageNumbers[(this.damagePoolCursor + i) % this.damageNumbers.length];
+        if (!slot || candidate.ttl < slot.ttl) slot = candidate;
+      }
+      this.damagePoolCursor = (this.damagePoolCursor + 1) % Math.max(1, this.damageNumbers.length);
+    }
+    if (!slot) return;
+    slot.active = true;
+    slot.ttl = crit ? 0.95 : 0.72;
+    slot.max = slot.ttl;
+    slot.x = pt.x;
+    slot.y = pt.y;
+    // Deterministic spread by slot index keeps simultaneous hits on one target readable.
+    const idx = this.damageNumbers.indexOf(slot);
+    const spread = ((idx % 5) - 2) * 13 + (crit ? 10 : 0);
+    slot.rise = (crit ? 40 : 28) + (idx % 4) * 6;
+    slot.drift = spread;
+    slot.el.className = `damage-number kind-${kind}${crit ? ' crit' : ''}`;
+    slot.el.textContent = crit ? `${Math.max(1, Math.round(amount))}!` : `${Math.max(1, Math.round(amount))}`;
+    slot.el.style.display = 'block';
+    slot.el.style.opacity = '1';
+    slot.el.style.transform = `translate(calc(-50% + ${spread.toFixed(1)}px), -50%)`;
+  }
+
+  private updateDamageNumbers(dt: number): void {
+    // Flush queued events without dropping any: each frame spawns a bounded batch,
+    // merging only truly simultaneous hits on the same target from the same source.
+    let spawned = 0;
+    while (this.pendingDamage.length > 0 && spawned < 12) {
+      const p = this.pendingDamage.shift()!;
+      // Coalesce multiple queued events for the same target/damage type into one indicator
+      // (rapid fire and DoT floods) while preserving every distinct simultaneous target.
+      for (let i = this.pendingDamage.length - 1; i >= 0; i--) {
+        const other = this.pendingDamage[i];
+        if (other.targetId === p.targetId && other.kind === p.kind && other.crit === p.crit && Math.hypot(other.x - p.x, other.y - p.y) < 0.35) {
+          p.amount += other.amount;
+          this.pendingDamage.splice(i, 1);
+        }
+      }
+      this.spawnDamageNumber(p.x, p.y, p.amount, p.kind, p.crit);
+      spawned++;
+    }
+    for (const n of this.damageNumbers) {
+      if (!n.active) continue;
+      n.ttl -= dt;
+      if (n.ttl <= 0) {
+        n.active = false;
+        n.el.style.display = 'none';
+        continue;
+      }
+      const prog = 1 - n.ttl / n.max;
+      const rise = n.rise * (1 - Math.pow(1 - prog, 2));
+      const drift = n.drift * prog;
+      n.el.style.transform = `translate(calc(-50% + ${drift.toFixed(1)}px), calc(-50% - ${rise.toFixed(1)}px)) scale(${n.el.classList.contains('crit') ? 1 + 0.18 * (1 - prog) : 1})`;
+      n.el.style.opacity = `${Math.max(0, Math.min(1, (1 - prog) * 1.5)).toFixed(2)}`;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Effects
+  // -------------------------------------------------------------------------
+
+  private spawnParticle(x: number, y: number, color: THREE.Color | number, vx: number, vy: number, ttl: number, size0: number, size1: number, drag = 3): void {
+    if (!this.profile.effectsEnabled) return;
+    const p = this.particles[this.particleCursor];
+    this.particleCursor = (this.particleCursor + 1) % this.particles.length;
+    p.active = true;
+    p.ttl = ttl;
+    p.max = ttl;
+    p.vx = vx;
+    p.vy = vy;
+    p.size0 = size0;
+    p.size1 = size1;
+    p.drag = drag;
+    p.mesh.visible = true;
+    p.mesh.position.set(x, y, 0.95);
+    p.mesh.scale.set(size0, size0, 1);
+    p.mesh.rotation.z = Math.random() * Math.PI;
+    p.mat.color.set(color);
+    p.mat.opacity = 1;
+  }
+
+  private spawnRing(x: number, y: number, color: number, from: number, to: number, ttl: number, opacity = 0.9): void {
+    if (!this.profile.effectsEnabled || this.profile.particleDensity < 0.5) return;
+    let ring = this.ringPool.find((r) => r.ttl <= 0);
+    if (!ring) {
+      const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity, blending: THREE.AdditiveBlending, depthTest: false, depthWrite: false, side: THREE.DoubleSide });
+      const mesh = new THREE.Mesh(new THREE.RingGeometry(0.86, 1.0, 48), mat);
+      mesh.renderOrder = 9;
+      this.scene.add(mesh);
+      ring = { mesh, mat, ttl: 0, max: 1, from, to, opacity };
+      this.ringPool.push(ring);
+    }
+    ring.mesh.visible = true;
+    ring.mesh.position.set(x, y, 0.93);
+    ring.mesh.scale.set(from, from, 1);
+    ring.mat.color.set(color);
+    ring.mat.opacity = opacity;
+    ring.ttl = ttl;
+    ring.max = ttl;
+    ring.from = from;
+    ring.to = to;
+    ring.opacity = opacity;
+    this.rings.push(ring);
+  }
+
+  private addBeam(x0: number, y0: number, x1: number, y1: number, color: string | number, ttl: number, opacity: number): void {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([x0, y0, 0.97, x1, y1, 0.97]), 3));
+    const mat = new THREE.LineBasicMaterial({ color: new THREE.Color(color), transparent: true, opacity, blending: THREE.AdditiveBlending, depthTest: false });
+    const line = new THREE.Line(geo, mat);
+    line.renderOrder = 9;
+    this.scene.add(line);
+    this.beams.push({ line, mat, ttl, max: ttl, opacity });
+  }
+
+  private spawnExplosion(x: number, y: number, radius: number, kind: 'kill' | 'explosion' | 'plasma' | 'laser' | 'kinetic' | 'flame' | 'cryo' | 'saw' | 'wind' | 'wall' | 'spark' | 'shock' | 'radiation' | 'void' | 'blade' | 'acid'): void {
+    const configs: Record<string, { color: number; count: number; speed: number; size: number; ttl: number; ring: number }> = {
+      kill: { color: 0xff8a4d, count: 9, speed: 2.6, size: 0.32, ttl: 0.45, ring: 0.75 },
+      explosion: { color: 0xff7a3c, count: 16, speed: 3.4, size: 0.44, ttl: 0.6, ring: 0.95 },
+      plasma: { color: 0xc77dff, count: 12, speed: 2.8, size: 0.4, ttl: 0.5, ring: 0.9 },
+      flame: { color: 0xff7a2f, count: 8, speed: 2.3, size: 0.3, ttl: 0.34, ring: 0.55 },
+      cryo: { color: 0x8fe9ff, count: 6, speed: 1.9, size: 0.26, ttl: 0.32, ring: 0.48 },
+      saw: { color: 0xe8f1f5, count: 5, speed: 2.6, size: 0.2, ttl: 0.2, ring: 0 },
+      wind: { color: 0x9ff5e3, count: 10, speed: 2.4, size: 0.28, ttl: 0.42, ring: 0.75 },
+      laser: { color: 0x6fe7ff, count: 3, speed: 2.2, size: 0.2, ttl: 0.2, ring: 0 },
+      kinetic: { color: 0xffd166, count: 4, speed: 2.6, size: 0.2, ttl: 0.25, ring: 0 },
+      wall: { color: 0xffb648, count: 10, speed: 2.4, size: 0.3, ttl: 0.45, ring: 0.6 },
+      spark: { color: 0xffb648, count: 3, speed: 2.0, size: 0.18, ttl: 0.22, ring: 0 },
+      shock: { color: 0x8fdcff, count: 6, speed: 2.8, size: 0.22, ttl: 0.26, ring: 0.45 },
+      radiation: { color: 0xc8ff6a, count: 7, speed: 2.0, size: 0.26, ttl: 0.4, ring: 0.55 },
+      void: { color: 0xb388ff, count: 8, speed: 1.6, size: 0.3, ttl: 0.45, ring: 0.7 },
+      blade: { color: 0xe8f4ff, count: 6, speed: 2.4, size: 0.22, ttl: 0.24, ring: 0.3 },
+      acid: { color: 0xa8ff5c, count: 5, speed: 1.8, size: 0.24, ttl: 0.34, ring: 0.35 },
+    };
+    const cfg = configs[kind] ?? configs.kill;
+    const scale = Math.max(0.6, Math.min(2.2, radius));
+    const density = this.profile.particleDensity;
+    if (density <= 0) return;
+    // Settings density and the compact phone profile both scale additive overdraw down.
+    const particleCount = Math.max(1, Math.round(cfg.count * density * (this.lite ? 0.55 : 1)));
+    for (let i = 0; i < particleCount; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const sp = cfg.speed * (0.35 + Math.random() * 0.8) * (0.6 + scale * 0.5);
+      const col = new THREE.Color(cfg.color);
+      if (i % 3 === 0) col.lerp(new THREE.Color(0xfff3d6), 0.55);
+      this.spawnParticle(
+        x + (Math.random() - 0.5) * 0.25 * scale,
+        y + (Math.random() - 0.5) * 0.25 * scale,
+        col,
+        Math.cos(a) * sp,
+        Math.sin(a) * sp,
+        cfg.ttl * (0.6 + Math.random() * 0.6),
+        cfg.size * (0.6 + Math.random() * 0.6) * scale,
+        0.02,
+        3.2,
+      );
+    }
+    if (cfg.ring > 0) this.spawnRing(x, y, cfg.color, 0.15, cfg.ring * scale * (radius > 1 ? radius : 1), 0.32, 0.8);
+  }
+
+  /** Rebuilds the pooled contact-shadow instance list for the current shadow quality tier. */
+  private syncShadows(sim: Simulation): void {
+    const level = this.profile.shadowLevel;
+    if (level <= 0) {
+      this.shadowMesh.count = 0;
+      this.shadowMesh.visible = false;
+      return;
+    }
+    const max = 640;
+    const d = this.dummy;
+    let n = 0;
+    const add = (x: number, y: number, sx: number, sy = sx): void => {
+      if (n >= max) return;
+      d.position.set(x, y, 0.04);
+      d.rotation.set(0, 0, 0);
+      d.scale.set(sx, sy, 1);
+      d.updateMatrix();
+      this.shadowMesh.setMatrixAt(n++, d.matrix);
+    };
+    for (const s of sim.structures.values()) {
+      if (s.kind === 'base' || s.kind === 'airbase') add(s.x + s.w / 2, s.y + s.h / 2 - 0.1, s.w * 1.18, s.h * 1.14);
+      else if (s.kind === 'wall') add(s.x + 0.5, s.y + 0.42, 1.08);
+      else if (s.kind === 'turret') add(s.x + 0.5, s.y + 0.42, 1.04);
+      else add(s.x + 0.5, s.y + 0.5, 0.86);
+    }
+    for (const e of sim.enemies.values()) {
+      if (!e.alive) continue;
+      if (level === 1 && !e.boss) continue;
+      const spread = e.size * (e.boss ? 1.45 : 1.18);
+      add(e.x, e.y - e.size * 0.18, spread, spread * 0.82);
+    }
+    if (level >= 3) {
+      for (const a of sim.playerAircraft) add(a.x + 0.32, a.y - 0.34, 0.72);
+    }
+    this.shadowMesh.count = n;
+    this.shadowMesh.instanceMatrix.needsUpdate = true;
+    this.shadowMesh.visible = n > 0;
+  }
+
+  handleEvent(ev: SimEvent): void {
+    switch (ev.type) {
+      case 'shot': {
+        if (ev.sourceId !== undefined) {
+          const view = this.structureViews.get(ev.sourceId);
+          if (view) {
+            view.recoil = Math.min(1.35, (view.recoil ?? 0) + (ev.beam ? 0.5 : 0.8));
+            view.flash = 1;
+            if (view.muzzleMat) view.muzzleMat.color.set(ev.color);
+          }
+        }
+        if (ev.beam) {
+          this.addBeam(ev.fromX, ev.fromY, ev.toX, ev.toY, ev.color, ev.family === 'laser' ? 0.075 : 0.06, ev.family === 'laser' ? 0.95 : 0.8);
+          this.spawnParticle(ev.fromX, ev.fromY, new THREE.Color(ev.color), 0, 0, 0.1, 0.32, 0.05, 0);
+        } else {
+          const ang = Math.atan2(ev.toY - ev.fromY, ev.toX - ev.fromX);
+          this.spawnParticle(ev.fromX, ev.fromY, new THREE.Color(ev.color), Math.cos(ang) * 1.2, Math.sin(ang) * 1.2, 0.12, 0.34, 0.04, 2);
+        }
+        break;
+      }
+      case 'impact':
+        this.spawnExplosion(ev.x, ev.y, ev.radius, ev.kind);
+        break;
+      case 'bomb':
+        this.spawnExplosion(ev.x, ev.y, 1.5, 'explosion');
+        this.shake = Math.max(this.shake, 0.28);
+        break;
+      case 'kill':
+        this.spawnExplosion(ev.x, ev.y, ev.boss ? 2.2 : 0.8, ev.boss ? 'explosion' : 'kill');
+        if (ev.boss) {
+          this.shake = Math.max(this.shake, 0.65);
+          this.spawnRing(ev.x, ev.y, 0xffc857, 0.4, 5.5, 0.8, 0.9);
+        } else {
+          this.shake = Math.max(this.shake, 0.06);
+        }
+        break;
+      case 'damage': {
+        if (!this.damageNumbersEnabled) break;
+        this.pendingDamage.push({
+          x: ev.x,
+          y: ev.y,
+          targetId: ev.targetId ?? Math.round(ev.x * 1000) * 100000 + Math.round(ev.y * 1000),
+          amount: ev.amount,
+          kind: ev.kind,
+          crit: ev.crit,
+          isDot: ev.isDot,
+        });
+        // Hard bound on queued indicators; oldest events spill immediately instead of being overwritten.
+        if (this.pendingDamage.length > 160) {
+          const overflow = this.pendingDamage.splice(0, this.pendingDamage.length - 160);
+          for (const p of overflow) this.spawnDamageNumber(p.x, p.y, p.amount, p.kind, p.crit);
+        }
+        break;
+      }
+      case 'arc':
+        this.addBeam(ev.fromX, ev.fromY, ev.toX, ev.toY, ev.color, 0.14, 0.95);
+        this.spawnParticle(ev.toX, ev.toY, new THREE.Color(ev.color), 0, 0, 0.16, 0.26, 0.06, 2);
+        break;
+      case 'pulse': {
+        const colorMap: Record<string, number> = {
+          radiation: 0xc8ff6a, push: 0x7fe7ff, blackhole: 0x9b6bff, void: 0xb388ff, frost: 0xa9ecff,
+          fracture: 0xd07bff, singularity: 0xc39bff, blades: 0xe8f4ff, gate: 0x8fdcff, annihilation: 0xffe08a,
+        };
+        const color = colorMap[ev.kind] ?? 0xffffff;
+        this.spawnRing(ev.x, ev.y, color, Math.min(0.4, ev.radius * 0.25), ev.radius, ev.kind === 'annihilation' ? 0.5 : 0.42, 0.72);
+        if (ev.kind === 'annihilation') {
+          this.spawnExplosion(ev.x, ev.y, Math.max(1.4, ev.radius), 'explosion');
+          this.shake = Math.max(this.shake, 0.3);
+        } else if (ev.kind === 'blackhole' || ev.kind === 'singularity' || ev.kind === 'void') {
+          if (this.profile.effectsEnabled && this.profile.particleDensity > 0) {
+            for (let i = 0; i < 4; i++) {
+              const a = Math.random() * Math.PI * 2;
+              this.spawnParticle(ev.x + Math.cos(a) * ev.radius * 0.6, ev.y + Math.sin(a) * ev.radius * 0.6, new THREE.Color(color), -Math.cos(a) * 1.6, -Math.sin(a) * 1.6, 0.35, 0.24, 0.05, 1.8);
+            }
+          }
+        }
+        break;
+      }
+      case 'terrain':
+        if (ev.terrain !== 'clear') {
+          this.spawnRing(ev.x + 0.5, ev.y + 0.5, ev.terrain === 'lava' ? 0xff5a1f : 0x1b8fd6, 0.2, 0.7, 0.3, 0.8);
+        }
+        break;
+      case 'status':
+        this.spawnExplosion(ev.x, ev.y, ev.radius ?? 0.4, ev.status === 'frozen' ? 'cryo' : ev.status === 'emp' ? 'shock' : ev.status === 'corroded' ? 'acid' : 'void');
+        break;
+      case 'obstacleHit':
+        this.spawnExplosion(ev.x, ev.y, 0.45, 'wall');
+        this.shake = Math.max(this.shake, 0.06);
+        break;
+      case 'obstacleDestroyed':
+        this.spawnExplosion(ev.x, ev.y, 1.5, 'wall');
+        this.shake = Math.max(this.shake, 0.26);
+        break;
+      case 'baseHit':
+        this.shake = Math.max(this.shake, 0.16);
+        this.spawnExplosion(ev.x, ev.y, 0.55, 'spark');
+        break;
+      case 'wallHit':
+        this.spawnExplosion(ev.x, ev.y, 0.35, 'spark');
+        break;
+      case 'wallDestroyed':
+        this.spawnExplosion(ev.x, ev.y, 1.0, 'wall');
+        this.shake = Math.max(this.shake, 0.2);
+        break;
+      case 'structureHit':
+        this.spawnExplosion(ev.x, ev.y, 0.45, 'spark');
+        break;
+      case 'structureDestroyed':
+        this.spawnExplosion(ev.x, ev.y, 1.35, 'explosion');
+        this.shake = Math.max(this.shake, 0.28);
+        break;
+      case 'roadwaySnap':
+        // The disguised plate folds open, swallows the vehicle, then snaps shut.
+        this.spawnExplosion(ev.x, ev.y, ev.boss ? 1.9 : 0.95, ev.boss ? 'explosion' : 'wind');
+        this.spawnRing(ev.x, ev.y, 0x9ff5e3, 0.25, ev.boss ? 2.6 : 1.2, 0.34, 0.9);
+        this.shake = Math.max(this.shake, ev.boss ? 0.45 : 0.14);
+        break;
+      case 'trapTrigger':
+        if (ev.trapType === 'magnet_mine') {
+          this.spawnExplosion(ev.x, ev.y, 2.3, 'explosion');
+          this.spawnRing(ev.x, ev.y, 0x7fd0ff, 0.3, 2.4, 0.35, 0.9);
+          this.shake = Math.max(this.shake, 0.3);
+        } else if (ev.trapType === 'caltrops') {
+          this.spawnExplosion(ev.x, ev.y, 0.65, 'saw');
+          this.shake = Math.max(this.shake, 0.08);
+        } else if (ev.trapType === 'tar_pit') {
+          this.spawnExplosion(ev.x, ev.y, 0.35, 'spark');
+        }
+        break;
+      case 'componentDestroyed':
+        this.spawnExplosion(ev.x, ev.y, 1.4, 'explosion');
+        this.shake = Math.max(this.shake, 0.32);
+        break;
+      case 'spawn':
+        if (ev.boss) {
+          this.spawnRing(ev.x, ev.y, 0xff5a66, 0.3, 2.6, 0.7, 0.85);
+          this.shake = Math.max(this.shake, 0.14);
+        }
+        break;
+      case 'place':
+        this.spawnRing(ev.x + 0.5, ev.y + 0.5, 0x6fe7ff, 0.2, 0.95, 0.28, 0.75);
+        break;
+      case 'sell':
+        this.spawnExplosion(ev.x + 0.5, ev.y + 0.5, 0.5, 'kinetic');
+        break;
+      case 'upgrade':
+        this.spawnRing(ev.x + 0.5, ev.y + 0.5, 0xffd166, 0.2, 1.0, 0.35, 0.85);
+        break;
+      case 'basePlaced':
+        this.spawnRing(ev.x + 2, ev.y + 2, 0x6fe7ff, 0.6, 4.4, 0.7, 0.8);
+        break;
+      case 'explore':
+        this.spawnRing(this.camX, this.camY, 0x42ddf5, 1.0, 6.0, 0.6, 0.25);
+        break;
+      default:
+        break;
+    }
+  }
+
+  private updateEffects(dt: number): void {
+    for (let i = this.beams.length - 1; i >= 0; i--) {
+      const b = this.beams[i];
+      b.ttl -= dt;
+      if (b.ttl <= 0) {
+        this.scene.remove(b.line);
+        b.line.geometry.dispose();
+        b.mat.dispose();
+        this.beams.splice(i, 1);
+      } else {
+        b.mat.opacity = b.opacity * (b.ttl / b.max);
+      }
+    }
+    for (let i = this.rings.length - 1; i >= 0; i--) {
+      const r = this.rings[i];
+      r.ttl -= dt;
+      if (r.ttl <= 0) {
+        r.ttl = 0;
+        r.mesh.visible = false;
+        this.rings.splice(i, 1);
+      } else {
+        const p = 1 - r.ttl / r.max;
+        const sc = r.from + (r.to - r.from) * (1 - Math.pow(1 - p, 2));
+        r.mesh.scale.set(sc, sc, 1);
+        r.mat.opacity = r.opacity * (1 - p);
+      }
+    }
+    for (const p of this.particles) {
+      if (!p.active) continue;
+      p.ttl -= dt;
+      if (p.ttl <= 0) {
+        p.active = false;
+        p.mesh.visible = false;
+        continue;
+      }
+      const damp = Math.exp(-p.drag * dt);
+      p.vx *= damp;
+      p.vy *= damp;
+      p.mesh.position.x += p.vx * dt;
+      p.mesh.position.y += p.vy * dt;
+      const prog = 1 - p.ttl / p.max;
+      const sc = p.size0 + (p.size1 - p.size0) * prog;
+      p.mesh.scale.set(sc, sc, 1);
+      p.mat.opacity = Math.pow(p.ttl / p.max, 1.15);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Frame render
+  // -------------------------------------------------------------------------
+
+  render(sim: Simulation, state: RenderState, dt: number, time: number, status: SimStatus): void {
+    const safeDt = Math.min(dt, 0.05);
+    const worldPerPixel = (this.halfH * 2) / this.camZoom / Math.max(1, this.height);
+    const lineWidth = Math.max(0.01, worldPerPixel * 1.15);
+
+    // Environment effects control ground shimmer, hazard pulse and deposit glow animation.
+    const env = this.profile.environmentLevel;
+    const worldTime = env >= 1 ? time : env > 0 ? time * 0.35 : 0;
+    this.syncChunks(sim, worldTime, lineWidth);
+    this.syncStructures(sim, safeDt, time);
+    this.syncTerrain(sim, time);
+    // Low enemy detail updates visual transforms every other frame; the simulation stays at full rate.
+    const enemyMod = this.profile.enemySyncModulo;
+    this.enemySyncCounter = (this.enemySyncCounter + 1) % Math.max(1, enemyMod);
+    if (enemyMod <= 1 || this.enemySyncCounter === 0) {
+      this.syncEnemies(sim, enemyMod > 1 ? Math.min(0.1, safeDt * enemyMod) : safeDt, time);
+    }
+    this.syncAircraft(sim);
+    this.syncProjectiles(sim, time);
+    this.syncShadows(sim);
+    this.syncOverlays(sim, state, time);
+    this.updateEffects(safeDt);
+    this.updateDamageNumbers(safeDt);
+    this.updateTooltip(sim, state.warningHoverId);
+    (this.glowMesh.material as THREE.MeshBasicMaterial).opacity =
+      env >= 1 ? 0.48 + 0.16 * Math.sin(time * 2.2) : env > 0 ? 0.45 + 0.05 * Math.sin(time * 1.1) : 0.44;
+
+    let sx = 0;
+    let sy = 0;
+    if (this.shake > 0.002) {
+      sx = (Math.random() - 0.5) * 2 * this.shake;
+      sy = (Math.random() - 0.5) * 2 * this.shake;
+      this.shake *= Math.exp(-dt * 8);
+    } else {
+      this.shake = 0;
+    }
+    this.camera.position.set(this.camX + sx, this.camY + sy, 50);
+    this.camera.zoom = this.camZoom;
+    this.camera.updateProjectionMatrix();
+
+    if (status !== 'playing' && this.focusRing.visible) this.focusRing.visible = false;
+    this.webgl.render(this.scene, this.camera);
+  }
+
+  dispose(): void {
+    this.resizeObserver.disconnect();
+    for (const v of this.enemyViews.values()) this.removeEnemyView(v);
+    this.enemyViews.clear();
+    for (const v of this.structureViews.values()) {
+      this.scene.remove(v.group);
+      v.baseMat?.dispose();
+      v.headMat?.dispose();
+      if (v.warning) {
+        this.scene.remove(v.warning);
+        v.warningMat?.dispose();
+      }
+    }
+    this.structureViews.clear();
+    for (const v of this.terrainViews.values()) this.scene.remove(v.group);
+    this.terrainViews.clear();
+    if (this.terrainMats) {
+      this.terrainMats.waterTex.dispose();
+      this.terrainMats.lavaTex.dispose();
+      this.terrainMats.water.dispose();
+      this.terrainMats.lava.dispose();
+      this.terrainMats.waterBank.dispose();
+      this.terrainMats.lavaBank.dispose();
+    }
+    for (const m of this.aircraftViews.values()) {
+      this.scene.remove(m);
+      (m.material as THREE.MeshBasicMaterial).dispose();
+    }
+    this.aircraftViews.clear();
+    for (const v of this.projectileViews.values()) {
+      this.scene.remove(v.mesh);
+      v.mat.dispose();
+    }
+    this.projectileViews.clear();
+    for (const b of this.beams) {
+      this.scene.remove(b.line);
+      b.line.geometry.dispose();
+      b.mat.dispose();
+    }
+    for (const v of this.chunkViews) {
+      this.scene.remove(v.mesh);
+      v.tex.dispose();
+      v.mat.dispose();
+      v.mesh.geometry.dispose();
+    }
+    this.chunkViews = [];
+    this.chunkViewByKey.clear();
+    for (const mesh of [this.rockMesh, this.crystalMesh, this.glowMesh, this.shadowMesh]) {
+      this.scene.remove(mesh);
+      (mesh.material as THREE.MeshBasicMaterial).dispose();
+      mesh.dispose();
+    }
+    this.ghostBaseMat.dispose();
+    this.ghostPreviewBaseMat.dispose();
+    this.ghostPreviewHeadMat.dispose();
+    for (const t of this.tex.all) t.dispose();
+    this.plane.dispose();
+    this.barGeo.dispose();
+    this.webgl.dispose();
+    this.damageLayer.remove();
+    this.tooltipEl.remove();
+    if (this.canvas.parentElement === this.container) this.container.removeChild(this.canvas);
+  }
+}
+
+/** Returns a compact description of a turret's effective range for previews. */
+export function enemyDisplayName(e: Enemy): string {
+  return ENEMIES[e.type].name;
+}

@@ -1,5 +1,5 @@
 import { createRoot } from 'react-dom/client';
-import App from './App';
+import App from './ui/App/App';
 import { initializeModSystem } from './Game/bootstrap';
 import { initializeProgression } from './Game/Progression/profileService';
 import { baselineProgressionAchievements } from './Game/Progression/achievementsBridge';

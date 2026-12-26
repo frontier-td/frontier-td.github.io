@@ -480,5 +480,5 @@ Saved-game references are checked on removal: turret weapon/frame/modifier ids, 
   - `src/Game/ModStudio/*` — draft editors, exporters, package encoding
   - `src/Game/Achievements/*` — custom tower achievement bridge
   - `src/Game/bootstrap.ts` — app composition root (`getModManager`, `initializeModSystem`)
-  - `src/ui/ModManager.tsx`, `src/ui/ModStudio.tsx` — management/creation UI
+  - `src/ui/ModManager/ModManager.tsx`, `src/ui/ModStudio/ModStudio.tsx` — management/creation UI (each component directory also owns its CSS)
 - Out of scope for now: multiplayer networking and community server registries; monetisation.

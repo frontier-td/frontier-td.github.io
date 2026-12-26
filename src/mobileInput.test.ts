@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { draggedGhostCell, ghostCellFromWorld, isTouchLikePointer, pointHitsFootprint, shouldDismissSheet } from './mobileInput';
+import { draggedGhostCell, ghostCellFromWorld, isTouchLikePointer, pointHitsFootprint, shouldDismissSheet } from './engine/input/mobileInput';
 
 describe('mobile drag gesture helpers', () => {
   it('detects touches on the ghost tower footprint plus a fingertip padding', () => {

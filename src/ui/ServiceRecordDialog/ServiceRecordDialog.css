@@ -1,0 +1,24 @@
+/* Service record dialog overlay (opened from the lobby player badge) */
+.record-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 65;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  overflow-y: auto;
+  background: rgba(2, 6, 10, 0.78);
+  animation: lobbyFadeIn 150ms ease both;
+}
+@media (max-width: 900px) {
+  .record-overlay {
+    align-items: flex-end;
+    padding: 0;
+  }
+}
+@media (max-width: 600px) {
+  .record-overlay {
+    align-items: stretch;
+  }
+}

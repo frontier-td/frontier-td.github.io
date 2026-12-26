@@ -85,8 +85,8 @@ import {
   hash01,
   type Chunk,
 } from './world';
-import { bfsReach, cellId, findPath, type AStarResult, type Cell } from './pathfinding';
-import { RNG } from './rng';
+import { bfsReach, cellId, findPath, type AStarResult, type Cell } from '../engine/navigation/pathfinding';
+import { RNG } from '../engine/math/rng';
 import { localId, canonicalId } from '../Game/Content/ContentIdentifier';
 import { getCostResearchModifiers } from '../Game/Progression/researchEffects';
 import {
@@ -103,6 +103,7 @@ import {
   defenseUpgradeCost,
   enemyDisplacementMass,
   safeUpgradeLevel,
+  towerCostMultiplier,
   wallUpgradeQuote,
   weaponMagazineProfile,
   type AmmoDef,
@@ -628,7 +629,7 @@ export class Simulation {
     const def = DEFENSE_DEFS[type];
     const fp = { x: cx, y: cy, w: 1, h: 1 };
     if (!def) return { ok: false, reason: 'Unknown defensive structure', cost: 0, footprint: fp, hp: 0 };
-    const cost = def.cost;
+    const cost = Math.max(0, Math.round(def.cost * towerCostMultiplier(this.towerCount())));
     const hp = def.hp;
     const fail = (reason: string): PlacementCheck => ({ ok: false, reason, cost, footprint: fp, hp });
     if (this.deploying) return fail('Deploy the command base first');
@@ -722,6 +723,25 @@ export class Simulation {
     return { ok: true, cost };
   }
 
+  /** Number of tower-type structures currently built (turrets, wall-mounted weapons and static defences). */
+  towerCount(): number {
+    let count = 0;
+    for (const s of this.structures.values()) {
+      if (s.kind === 'turret' || s.kind === 'defense' || (s.kind === 'wall' && s.mount)) count++;
+    }
+    return count;
+  }
+
+  /** Current price multiplier applied to the next tower-type structure. */
+  towerCostMultiplier(): number {
+    return towerCostMultiplier(this.towerCount());
+  }
+
+  /** Current escalated build cost for a wall-mounted weapon. */
+  wallMountCost(config: TurretConfig): number {
+    return turretCost(config, this.towerCount());
+  }
+
   costFor(kind: BuildableKind, config?: TurretConfig, trapType?: TrapKind): number {
     if (kind === 'wall') return Math.max(0, Math.round(WALL_COST * getCostResearchModifiers('walls', 'core:wall').costMult));
     if (kind === 'airbase') return Math.max(0, Math.round(AIRBASE_COST * getCostResearchModifiers('walls', 'core:airbase').costMult));
@@ -730,7 +750,8 @@ export class Simulation {
       const chosen = trapType ?? 'roadway';
       return Math.max(0, Math.round(TRAP_DEFS[chosen].cost * getCostResearchModifiers('traps', canonicalId(chosen)).costMult));
     }
-    return config ? turretCost(config) : 0;
+    // Turret-like structures become slightly more expensive with every existing tower.
+    return config ? turretCost(config, this.towerCount()) : 0;
   }
 
   hpFor(kind: BuildableKind, config?: TurretConfig, trapType?: TrapKind): number {
@@ -972,7 +993,7 @@ export class Simulation {
     if (wall.mount) return { ok: false, reason: 'This wall already has a mounted weapon' };
     if (safeUpgradeLevel(wall.level ?? 0) < WALL_MOUNT_MIN_LEVEL) return { ok: false, reason: 'Fortify the wall once before mounting a weapon' };
     if (!canMountWeaponOnWall(config.weaponId) || !WEAPONS[config.weaponId]) return { ok: false, reason: 'This weapon cannot be mounted on a wall' };
-    const cost = turretCost(config);
+    const cost = this.wallMountCost(config);
     if (this.credits < cost) return { ok: false, reason: `Insufficient credits — need £${cost}` };
     this.credits -= cost;
     this.stats.creditsSpent += cost;
@@ -1682,7 +1703,7 @@ export class Simulation {
         }
         victims.sort((a, b) => Math.hypot(a.x - x, a.y - y) - Math.hypot(b.x - x, b.y - y));
         for (const e of victims.slice(0, count)) {
-          this.emit({ type: 'shot', family: 'kinetic', beam: false, fromX: x, fromY: y, toX: e.x, toY: e.y, color: ammo.color });
+          this.emit({ type: 'shot', family: 'kinetic', beam: false, fromX: x, fromY: y, toX: e.x, toY: e.y, color: ammo.color, sourceId: t.id });
           this.applyDamage(e, rawDamage * (ammo.fragmentDamageMult ?? 0.3) * p, {
             armorPen: 0.15, modifierId: 'none', sourceName: weapon.name, sourceId, kind: 'kinetic', crit: false, ammo: { ...ammo, effect: 'standard', damageMult: 1 },
           });
@@ -1717,7 +1738,7 @@ export class Simulation {
           struck.add(best.id);
           jumpBase *= falloff;
           this.emit({ type: 'arc', fromX, fromY, toX: best.x, toY: best.y, color: ammo.color });
-          this.emit({ type: 'shot', family: 'laser', beam: false, fromX, fromY, toX: best.x, toY: best.y, color: ammo.color });
+          this.emit({ type: 'shot', family: 'laser', beam: false, fromX, fromY, toX: best.x, toY: best.y, color: ammo.color, sourceId: t.id });
           this.applyDamage(best, jumpBase, {
             armorPen: 0.2, modifierId: 'none', sourceName: weapon.name, sourceId, kind: 'shock', crit: false, ammo: { ...ammo, effect: 'standard', damageMult: 1 },
           });
@@ -1818,7 +1839,7 @@ export class Simulation {
     }
     if (localId(weapon.id) === 'tornado_tower') {
       // Whirlwind centred on the target: light damage plus a push away from the base for nearby ground vehicles.
-      this.emit({ type: 'shot', family: 'wind', beam: false, fromX: mx, fromY: my, toX: target.x, toY: target.y, color: shotColor });
+      this.emit({ type: 'shot', family: 'wind', beam: false, fromX: mx, fromY: my, toX: target.x, toY: target.y, color: shotColor, sourceId: t.id });
       const victims: Enemy[] = [];
       for (const e of this.enemies.values()) {
         if (!e.alive || e.air) continue;
@@ -1864,7 +1885,7 @@ export class Simulation {
       const reach = stats.range;
       const ex = mx + ux * (reach - 0.42);
       const ey = my + uy * (reach - 0.42);
-      this.emit({ type: 'shot', family: 'laser', beam: true, fromX: mx, fromY: my, toX: ex, toY: ey, color: shotColor });
+      this.emit({ type: 'shot', family: 'laser', beam: true, fromX: mx, fromY: my, toX: ex, toY: ey, color: shotColor, sourceId: t.id });
       const pierced: { e: Enemy; along: number }[] = [];
       for (const e of this.enemies.values()) {
         if (!e.alive) continue;
@@ -1915,7 +1936,7 @@ export class Simulation {
         const cx2 = current.x;
         const cy2 = current.y;
         struck.add(current.id);
-        this.emit({ type: 'shot', family: 'laser', beam: true, fromX, fromY, toX: cx2, toY: cy2, color: shotColor });
+        this.emit({ type: 'shot', family: 'laser', beam: true, fromX, fromY, toX: cx2, toY: cy2, color: shotColor, sourceId: t.id });
         const dealt = this.applyDamage(current, jumpDamage, {
           armorPen: stats.armorPen,
           modifierId,
@@ -1951,7 +1972,7 @@ export class Simulation {
     }
     if (weapon.family === 'laser' || weapon.family === 'cryo') {
       const kind: DamageKind = weapon.family === 'cryo' ? 'cryo' : 'laser';
-      this.emit({ type: 'shot', family: weapon.family, beam: true, fromX: mx, fromY: my, toX: target.x, toY: target.y, color: shotColor });
+      this.emit({ type: 'shot', family: weapon.family, beam: true, fromX: mx, fromY: my, toX: target.x, toY: target.y, color: shotColor, sourceId: t.id });
       const dealt = this.applyDamage(target, damage, {
         armorPen: stats.armorPen,
         modifierId,
@@ -2001,7 +2022,7 @@ export class Simulation {
         ammoPotency: potency,
       };
       this.projectiles.push(blade);
-      this.emit({ type: 'shot', family: 'saw', beam: false, fromX: mx, fromY: my, toX: tx, toY: ty, color: shotColor });
+      this.emit({ type: 'shot', family: 'saw', beam: false, fromX: mx, fromY: my, toX: tx, toY: ty, color: shotColor, sourceId: t.id });
       return;
     }
     const projectileSpeed = Math.min(1000, stats.projectileSpeed * ammo.projectileSpeedMult);
@@ -2032,7 +2053,7 @@ export class Simulation {
     };
     this.projectiles.push(projectile);
     const color = ammo.effect === 'tracer' && ammo.altColor ? (projectile.tracerAlt ? ammo.altColor : ammo.color) : shotColor;
-    this.emit({ type: 'shot', family: weapon.family, beam: false, fromX: mx, fromY: my, toX: target.x, toY: target.y, color });
+    this.emit({ type: 'shot', family: weapon.family, beam: false, fromX: mx, fromY: my, toX: target.x, toY: target.y, color, sourceId: t.id });
   }
 
   // -------------------------------------------------------------------------

@@ -498,7 +498,7 @@ export type DamageKind = 'kinetic' | 'laser' | 'plasma' | 'flame' | 'cryo' | 'sa
 export type ImpactKind = DamageKind | 'explosion';
 
 export type SimEvent =
-  | { type: 'shot'; family: WeaponFamily; beam: boolean; fromX: number; fromY: number; toX: number; toY: number; color: string }
+  | { type: 'shot'; family: WeaponFamily; beam: boolean; fromX: number; fromY: number; toX: number; toY: number; color: string; sourceId?: number }
   | { type: 'impact'; x: number; y: number; radius: number; kind: ImpactKind }
   | { type: 'bomb'; x: number; y: number; radius: number }
   | { type: 'kill'; enemyType: EnemyType; x: number; y: number; reward: number; boss: boolean; sourceWeaponId?: WeaponId }

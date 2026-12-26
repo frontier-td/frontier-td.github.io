@@ -172,6 +172,19 @@ export function ammoPotency(level: number): number {
 }
 
 // ---------------------------------------------------------------------------
+// Tower cost escalation (built towers increase future tower prices)
+// ---------------------------------------------------------------------------
+
+/** Each existing tower adds 3% (compounding) to the price of the next tower-like structure. */
+export const TOWER_COST_ESCALATION = 0.03;
+
+/** Price multiplier applied to turrets, wall-mounted weapons and static defence towers. */
+export function towerCostMultiplier(existingTowerCount: number): number {
+  const count = Math.max(0, Math.floor(Number.isFinite(existingTowerCount) ? existingTowerCount : 0));
+  return Math.min(1e6, Math.pow(1 + TOWER_COST_ESCALATION, count));
+}
+
+// ---------------------------------------------------------------------------
 // Continuous weapon upgrades
 // ---------------------------------------------------------------------------
 

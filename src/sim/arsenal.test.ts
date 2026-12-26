@@ -452,7 +452,7 @@ describe('static defensive structures and engineering combos', () => {
     const res = s.placeDefense('blackhole', 3, 0);
     expect(res.ok, res.reason).toBe(true);
     const d = s.structures.get(res.id!) as DefenseStructure;
-    expect(d.totalCost).toBe(DEFENSE_DEFS.blackhole.cost);
+    expect(d.totalCost).toBe(res.cost);
     // Interference lowers range/fireRate for the nearby turret.
     const effective = s.getTurretStats(turret);
     expect(effective.range).toBeLessThan(baseStats.range * 0.9);
@@ -668,3 +668,46 @@ describe('walls, wall-mounted weapons and terrain engineering', () => {
 });
 
 const WALL_BASE_REFUND = 10;
+
+describe('tower cost escalation', () => {
+  it('raises turret, wall-mount and static-tower prices gradually as more towers are built, without touching walls or traps', () => {
+    const s = sim();
+    // First tower pays base price.
+    const first = s.placeStructure('turret', 2, 0, { frameId: 'sentry', weaponId: 'autocannon', modifierId: 'none', policy: 'closest' });
+    expect(first.ok).toBe(true);
+    expect(first.cost).toBe(140);
+    // Walls and traps stay at their normal prices regardless of tower count.
+    const wallCost = s.costFor('wall');
+    const caltropCost = s.costFor('trap', undefined, 'caltrops');
+    // Second tower costs 3% more (rounded).
+    const secondQuote = s.costFor('turret', { frameId: 'sentry', weaponId: 'autocannon', modifierId: 'none', policy: 'closest' });
+    expect(secondQuote).toBe(Math.round(140 * 1.03));
+    const second = s.placeStructure('turret', 3, 0, { frameId: 'sentry', weaponId: 'autocannon', modifierId: 'none', policy: 'closest' });
+    expect(second.cost).toBe(secondQuote);
+    expect(s.costFor('wall')).toBe(wallCost);
+    expect(s.costFor('trap', undefined, 'caltrops')).toBe(caltropCost);
+    // Static defence tower also uses the multiplier.
+    expect(s.canPlaceDefense('radiation', -4, 0).cost).toBe(Math.round(DEFENSE_DEFS.radiation.cost * Math.pow(1.03, 2)));
+    const rad = s.placeDefense('radiation', -4, 0);
+    expect(rad.ok, rad.reason).toBe(true);
+    expect(rad.cost).toBe(Math.round(DEFENSE_DEFS.radiation.cost * Math.pow(1.03, 2)));
+    // Wall-mounted weapon counts as another tower and is priced with the multiplier too.
+    const wres = s.placeStructure('wall', 5, 0);
+    expect(wres.ok).toBe(true);
+    s.upgradeWall(wres.id!);
+    const mountConfig: TurretConfig = { frameId: 'sentry', weaponId: 'autocannon', modifierId: 'none', policy: 'closest' };
+    const mountQuote = s.wallMountCost(mountConfig);
+    expect(mountQuote).toBe(Math.round(140 * Math.pow(1.03, 3)));
+    const mount = s.mountWallWeapon(wres.id!, mountConfig);
+    expect(mount.ok).toBe(true);
+    expect(mount.cost).toBe(mountQuote);
+    // Now four towers exist; price keeps scaling smoothly (not explosively).
+    expect(s.towerCount()).toBe(4);
+    expect(s.costFor('turret', mountConfig)).toBe(Math.round(140 * Math.pow(1.03, 4)));
+    expect(s.towerCostMultiplier()).toBeCloseTo(Math.pow(1.03, 4), 8);
+    // Selling a tower lowers the count and future prices again.
+    expect(s.sellStructure(first.id!).ok).toBe(true);
+    expect(s.towerCount()).toBe(3);
+    expect(s.costFor('turret', mountConfig)).toBe(Math.round(140 * Math.pow(1.03, 3)));
+  });
+});

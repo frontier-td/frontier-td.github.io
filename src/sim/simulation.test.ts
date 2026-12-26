@@ -34,8 +34,8 @@ import {
   waveScaling,
 } from './content';
 import type { GameRules, Obstacle, RoadwayStructure, SimEvent, TurretConfig, TurretStructure } from './types';
-import { findPath, findPathOnGrid } from './pathfinding';
-import { migrateSave } from '../save/db';
+import { findPath, findPathOnGrid } from '../engine/navigation/pathfinding';
+import { migrateSave } from '../engine/save/db';
 import { PRESETS, buildRules, sanitizeDraft } from './rules';
 
 function makeRules(over: Partial<GameRules> = {}): GameRules {

@@ -8,7 +8,7 @@
 // Legacy bare core ids (e.g. `autocannon`) remain accepted as lookup aliases;
 // canonical definitions always carry namespaced ids (`core:autocannon`).
 
-import { UPGRADE_DEFS, linearUpgradeMult, upgradeCostFor, weaponMagazineProfile } from './arsenal';
+import { UPGRADE_DEFS, linearUpgradeMult, towerCostMultiplier, upgradeCostFor, weaponMagazineProfile } from './arsenal';
 import type {
   BiomeId,
   EnemyDef,
@@ -31,7 +31,7 @@ import type {
   WeaponDef,
   WeaponId,
 } from './types';
-import { RNG } from './rng';
+import { RNG } from '../engine/math/rng';
 import { coreRegistry } from '../Game/Content/coreContent';
 import { localId } from '../Game/Content/ContentIdentifier';
 import type { EnemyEntityDef, EntityRecord, TowerWeaponDef } from '../Game/Content/domainTypes';
@@ -377,12 +377,13 @@ export function terrainSpeedFactor(type: EnemyType, biome: BiomeId, terrain: Ter
   return Math.max(0.45, Math.min(1, 1 / cost));
 }
 
-export function turretCost(config: TurretConfig): number {
+export function turretCost(config: TurretConfig, existingTowerCount = 0): number {
   const frame = FRAMES[config.frameId];
   const weapon = WEAPONS[config.weaponId];
   const modifier = MODIFIERS[config.modifierId];
   const base = (frame?.cost ?? 0) + (weapon?.cost ?? 0) + (modifier?.cost ?? 0);
-  return Math.max(0, Math.round(base * getTowerCostResearchMultiplier(config.weaponId)));
+  const researchMult = getTowerCostResearchMultiplier(config.weaponId);
+  return Math.max(0, Math.round(base * researchMult * towerCostMultiplier(existingTowerCount)));
 }
 
 export function turretUpkeep(totalCost: number): number {

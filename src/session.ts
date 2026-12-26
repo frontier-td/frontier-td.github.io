@@ -54,10 +54,10 @@ import {
   RESOURCE_INFO,
   cellKey,
 } from './sim/world';
-import { Renderer, type EntityTextureKind, type GhostInfo, type RenderSelection, type RenderState } from './render/Renderer';
-import { draggedGhostCell, ghostCellFromWorld, isTouchLikePointer, pointHitsFootprint } from './mobileInput';
-import { AudioFx, type SoundName } from './audio/audio';
-import { deleteSaveFromDb, saveGameToDb } from './save/db';
+import { Renderer, type EntityTextureKind, type GhostInfo, type RenderSelection, type RenderState } from './engine/render/Renderer';
+import { draggedGhostCell, ghostCellFromWorld, isTouchLikePointer, pointHitsFootprint } from './engine/input/mobileInput';
+import { AudioFx, type SoundName } from './engine/audio/audio';
+import { deleteSaveFromDb, saveGameToDb } from './engine/save/db';
 import { recordLifetime, type LifetimeBatch } from './achievements';
 import { coreRegistry } from './Game/Content/coreContent';
 import { customTowerTracker } from './Game/Achievements/CustomTowerTracker';
@@ -183,6 +183,7 @@ export interface WallPanelInfo {
   upgradeCost: number;
   totalCost: number;
   mountableWeapons: string[];
+  mountCosts: Record<string, number>;
   mount?: TurretPanelInfo;
 }
 
@@ -380,6 +381,8 @@ export interface Snapshot {
   towerDraft: TurretConfig;
   towerDraftStats: TurretStats;
   towerDraftCost: number;
+  /** Current price multiplier for new tower-type structures (rises as towers are built). */
+  towerCostMult: number;
   /** Community/custom towers registered through the content managers and offered for placement. */
   modTowers: ModTowerOption[];
   hover: { x: number; y: number; valid: boolean; reason?: string; cost: number } | null;
@@ -465,7 +468,7 @@ function haptic(pattern: number | number[]): void {
 }
 
 /** Builds the list of registered non-core tower weapons for the Build panel. */
-function collectModTowers(): ModTowerOption[] {
+function collectModTowers(existingTowerCount = 0): ModTowerOption[] {
   const out: ModTowerOption[] = [];
   for (const rec of coreRegistry.towers.recordsOfKind('weapon')) {
     if (rec.origin === 'core') continue;
@@ -478,7 +481,7 @@ function collectModTowers(): ModTowerOption[] {
       id: rec.id,
       name: weapon.name,
       description: weapon.description ?? '',
-      cost: turretCost(config),
+      cost: turretCost(config, existingTowerCount),
       family: weapon.family,
       tags: [rec.origin === 'custom' ? 'Custom' : 'Community', weapon.family],
       config,
@@ -2591,6 +2594,12 @@ export class GameSession {
         upgradeCost: quote.cost,
         totalCost: s.totalCost ?? WALL_COST,
         mountableWeapons: WALL_MOUNTABLE_WEAPONS.filter((w) => canMountWeaponOnWall(w)),
+        mountCosts: Object.fromEntries(
+          WALL_MOUNTABLE_WEAPONS.filter((w) => canMountWeaponOnWall(w)).map((w) => [
+            w,
+            this.sim.wallMountCost({ frameId: 'sentry', weaponId: w, modifierId: 'none', policy: 'closest' }),
+          ]),
+        ),
         mount: s.mount ? this.buildTurretPanelInfo(s.mount, true) : undefined,
       };
     } else if (s.kind === 'defense') {
@@ -2758,7 +2767,7 @@ export class GameSession {
       label: `${exploreSpan}×${exploreSpan} cells`,
     };
     const draftStats = computeTurretStats(this.towerDraft, emptyUpgrades());
-    const draftCost = turretCost(this.towerDraft);
+    const draftCost = this.sim.costFor('turret', this.towerDraft);
 
     return {
       revision: this.revision,
@@ -2794,7 +2803,8 @@ export class GameSession {
       towerDraft: { ...this.towerDraft },
       towerDraftStats: draftStats,
       towerDraftCost: draftCost,
-      modTowers: collectModTowers(),
+      towerCostMult: this.sim.towerCostMultiplier(),
+      modTowers: collectModTowers(this.sim.towerCount()),
       hover: this.hoverInfo,
       selection: this.selection,
       selectedEnemy: panels.enemy,

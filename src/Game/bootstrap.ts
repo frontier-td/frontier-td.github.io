@@ -5,7 +5,7 @@
 import { coreRegistry } from './Content/coreContent';
 import { ModManager } from './Mods/ModManager';
 import { saveReferencesIds } from './Mods/SaveReferences';
-import { loadGameFromDb } from '../save/db';
+import { loadGameFromDb } from '../engine/save/db';
 
 let managerInstance: ModManager | null = null;
 

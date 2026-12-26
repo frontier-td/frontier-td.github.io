@@ -1,0 +1,246 @@
+/* ==========================================================================
+   Refinement: horizontal Fortnite-inspired top navigation + black/grey/olive
+   ========================================================================== */
+.lobby-shell {
+  display: flex;
+  flex-direction: column;
+  grid-template-columns: none;
+  height: 100%;
+  min-height: 0;
+}
+.lobby-header {
+  position: relative;
+  z-index: 5;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: clamp(18px, 3vw, 46px);
+  height: 74px;
+  padding: 0 clamp(20px, 3.2vw, 46px);
+  border-bottom: 1px solid rgba(160, 170, 150, 0.14);
+  background: linear-gradient(180deg, rgba(8, 10, 8, 0.94) 0%, rgba(8, 10, 8, 0.72) 70%, rgba(8, 10, 8, 0.42) 100%);
+}
+.lobby-header-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex: 0 0 auto;
+  padding: 4px 2px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  transition: color var(--transition), transform 80ms ease;
+}
+.lobby-header-brand:hover {
+  color: #fff;
+}
+.lobby-header-brand:active {
+  transform: translateY(1px);
+}
+.lobby-brand-word {
+  font-family: var(--font-display);
+  font-size: 25px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 0.1em;
+  color: var(--text);
+}
+.lobby-header .lobby-nav {
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  align-self: stretch;
+  gap: clamp(8px, 2.2vw, 34px);
+  width: auto;
+}
+.lobby-header .lobby-nav-item {
+  position: relative;
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  width: auto;
+  min-height: 0;
+  height: 100%;
+  padding: 2px 2px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-2);
+  transition: color var(--transition), background var(--transition);
+}
+.lobby-header .lobby-nav-item:hover {
+  color: var(--text);
+  background: transparent;
+}
+.lobby-header .lobby-nav-item.active {
+  color: var(--green-highlight);
+  border: 0;
+  background: linear-gradient(180deg, transparent 55%, rgba(135, 157, 85, 0.1) 100%);
+}
+.lobby-header .lobby-nav-item.active::before {
+  content: '';
+  position: absolute;
+  top: auto;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  width: auto;
+  height: 3px;
+  border-radius: 3px 3px 0 0;
+  background: var(--green-highlight);
+}
+.lobby-header .lobby-nav-icon svg {
+  width: 16px;
+  height: 16px;
+}
+.lobby-header .lobby-nav-label {
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+  line-height: 1;
+}
+.lobby-header-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+  flex: 0 0 auto;
+}
+.player-level {
+  margin-left: 2px;
+  padding: 4px 8px;
+  border: 1px solid rgba(135, 157, 85, 0.42);
+  border-radius: 5px;
+  background: rgba(135, 157, 85, 0.14);
+  color: #c9dba8;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+.lobby-root .lobby-main {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
+  padding-bottom: 0;
+}
+.lobby-root .lobby-stage {
+  height: 100%;
+}
+/* Unified military-green primary actions */
+.btn.primary,
+.lobby-primary,
+.rt-unlock-btn,
+.levelup-open {
+  border-color: #a7bb75;
+  background: linear-gradient(180deg, #93aa5c 0%, #667d43 100%);
+  color: #0b0f08;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+.lobby-primary:hover:not(:disabled),
+.rt-unlock-btn:hover:not(:disabled),
+.levelup-open:hover {
+  filter: brightness(1.08);
+}
+.lobby-primary:focus-visible,
+.rt-unlock-btn:focus-visible {
+  outline-color: #c9dba8;
+}
+.lobby-primary.is-unavailable,
+.lobby-primary:disabled,
+.rt-unlock-btn:disabled {
+  border-color: rgba(160, 170, 150, 0.18);
+  background: rgba(25, 29, 25, 0.9);
+  color: rgba(190, 197, 185, 0.6);
+}
+/* Tighter, grounded surface palette for the new screens */
+.lobby-root {
+  background: #080a08;
+}
+.lobby-bg-scrim {
+  background:
+    linear-gradient(90deg, rgba(8, 10, 8, 0.95) 0%, rgba(8, 10, 8, 0.78) 28%, rgba(8, 10, 8, 0.3) 60%, rgba(8, 10, 8, 0.12) 100%),
+    linear-gradient(180deg, rgba(8, 10, 8, 0.68) 0%, rgba(8, 10, 8, 0) 24%, rgba(8, 10, 8, 0) 68%, rgba(8, 10, 8, 0.58) 100%);
+}
+.lobby-root .lobby-primary,
+.lobby-root .btn.primary,
+.rt-unlock-btn {
+  font-weight: 700;
+}
+.lobby-root .panel-frame,
+.rt-tree-wrap,
+.rt-details,
+.set-panel,
+.set-preset-card,
+.mm-embedded,
+.mp-panel,
+.record-dialog {
+  border-color: rgba(160, 170, 150, 0.16);
+}
+@media (max-width: 900px) {.lobby-header {
+    flex-wrap: wrap;
+    gap: 0 10px;
+    height: auto;
+    min-height: 60px;
+    padding: calc(8px + var(--safe-top)) 14px 0;
+  }.lobby-brand-word {
+    font-size: 20px;
+  }.lobby-header-right {
+    margin-left: auto;
+  }.lobby-header .lobby-nav {
+    order: 3;
+    flex: 1 1 100%;
+    align-self: auto;
+    justify-content: space-between;
+    gap: 2px;
+    height: 44px;
+    margin-top: 4px;
+    overflow-x: auto;
+  }.lobby-header .lobby-nav-item {
+    flex: 1 1 0;
+    height: 44px;
+    gap: 5px;
+    padding: 0 4px;
+    white-space: nowrap;
+  }.lobby-header .lobby-nav-label {
+    font-size: 10.5px;
+    letter-spacing: 0.08em;
+  }.lobby-header .lobby-nav-item.active::before {
+    right: 16%;
+    left: 16%;
+    height: 2.5px;
+  }.player-badge {
+    gap: 7px;
+    padding: 4px 7px 4px 4px;
+  }.player-level {
+    padding: 3px 6px;
+    font-size: 9.5px;
+  }.lobby-root .lobby-main {
+    padding-bottom: 0;
+  }.lobby-root .lobby-stage {
+    padding: 0 14px 18px;
+  }
+}
+@media (max-width: 480px) {.player-copy .player-status {
+    display: none;
+  }.player-badge .player-avatar {
+    width: 28px;
+    height: 28px;
+  }.lobby-header .lobby-nav {
+    overflow-x: visible;
+  }.lobby-header .lobby-nav-item {
+    gap: 4px;
+    padding: 0 1px;
+  }.lobby-header .lobby-nav-icon svg {
+    width: 14px;
+    height: 14px;
+  }.lobby-header .lobby-nav-label {
+    font-size: 9.5px;
+    letter-spacing: 0.05em;
+  }
+}

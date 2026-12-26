@@ -1,0 +1,220 @@
+/* ==========================================================================
+   Lifelong service record (main menu)
+   ========================================================================== */
+.service-record {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  margin-top: 12px;
+  padding: 14px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-soft);
+  background: rgba(17, 20, 17, 0.82);
+}
+.service-record-head {
+  align-items: flex-start;
+}
+.service-record-head .overline {
+  margin-bottom: 2px;
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--cyan);
+  font-weight: 600;
+}
+.service-record-head h2 {
+  font-family: var(--font-display);
+  font-size: 23px;
+  font-weight: 700;
+  line-height: 1.05;
+  color: var(--text);
+}
+.record-medal {
+  flex: 0 0 auto;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--amber-soft);
+  border: 1px solid var(--amber-line);
+  color: var(--amber);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.record-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+.record-stats > div {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  padding: 7px 8px;
+  border-radius: 8px;
+  background: rgba(17, 20, 17, 0.5);
+  border: 1px solid var(--border-soft);
+}
+.record-stats span {
+  font-size: 10.5px;
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.record-stats b {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+}
+.record-types,
+.record-achievements {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.record-types h3,
+.record-section-head h3 {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-2);
+}
+.record-type-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 8px;
+}
+.record-type {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 7px;
+  border-radius: 6px;
+  background: rgba(17, 20, 17, 0.4);
+  font-size: 11.5px;
+  color: var(--text-2);
+  min-width: 0;
+}
+.record-type span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.record-type b {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.record-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.record-section-head span {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--amber);
+  white-space: nowrap;
+}
+.achievement-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 252px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.achievement {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border-soft);
+  background: rgba(17, 20, 17, 0.4);
+  opacity: 0.78;
+}
+.achievement.unlocked {
+  opacity: 1;
+  border-color: rgba(147, 170, 92, 0.32);
+  background: rgba(46, 32, 12, 0.32);
+}
+.achievement-icon {
+  flex: 0 0 auto;
+  width: 20px;
+  text-align: center;
+  font-size: 14px;
+  color: var(--muted);
+}
+.achievement.unlocked .achievement-icon {
+  color: var(--amber);
+}
+.achievement-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.achievement-text b {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.achievement-text em {
+  font-style: normal;
+  font-size: 10.5px;
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.achievement-bar {
+  display: block;
+  height: 3px;
+  margin-top: 2px;
+  border-radius: 999px;
+  background: rgba(160, 168, 154, 0.16);
+  overflow: hidden;
+}
+.achievement-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--amber);
+}
+.achievement-progress {
+  flex: 0 0 auto;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.achievement.unlocked .achievement-progress {
+  color: var(--amber);
+}
+@media (max-width: 900px) {.service-record {
+    margin-top: 6px;
+    padding: 12px;
+  }.record-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }.achievement-list {
+    max-height: none;
+    overflow: visible;
+    padding-right: 0;
+  }
+}
+.sheet-grabber {
+  display: none;
+}
