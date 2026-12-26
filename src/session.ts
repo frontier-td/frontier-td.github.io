@@ -767,9 +767,33 @@ export class GameSession {
     return this.controller.dispatch(action);
   }
 
+  private resetMultiplayerRound(): void {
+    // A rematch / return-to-lobby starts a fresh shared round; clear the finished-match summary state.
+    this.finalized = false;
+    this.summary = null;
+    this.modal = 'none';
+    this.selection = null;
+    this.buildTool = null;
+    this.ghost = null;
+    this.hoverInfo = null;
+    this.hoverWarningId = null;
+    this.pointers.clear();
+    this.pinch = null;
+    this.paintingWalls = false;
+    this.paused = false;
+    this.accumulator = 0;
+    this.remoteCameraReady = false;
+    this.lastSelectionSig = '';
+  }
+
   private handleControllerUpdate(): void {
     const conn = this.controller.connection();
     let metaChanged = false;
+    let forceEmit = false;
+    if (!this.controller.local && this.finalized && (conn?.phase === 'lobby' || this.sim.status === 'playing')) {
+      this.resetMultiplayerRound();
+      forceEmit = true;
+    }
     if (conn) {
       const prevError = this.lastConnectionError;
       if (conn.status !== this.lastConnectionStatus || conn.error !== prevError) {
@@ -812,7 +836,7 @@ export class GameSession {
     }
     // Authoritative snapshots arrive at 30 Hz; only rebuild React state for them at ~10 Hz.
     // Lobby/permission/phase/speed changes and server events still update immediately.
-    if (metaChanged || !conn || conn.phase !== 'playing' || performance.now() - this.lastEmit >= 95) this.emit();
+    if (metaChanged || forceEmit || !conn || conn.phase !== 'playing' || performance.now() - this.lastEmit >= 95) this.emit();
   }
 
 
@@ -2671,9 +2695,19 @@ export class GameSession {
     return this.controller.updatePlayerCard(card);
   }
 
-  /** Host-only: optionally apply the latest draft settings, then start the shared match. */
+  /** Host/permitted: optionally apply the latest draft settings, then start the shared match. */
   startMultiplayerGame(settings?: LobbySettingsInput): boolean {
     return this.controller.startGame(settings);
+  }
+
+  /** Host/permitted: start a fresh rematch after a finished multiplayer game (everyone follows). */
+  requestRematch(): boolean {
+    return this.controller.startGame();
+  }
+
+  /** Host/permitted: return a finished room to the pre-game lobby with the same players. */
+  requestReturnToLobby(): boolean {
+    return this.controller.returnToLobby();
   }
 
   /** Toggles autoplay (auto-starting waves) and persists the preference. */

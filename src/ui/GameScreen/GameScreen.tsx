@@ -9,6 +9,7 @@ import { formatCredits, formatNumber } from '../../engine/format';
 import { EnemyPanel, StructurePanel, DepositPanel, ObstaclePanel } from '../Panels/Panels';
 import { PauseMenu, SummaryModal, TowerCreatorModal } from '../Modals/Modals';
 import { PreGameLobby } from '../PreGameLobby/PreGameLobby';
+import { MatchChat } from '../MatchChat/MatchChat';
 import { BuildPanel, ResearchPanel, BasePanel, CreditsPanel, WavePanel, SettingsPanel } from '../HudPanels/HudPanels';
 import { CombatPanel, GuidePanel } from '../InfoPanels/InfoPanels';
 import { InfoContext } from '../InfoButton/InfoButton';
@@ -20,6 +21,7 @@ const ModStudio = lazy(() => import('../ModStudio/ModStudio').then((module) => (
 import {
   IconBuild,
   IconChart,
+  IconChat,
   IconCheck,
   IconClose,
   IconInfo,
@@ -122,15 +124,20 @@ function NetPill({ conn }: { conn: ConnectionInfo }) {
     >
       <i aria-hidden="true" />
       <span className="net-pill-text">
-        {conn.status === 'connected'
-          ? `ONLINE · ROOM ${conn.roomId ?? '—'}`
-          : conn.status === 'connecting'
-            ? 'CONNECTING…'
-            : conn.status === 'error'
-              ? 'OFFLINE'
-              : 'DISCONNECTED'}
+        <span className="net-pill-full">
+          {conn.status === 'connected'
+            ? `ONLINE · ROOM ${conn.roomId ?? '—'}`
+            : conn.status === 'connecting'
+              ? 'CONNECTING…'
+              : conn.status === 'error'
+                ? 'OFFLINE'
+                : 'DISCONNECTED'}
+        </span>
+        <span className="net-pill-compact">
+          {conn.status === 'connected' ? `${conn.roomId ?? '—'}${conn.players.length > 1 ? ` · ${conn.players.length}P` : ''}` : conn.status === 'connecting' ? '…' : 'OFF'}
+        </span>
       </span>
-      {conn.status === 'connected' && conn.players.length > 0 && <em>{conn.players.length}P</em>}
+      {conn.status === 'connected' && conn.players.length > 0 && <em className="net-pill-full">{conn.players.length}P</em>}
     </span>
   );
 }
@@ -147,6 +154,35 @@ export function GameScreen({ rules, save, network, audio, onExit, onRestart }: G
   const callbacksRef = useRef({ onExit, onRestart });
   callbacksRef.current = { onExit, onRestart };
   const tutorial = useTutorial(snap);
+  const [matchChatOpen, setMatchChatOpen] = useState(false);
+  const [unreadChat, setUnreadChat] = useState(0);
+  const lastChatCountRef = useRef<number | null>(null);
+
+  // Track unread room chat while in a live multiplayer match; reset between rounds/lobby.
+  useEffect(() => {
+    const conn = snap?.connection;
+    if (!conn || conn.phase !== 'playing') {
+      lastChatCountRef.current = null;
+      setMatchChatOpen(false);
+      setUnreadChat(0);
+      return;
+    }
+    const count = conn.lobby?.chat.length ?? 0;
+    if (matchChatOpen) {
+      lastChatCountRef.current = count;
+      setUnreadChat(0);
+      return;
+    }
+    if (lastChatCountRef.current === null) {
+      lastChatCountRef.current = count;
+      return;
+    }
+    if (count > lastChatCountRef.current) {
+      const added = count - lastChatCountRef.current;
+      setUnreadChat((u) => Math.min(99, u + added));
+    }
+    lastChatCountRef.current = count;
+  }, [snap?.connection?.phase, snap?.connection?.lobby?.chat.length, matchChatOpen]);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -182,7 +218,10 @@ export function GameScreen({ rules, save, network, audio, onExit, onRestart }: G
 
   // Close popovers whenever a modal dialog opens or deployment begins.
   useEffect(() => {
-    if (snap?.modal && snap.modal !== 'none') setPanel((p) => (p ? null : p));
+    if (snap?.modal && snap.modal !== 'none') {
+      setPanel((p) => (p ? null : p));
+      setMatchChatOpen(false);
+    }
     if (snap?.deploy.active) setPanel((p) => (p ? null : p));
   }, [snap?.modal, snap?.deploy.active]);
 
@@ -481,6 +520,9 @@ export function GameScreen({ rules, save, network, audio, onExit, onRestart }: G
   return shell(
     <>
         <div className="hud">
+          {matchChatOpen && snap.connection && snap.connection.phase === 'playing' && (
+            <MatchChat conn={snap.connection} onSend={(text, kind) => s.sendLobbyChat(text, kind)} onClose={() => setMatchChatOpen(false)} />
+          )}
           <header className="hud-top panel-frame" aria-label="Command status">
             <div className="hud-left">
               <div className="hud-brand" title="FRONTIER">
@@ -590,6 +632,19 @@ export function GameScreen({ rules, save, network, audio, onExit, onRestart }: G
                   );
                 })}
               </div>
+              {snap.connection && (
+                <button
+                  type="button"
+                  className={`icon-btn chat-btn ${matchChatOpen ? 'active' : ''}`}
+                  onClick={() => setMatchChatOpen((v) => !v)}
+                  aria-label={`Room chat${unreadChat > 0 ? `, ${unreadChat} unread` : ''}`}
+                  aria-expanded={matchChatOpen}
+                  title="Room chat"
+                >
+                  <IconChat size={18} />
+                  {unreadChat > 0 && <span className="btn-badge" aria-hidden="true">{unreadChat > 9 ? '9+' : unreadChat}</span>}
+                </button>
+              )}
               <button
                 type="button"
                 className={`icon-btn combat-btn ${panel === 'combat' ? 'active' : ''}`}
@@ -994,7 +1049,23 @@ export function GameScreen({ rules, save, network, audio, onExit, onRestart }: G
           />
         )}
         {snap.modal === 'summary' && snap.summary && (
-          <SummaryModal summary={snap.summary} onRestart={() => s.restartWithRules()} onExit={() => void s.quitToMenu(false)} />
+          <SummaryModal
+            summary={snap.summary}
+            multiplayer={Boolean(snap.connection)}
+            canRematch={Boolean(snap.connection?.permissions.startGame)}
+            canReturnToLobby={Boolean(snap.connection?.permissions.editSettings)}
+            onReturnToLobby={() => {
+              s.requestReturnToLobby();
+            }}
+            onRestart={() => {
+              if (snap.connection) {
+                s.requestRematch();
+              } else {
+                s.restartWithRules();
+              }
+            }}
+            onExit={() => void s.quitToMenu(false)}
+          />
         )}
         {communityView !== 'none' && (
           <Suspense

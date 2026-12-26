@@ -52,6 +52,8 @@ export interface GameController {
   sendLobbyChat(text: string, kind?: 'text' | 'preset'): boolean;
   updatePlayerCard(card: PlayerCardInfo): boolean;
   startGame(settings?: LobbySettingsInput): boolean;
+  /** Host/permitted player: return a finished room to the lobby for a rule change or new match. */
+  returnToLobby(): boolean;
   /** Requests a shared game-speed change (1×/2×/3×) in multiplayer; no-op locally. */
   setGameSpeed(speed: number): boolean;
   setRejectHandler(handler: (action: PlayerAction, result: ActionResult) => void): void;
@@ -112,6 +114,10 @@ export class LocalController implements GameController {
   }
 
   startGame(_settings?: LobbySettingsInput): boolean {
+    return false;
+  }
+
+  returnToLobby(): boolean {
     return false;
   }
 
@@ -408,13 +414,14 @@ export class RemoteController implements GameController {
   }
 
   dispatch(action: PlayerAction): ActionResult {
+    if (this.info.phase === 'lobby') {
+      return { ok: false, reason: 'Waiting in the lobby — the host must start the match first' };
+    }
     if (this.info.status !== 'connected' || !this.hasState) {
       const reason =
-        this.info.phase === 'lobby'
-          ? 'Waiting in the lobby — the host must start the match first'
-          : this.info.status === 'connecting'
-            ? 'Connecting to server…'
-            : this.info.error ?? 'Not connected to a server';
+        this.info.status === 'connecting'
+          ? 'Connecting to server…'
+          : this.info.error ?? 'Not connected to a server';
       return { ok: false, reason };
     }
     // Responsive prediction: validate/apply to the shadow state for immediate UI feedback.
@@ -508,17 +515,45 @@ export class RemoteController implements GameController {
   }
 
   sendLobbyChat(text: string, kind: 'text' | 'preset' = 'text'): boolean {
-    return this.sendLobbyEnvelope({ type: 'lobbyChat', text, kind });
+    // Room chat is allowed both in the pre-game lobby and during the match.
+    if (this.disposed || this.info.status !== 'connected' || this.info.phase === null) return false;
+    try {
+      this.transport.send(JSON.stringify({ type: 'lobbyChat', text, kind } satisfies ClientMessage));
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   updatePlayerCard(card: PlayerCardInfo): boolean {
     return this.sendLobbyEnvelope({ type: 'updateCard', card: sanitizePlayerCard(card) });
   }
 
-  /** Starts the match if the player has permission; an optional settings patch is applied first in the same ordered stream. */
+  /** Starts the match (or requests a rematch after a finished game); optional settings patch applies first. */
   startGame(settings?: LobbySettingsInput): boolean {
+    if (this.disposed || this.info.status !== 'connected') return false;
+    if (this.info.phase === 'playing') {
+      // Rematch request: only meaningful once the current match has finished; the server checks permission.
+      if (this.sim.status === 'playing') return false;
+      try {
+        this.transport.send(JSON.stringify({ type: 'startGame' } satisfies ClientMessage));
+        return true;
+      } catch {
+        return false;
+      }
+    }
     if (settings && !this.sendLobbyEnvelope({ type: 'updateLobby', settings })) return false;
     return this.sendLobbyEnvelope({ type: 'startGame' });
+  }
+
+  returnToLobby(): boolean {
+    if (this.disposed || this.info.status !== 'connected' || this.info.phase !== 'playing') return false;
+    try {
+      this.transport.send(JSON.stringify({ type: 'returnToLobby' } satisfies ClientMessage));
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /** Requests a shared speed change; the server authorises via the changeSpeed permission and broadcasts to everyone. */

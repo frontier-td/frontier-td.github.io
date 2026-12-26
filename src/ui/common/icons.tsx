@@ -292,3 +292,10 @@ export const IconTrophy = (p: IconProps) => (
     <path d="M8 5.5H5V7a3 3 0 003 3M16 5.5h3V7a3 3 0 01-3 3M12 13v4M9 20h6M10 17h4" />
   </Svg>
 );
+
+export const IconChat = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M4 5.5h16a1.5 1.5 0 011.5 1.5v9a1.5 1.5 0 01-1.5 1.5H10l-4.5 3v-3H4A1.5 1.5 0 012.5 16V7A1.5 1.5 0 014 5.5z" />
+    <path d="M7 9.5h10M7 12.5h7" />
+  </Svg>
+);

@@ -194,6 +194,7 @@ export type ClientMessage =
   | { type: 'lobbyChat'; text: string; kind?: 'text' | 'preset' }
   | { type: 'updateCard'; card: PlayerCardInfo }
   | { type: 'startGame' }
+  | { type: 'returnToLobby' }
   | { type: 'adminLogin'; password: string }
   | { type: 'adminLogout' }
   | { type: 'adminUpdateConfig'; config: ServerConfigInput }
@@ -670,6 +671,9 @@ export function parseClientMessage(raw: unknown): ClientMessage | null {
   if (raw.type === 'setSpeed') {
     const speed = parseGameSpeed(raw.speed);
     return speed === null ? null : { type: 'setSpeed', speed };
+  }
+  if (raw.type === 'returnToLobby') {
+    return { type: 'returnToLobby' };
   }
   if (raw.type === 'adminLogin') {
     if (typeof raw.password !== 'string') return null;

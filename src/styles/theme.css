@@ -244,3 +244,22 @@
     letter-spacing: 0.05em;
   }
 }
+
+/* Keep all destinations reachable on narrow screens: compact scrollable nav strip instead of squeezed/clipped items */
+@media (max-width: 480px) {
+  .lobby-header .lobby-nav {
+    justify-content: flex-start;
+    gap: 6px;
+    padding: 0 2px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 18px), transparent 100%);
+  }
+  .lobby-header .lobby-nav::-webkit-scrollbar { display: none; }
+  .lobby-header .lobby-nav-item { flex: 0 0 auto; gap: 4px; padding: 0 5px; }
+  .lobby-header .lobby-nav-icon svg { width: 14px; height: 14px; }
+  .lobby-header .lobby-nav-label { font-size: 9.5px; letter-spacing: 0.05em; }
+  .lobby-header .lobby-nav-item.active::before { right: 4px; left: 4px; }
+}

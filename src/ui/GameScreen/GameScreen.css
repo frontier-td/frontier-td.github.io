@@ -2008,3 +2008,43 @@ body,
   pointer-events: none;
 }
 .speed-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+/* Compact network pill on small screens + multiplayer HUD decluttering */
+.net-pill-compact { display: none; }
+.net-pill .btn-badge, .chat-btn .btn-badge { font-size: 8.5px; }
+.chat-btn { position: relative; }
+@media (max-width: 900px) {
+  .net-pill-full { display: none !important; }
+  .net-pill-compact { display: inline; }
+}
+@media (max-width: 600px) {
+  .hud-top {
+    padding: 6px 7px;
+    gap: 5px 6px;
+  }
+  .hud-left { gap: 4px; min-width: 0; }
+  .net-pill {
+    height: 27px;
+    padding: 0 7px;
+    gap: 4px;
+    font-size: 9px;
+    max-width: 96px;
+    overflow: hidden;
+  }
+  .net-pill-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .net-pill i { width: 6px; height: 6px; }
+  .credits-button {
+    min-height: 33px;
+    padding: 2px 8px 2px 3px;
+    gap: 5px;
+  }
+  .credit-icon { width: 24px; height: 24px; font-size: 12px; }
+  .credit-amount { font-size: 13px; }
+  .hud-right { gap: 3px; }
+  .hud-top .icon-btn,
+  .hud-top .combat-btn { width: 33px; height: 33px; border-radius: 10px; }
+  .speed-group { gap: 0; }
+  .speed-btn { min-width: 27px; height: 29px; padding: 0 4px; font-size: 11px; }
+  .speed-group.shared::after { display: none; }
+  .hud-center { gap: 5px; }
+  .hud-metric { min-height: 41px; padding: 3px 8px; }
+}

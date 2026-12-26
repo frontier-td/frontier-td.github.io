@@ -470,8 +470,10 @@ describe('remote controller lobby flow', () => {
     expect(host.connection()?.phase).toBe('playing');
     expect(guest.connection()?.phase).toBe('playing');
     expect(host.connection()?.lobby?.phase).toBe('playing');
-    // Lobby-only messages are refused once the game is running and local send helpers become no-ops.
-    expect(host.sendLobbyChat('too late')).toBe(false);
+    // In-match chat stays available; lobby-only helpers are refused while the game runs.
+    expect(host.sendLobbyChat('in match chat is open')).toBe(true);
+    await flush();
+    expect(guest.connection()?.lobby?.chat.some((m) => m.text === 'in match chat is open')).toBe(true);
     expect(host.updateLobbySettings({ name: 'Nope' })).toBe(false);
     expect(guest.startGame()).toBe(false);
     // Gameplay starts with the host's final rules and works.
@@ -729,5 +731,145 @@ describe('shared game speed, permissions and server admin', () => {
       rooms: [{ id: 'R1', name: 'Room', phase: 'playing', speed: 3, players: [{ id: 'p1', name: 'P', host: true, permissions: ALL_PERMISSIONS, card: cardFor('P', 5) }] }],
     });
     expect(parsedAdmin).toMatchObject({ type: 'adminState', config: { defaultSpeed: 2 }, rooms: [{ id: 'R1', phase: 'playing', speed: 3, players: [{ name: 'P', host: true, level: 5 }] }] });
+  });
+});
+
+describe('post-match sync: rematch, return to lobby and in-match chat', () => {
+  it('allows chat during the match and lets the host rematch or return to lobby after a finished game', () => {
+    const manager = new RoomManager({ snapshotRateHz: 30, now: () => 1000 });
+    const hostMsgs: ServerMessage[] = [];
+    const guestMsgs: ServerMessage[] = [];
+    const created = manager.connect({ id: 'host', send: (m) => hostMsgs.push(m) }, {
+      type: 'join',
+      version: PROTOCOL_VERSION,
+      create: { rules: rules(), name: 'Sync Room' },
+      player: { name: 'Host', card: cardFor('Host', 3) },
+    });
+    const room = created.room!;
+    manager.connect({ id: 'guest', send: (m) => guestMsgs.push(m) }, {
+      type: 'join',
+      version: PROTOCOL_VERSION,
+      roomId: room.id,
+      player: { name: 'Guest', card: cardFor('Guest', 1) },
+    });
+    expect(room.startGameFrom('host')).toBe(true);
+    expect(room.applyActionFrom('host', 1, { type: 'foundBase', x: -2, y: -2 }).ok).toBe(true);
+
+    // Chat works during the match (not only in the pre-game lobby) and broadcasts to everyone.
+    hostMsgs.length = 0;
+    guestMsgs.length = 0;
+    room.handleClientMessage('guest', { type: 'lobbyChat', text: 'gg wp', kind: 'text' });
+    expect(room.lobbyState().chat.some((c) => c.text === 'gg wp' && c.name === 'Guest' && c.kind === 'text')).toBe(true);
+    expect(hostMsgs.some((m) => m.type === 'lobby' && m.lobby.phase === 'playing' && m.lobby.chat.some((c) => c.text === 'gg wp'))).toBe(true);
+
+    // While the match is still running, rematch and return-to-lobby are refused.
+    expect(room.startGameFrom('host')).toBe(false);
+    expect(room.returnToLobbyFrom('host')).toBe(false);
+    expect(room.phase).toBe('playing');
+
+    // Match finishes (victory). Guest lacks start/edit permissions; host keeps full control.
+    room.sim.status = 'victory';
+    expect(room.startGameFrom('guest')).toBe(false);
+    expect(room.returnToLobbyFrom('guest')).toBe(false);
+
+    // Rematch: fresh authoritative simulation, same players, both receive gameStart + state.
+    hostMsgs.length = 0;
+    guestMsgs.length = 0;
+    expect(room.startGameFrom('host')).toBe(true);
+    expect(room.phase).toBe('playing');
+    expect(room.sim.status).toBe('playing');
+    expect(room.sim.stats.kills).toBe(0);
+    expect(room.players.size).toBe(2);
+    expect(guestMsgs.some((m) => m.type === 'gameStart' && m.rules.presetId === 'lobby-test')).toBe(true);
+    expect(guestMsgs.some((m) => m.type === 'state')).toBe(true);
+    // New match accepts actions again (deployment base placement).
+    expect(room.applyActionFrom('guest', 2, { type: 'foundBase', x: -2, y: -2 }).ok).toBe(true);
+
+    // Finish again (defeat) -> host returns the whole room to the lobby for rule changes.
+    room.sim.status = 'defeat';
+    guestMsgs.length = 0;
+    expect(room.returnToLobbyFrom('host')).toBe(true);
+    expect(room.phase).toBe('lobby');
+    expect(room.sim.status).toBe('playing');
+    const lobbyMsg = guestMsgs.find((m) => m.type === 'lobby' && m.lobby.phase === 'lobby') as Extract<ServerMessage, { type: 'lobby' }>;
+    expect(lobbyMsg).toBeDefined();
+    expect(lobbyMsg.lobby.players.map((p) => p.name)).toEqual(['Host', 'Guest']);
+    expect(lobbyMsg.lobby.chat.some((c) => c.text.includes('returned the room to the lobby'))).toBe(true);
+    // Host can change rules/speed in lobby and start again; guest stays in room.
+    expect(room.updateLobbyFrom('host', { name: 'Sync Room v2', speed: 2 })).toBe(true);
+    expect(room.startGameFrom('host')).toBe(true);
+    expect(room.phase).toBe('playing');
+    expect(room.speed).toBe(2);
+  });
+
+  it('keeps remote clients in sync through finish, rematch, return-to-lobby and restart', async () => {
+    const manager = new RoomManager({ snapshotRateHz: 30 });
+    const host = attachController(manager, 'h1', { rules: rules(), network: { url: 'memory://sync', createRules: rules(), playerName: 'Host', playerCard: cardFor('Host', 3) } });
+    await flush();
+    const roomId = host.connection()!.roomId!;
+    const guest = attachController(manager, 'g1', { rules: rules(), network: { url: 'memory://sync', roomId, playerName: 'Guest', playerCard: cardFor('Guest', 1) } });
+    await flush();
+    expect(host.startGame()).toBe(true);
+    await flush();
+    expect(host.dispatch({ type: 'foundBase', x: -2, y: -2 }).ok).toBe(true);
+    await flush();
+    const room = manager.rooms.get(roomId)!;
+
+    // In-match chat syncs between clients.
+    expect(guest.sendLobbyChat('nice defence', 'text')).toBe(true);
+    await flush();
+    expect(host.connection()?.lobby?.chat.some((c) => c.text === 'nice defence' && c.name === 'Guest')).toBe(true);
+    expect(guest.connection()?.lobby?.chat.some((c) => c.text === 'nice defence')).toBe(true);
+
+    // Match finishes; both clients converge on the victory state.
+    room.sim.status = 'victory';
+    room.tick(60);
+    await flush();
+    expect(host.sim.status).toBe('victory');
+    expect(guest.sim.status).toBe('victory');
+
+    // Non-host cannot rematch; host rematch resets both clients to a fresh live match.
+    expect(guest.startGame()).toBe(true); // sent but rejected by the server
+    await flush();
+    expect(room.sim.status).toBe('victory');
+    expect(host.startGame()).toBe(true);
+    await flush();
+    expect(host.connection()?.phase).toBe('playing');
+    expect(guest.connection()?.phase).toBe('playing');
+    expect(host.sim.status).toBe('playing');
+    expect(guest.sim.status).toBe('playing');
+    expect(guest.sim.deploying).toBe(true);
+    expect(guest.sim.stats.kills).toBe(0);
+    // State syncs again after rematch: guest prediction/actions work once base is placed.
+    expect(host.dispatch({ type: 'foundBase', x: -2, y: -2 }).ok).toBe(true);
+    await flush();
+    expect(guest.sim.deploying).toBe(false);
+    expect(guest.sim.getBase()).toMatchObject({ x: -2, y: -2 });
+
+    // Finish again then host returns everyone to the lobby; both phases switch together.
+    room.sim.status = 'defeat';
+    room.tick(60);
+    await flush();
+    expect(guest.sim.status).toBe('defeat');
+    expect(host.returnToLobby()).toBe(true);
+    await flush();
+    expect(host.connection()?.phase).toBe('lobby');
+    expect(guest.connection()?.phase).toBe('lobby');
+    expect(guest.connection()?.roomId).toBe(roomId);
+    expect(guest.connection()?.lobby?.players.map((p) => p.name)).toEqual(['Host', 'Guest']);
+    // Clients cannot send gameplay actions while back in the lobby, but can chat again.
+    expect(guest.dispatch({ type: 'startWave' }).ok).toBe(false);
+    expect(guest.sendLobbyChat('back in lobby', 'text')).toBe(true);
+    await flush();
+    expect(host.connection()?.lobby?.chat.some((c) => c.text === 'back in lobby')).toBe(true);
+
+    // Second start syncs both clients into the new match again.
+    expect(host.startGame()).toBe(true);
+    await flush();
+    expect(guest.connection()?.phase).toBe('playing');
+    expect(guest.sim.status).toBe('playing');
+    expect(guest.sim.deploying).toBe(true);
+    guest.dispose();
+    host.dispose();
   });
 });

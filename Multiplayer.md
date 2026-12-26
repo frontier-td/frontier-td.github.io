@@ -133,7 +133,7 @@ For local development only, the Vite dev page runs on `http://localhost:5173` (o
 ## 3. Join from another device / browser
 
 1. Open **https://frontier-td.github.io/** on the second device (the web app always runs there; nothing needs to be installed or loaded from the game server).
-2. Switch to **Multiplayer → Community**.
+2. The main Play screen has a **Direct Join** button next to the primary action (no need to change modes first). Press **Direct Join**, enter the **Server address** and **Room number**, and press **Join lobby**. You can also reach the same flow from **Multiplayer → Community**:
 3. Enter the server address:
    - `wss://<your-tunnel-or-domain>` for an HTTPS page (recommended/production), or
    - `<host-ip>:<port>` / `ws://<host-ip>:8787` only when the page itself is HTTP (local dev). Browsers block `ws://` from the HTTPS site.
@@ -170,12 +170,13 @@ The host edits a draft in the **Match settings** sheet and presses **Apply setti
 - **Max players** — 1–8. Extra joins receive “Room is full”.
 - **Solo start** — the host can start immediately with no other players connected.
 
-### Lobby chat and preset messages
+### Room chat and preset messages (lobby + in-match)
 
-- Free text up to 240 characters; the room keeps the last 100 messages and new joiners receive the history. Enter or **Send** submits.
+- Free text up to 240 characters; the room keeps the last 100 messages and new players receive the history. Enter or **Send** submits.
 - Preset message chips: `Ready!`, `Start when you are ready`, `Give me a moment`, `I will build the defences`, `Please cover the left flank`, `Good luck!`, `GG`. They are stored with `kind: 'preset'` and styled as chips in the chat log.
-- System notices (joined/left, username changed, host changed, settings updated, match started) appear inline.
-- Chat is lobby-only.
+- System notices (joined/left, username changed, host changed, settings updated, match started/rematch/lobby return) appear inline.
+- Pre-game chat lives in the **Lobby chat** sheet.
+- **In-match chat**: while a multiplayer match is running (and in the post-game summary), use the **chat button** (speech-bubble icon) in the top HUD controls. It opens a room-chat drawer (right-side panel on wide screens, bottom sheet on narrow screens / touch layouts) with the same message history, preset chips and text input. Unread messages show a numeric badge on the chat button while the drawer is closed; Esc or tapping outside closes it. Chat requires the **Lobby chat** permission (default allowed for everyone).
 
 ### Player cards
 
@@ -188,6 +189,15 @@ Each roster entry shows the player's card; stats are also carried on the wire:
 - **Stats** — level, XP progress, total XP earned, research points, waves cleared, highest wave, total kills, boss kills, victories, defeats, play time and achievements unlocked, collected from the local progression profile and lifelong service record when joining, saving the card, or pressing **Refresh stats**.
 
 Cards and stats are **self-reported by each browser** (no accounts/authentication/verification). Level gating and displayed stats therefore rely on honest clients; use this for community/friend play rather than ranked competition.
+
+### Finishing a match: rematch, return to lobby and staying in sync
+
+When a multiplayer match ends (victory or defeat) every player sees the same post-game summary, and the room stays connected:
+
+- **Host / `startGame` permission**: **Rematch · rule set** starts a fresh authoritative match for everyone with the same rules and seed — all clients reset their summary and follow the new deployment phase together. A **Return to lobby** button sends the whole room back to the pre-game lobby with the same players so the host can change rules, speed or settings before starting again.
+- **Other players**: see the summary and a “Waiting for the host…” note. If the host rematches, returns to the lobby or restarts, every client follows automatically (summary clears, lobby or new deployment state appears). Players can leave from the summary at any time.
+- The server keeps broadcasting authoritative state after game over so no client drifts; if the host leaves after the match, host ownership migrates to the next player, who then gains rematch/return controls.
+- New players cannot join a room while a match is in progress or during the summary (`in_progress`); the host returns the room to the lobby first.
 
 ### Shared game speed (multiplayer)
 
@@ -250,7 +260,7 @@ The multiplayer runtime is tuned to stay responsive during shared matches:
 
 Defined in `src/multiplayer/protocol.ts` and shared by the web app and server:
 
-- **Client → server:** `join`, `action`, `updateLobby`, `setSpeed`, `lobbyChat`, `updateCard`, `startGame`, `adminLogin`, `adminLogout`, `adminUpdateConfig`, `adminSetUserPermissions`, `ping`.
+- **Client → server:** `join`, `action`, `updateLobby`, `setSpeed`, `lobbyChat`, `updateCard`, `startGame` (also used for rematch after a finished game), `returnToLobby`, `adminLogin`, `adminLogout`, `adminUpdateConfig`, `adminSetUserPermissions`, `ping`.
 - **Server → client:** `welcome`, `lobby`, `gameStart`, `speed`, `state`, `players`, `adminState`, `actionResult`, `error`, `pong`.
 - Every message is validated and clamped at the boundary (`parseClientMessage` / `parseServerMessage`): cards, chat text, settings, speeds (1/2/3 only), permissions, room codes, coordinates and actions.
 - `PROTOCOL_VERSION` is **2**; the web app and server must both be rebuilt/redeployed after protocol changes.
@@ -283,7 +293,8 @@ Defined in `src/multiplayer/protocol.ts` and shared by the web app and server:
 | `src/multiplayer/playerCard.ts` | Local card preferences, stats collection, image thumbnail compression |
 | `src/session.ts` | Game session with lobby control methods |
 | `src/ui/PreGameLobby/` | Simple lobby main screen + chat/card/settings sheets |
-| `src/ui/LobbyPlay/LobbyPlay.tsx` | Direct-connect server address, optional room code, Host Match / Join lobby |
+| `src/ui/LobbyPlay/LobbyPlay.tsx` | **Direct Join** button + modal (server address & room number), Community server address/room controls, Host Match / Join lobby |
+| `src/ui/MatchChat/` | In-match room chat drawer with presets and unread badge |
 | `src/ui/ServerSettingsScreen/` | **Server** admin page: login, server defaults, shared-speed default, per-player permissions |
 | `.github/workflows/` | Deploys the static web app to GitHub Pages |
 
@@ -320,5 +331,5 @@ Defined in `src/multiplayer/protocol.ts` and shared by the web app and server:
 ## 8. Scope and limitations
 
 - Implemented: standalone server, pre-game lobby, host rules/seed/mods/level gate/max players, shared 1×/2×/3× game speed (lobby + in-game speed controls), permission-based start/settings/speed/chat control, solo or co-op start, lobby chat and preset messages, player cards with username/avatar/accent/tagline/stats, IP:port / WebSocket URL direct connect, authoritative shared simulation with the same controller interface as solo, and the **Server** admin settings page (admin password login, server defaults, per-user permission overrides persisted to JSON).
-- Not implemented: user accounts beyond the admin password, persistent server directory or official matchmaking, ranked/anti-cheat protection, in-game chat, late joining after start, server-side mod package sync, server-side verification of player-card stats, kicking/banning from the admin page.
+- Not implemented: user accounts beyond the admin password, persistent server directory or official matchmaking, ranked/anti-cheat protection, late joining after start, server-side mod package sync, server-side verification of player-card stats, kicking/banning from the admin page.
 - Treat community servers as self-hosted friend/community play and terminate TLS properly for any network you do not control.

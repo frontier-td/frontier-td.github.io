@@ -397,10 +397,7 @@ export class GameRoom {
   }
 
   chatFrom(playerId: string, text: string, kind: 'text' | 'preset' = 'text'): void {
-    if (this.phase !== 'lobby') {
-      this.sendError(playerId, 'lobby_closed', 'The match has already started');
-      return;
-    }
+    // Room chat stays available in the lobby and during the match.
     if (!this.hasPermission(playerId, 'chat')) {
       this.permissionDenied(playerId, 'chat');
       return;
@@ -438,8 +435,9 @@ export class GameRoom {
 
   /** Host starts the match with the current lobby settings (works with only the host connected). */
   startGameFrom(playerId: string): boolean {
-    if (this.phase !== 'lobby') {
-      this.sendError(playerId, 'already_started', 'The match has already started');
+    const isRematch = this.phase === 'playing';
+    if (isRematch && this.sim.status === 'playing') {
+      this.sendError(playerId, 'already_started', 'The match is still in progress');
       return false;
     }
     if (!this.hasPermission(playerId, 'startGame')) return this.permissionDenied(playerId, 'startGame');
@@ -453,11 +451,38 @@ export class GameRoom {
     this.broadcastAccumulatorMs = 0;
     this.pendingEvents = [];
     this.dirtyBroadcast = false;
-    this.systemChat('Host started the match');
+    this.systemChat(isRematch ? 'Host started a rematch' : 'Host started the match');
     const lobby = this.lobbyState();
     this.broadcastLobby();
     this.broadcast({ type: 'gameStart', rules, lobby });
     this.broadcastState();
+    this.notifyChanged();
+    return true;
+  }
+
+  /** Returns a finished room to the pre-game lobby with the same players (host / edit permission). */
+  returnToLobbyFrom(playerId: string): boolean {
+    if (this.phase !== 'playing') {
+      this.sendError(playerId, 'already_lobby', 'The room is already in the lobby');
+      return false;
+    }
+    if (this.sim.status === 'playing') {
+      this.sendError(playerId, 'match_in_progress', 'Finish the current match before returning to the lobby');
+      return false;
+    }
+    if (!this.hasPermission(playerId, 'editSettings')) return this.permissionDenied(playerId, 'editSettings');
+    this.phase = 'lobby';
+    this.rules = this.settings.rules;
+    this.speed = this.settings.speed;
+    this.sim = new Simulation(this.settings.rules);
+    this.accumulatorMs = 0;
+    this.broadcastAccumulatorMs = 0;
+    this.pendingEvents = [];
+    this.dirtyBroadcast = false;
+    this.settings = { ...this.settings, revision: this.settings.revision + 1 };
+    const member = this.players.get(playerId);
+    this.systemChat(`${member?.card.username ?? 'Host'} returned the room to the lobby`);
+    this.broadcastLobby();
     this.notifyChanged();
     return true;
   }
@@ -503,6 +528,9 @@ export class GameRoom {
         return;
       case 'startGame':
         this.startGameFrom(playerId);
+        return;
+      case 'returnToLobby':
+        this.returnToLobbyFrom(playerId);
         return;
       case 'ping':
         this.sendTo(playerId, { type: 'pong', t: message.t });

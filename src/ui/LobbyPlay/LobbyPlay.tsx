@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useState, type FormEvent } from 'react';
 import type { GameRules, SaveGame } from '../../sim/types';
 import {
   ARCADE_TYPES,
@@ -21,7 +21,7 @@ import { useProgression } from '../../Game/Progression/useProgression';
 import { ModePopout } from '../ModePopout/ModePopout';
 import { defaultServerUrl, isValidServerUrl, normalizeServerUrl, sanitizeRoomCode, type NetworkOptions } from '../../multiplayer/protocol';
 import { getLocalPlayerCard } from '../../multiplayer/playerCard';
-import { IconCheck, IconChevronDown, IconGlobe, IconLock, IconPlay, IconTrash, IconUsers } from '../common/icons';
+import { IconCheck, IconChevronDown, IconClose, IconGlobe, IconLock, IconPlay, IconTrash, IconUsers } from '../common/icons';
 
 const MP_URL_STORAGE_KEY = 'frontier-mp-server-v1';
 
@@ -59,6 +59,10 @@ export function LobbyPlay({ state, save, saveLoading, onChange, onContinue, onDi
   const [mpServerUrl, setMpServerUrl] = useState(loadServerUrl);
   const [mpRoomCode, setMpRoomCode] = useState('');
   const [mpConnectError, setMpConnectError] = useState<string | null>(null);
+  const [directOpen, setDirectOpen] = useState(false);
+  const [djServer, setDjServer] = useState('');
+  const [djRoom, setDjRoom] = useState('');
+  const [djError, setDjError] = useState<string | null>(null);
   const closeMode = useCallback(() => setModeOpen(false), []);
 
   const summary = lobbySelectionSummary(state, Boolean(save));
@@ -119,6 +123,36 @@ export function LobbyPlay({ state, save, saveLoading, onChange, onContinue, onDi
     const roomId = sanitizeRoomCode(mpRoomCode);
     const card = getLocalPlayerCard();
     // No room code means "join the first open lobby on this server".
+    onConnectMultiplayer(buildMultiplayerRules(state.multiplayerMode), {
+      url,
+      ...(roomId ? { roomId } : {}),
+      playerName: card.username,
+      playerCard: card,
+    });
+  };
+
+  const directUrlOk = isValidServerUrl(djServer);
+  const openDirectJoin = (): void => {
+    setDjServer(mpServerUrl);
+    setDjRoom(mpRoomCode);
+    setDjError(null);
+    setDirectOpen(true);
+  };
+  const submitDirectJoin = (event: FormEvent): void => {
+    event.preventDefault();
+    const url = normalizeServerUrl(djServer);
+    if (!url) {
+      setDjError('Enter the host IP:port or a ws:// / wss:// address (for example 192.168.1.20:8787 or wss://your-tunnel.trycloudflare.com).');
+      return;
+    }
+    const roomId = sanitizeRoomCode(djRoom);
+    const card = getLocalPlayerCard();
+    try {
+      if (typeof localStorage !== 'undefined') localStorage.setItem(MP_URL_STORAGE_KEY, url);
+    } catch {
+      // storage unavailable
+    }
+    setDirectOpen(false);
     onConnectMultiplayer(buildMultiplayerRules(state.multiplayerMode), {
       url,
       ...(roomId ? { roomId } : {}),
@@ -347,17 +381,31 @@ export function LobbyPlay({ state, save, saveLoading, onChange, onContinue, onDi
         )}
 
         <div className="lobby-action-zone">
-          <button
-            type="button"
-            className={`lobby-primary ${actionUnavailable ? 'is-unavailable' : ''}`}
-            onClick={action}
-            disabled={actionDisabled}
-            aria-describedby="lobby-action-note"
-          >
-            <ActionIcon size={20} />
-            <span>{actionLabel}</span>
-            {actionUnavailable && <em>Not yet available</em>}
-          </button>
+          <div className="lobby-primary-row">
+            <button
+              type="button"
+              className={`lobby-primary ${actionUnavailable ? 'is-unavailable' : ''}`}
+              onClick={action}
+              disabled={actionDisabled}
+              aria-describedby="lobby-action-note"
+            >
+              <ActionIcon size={20} />
+              <span>{actionLabel}</span>
+              {actionUnavailable && <em>Not yet available</em>}
+            </button>
+            <button
+              type="button"
+              className="lobby-direct-join"
+              onClick={openDirectJoin}
+              title="Join a multiplayer lobby by server address and room number"
+            >
+              <IconGlobe size={19} aria-hidden="true" />
+              <span>
+                <b>Direct Join</b>
+                <em>Address + room number</em>
+              </span>
+            </button>
+          </div>
           <p id="lobby-action-note" className="lobby-action-note" role="status">
             {actionNote}
           </p>
@@ -402,6 +450,71 @@ export function LobbyPlay({ state, save, saveLoading, onChange, onContinue, onDi
         <span>{art.sector}</span>
         <span>{art.caption}</span>
       </p>
+
+      {directOpen && (
+        <div
+          className="dj-backdrop"
+          role="presentation"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setDirectOpen(false);
+          }}
+        >
+          <form className="dj-modal panel-frame" role="dialog" aria-modal="true" aria-labelledby="dj-title" onSubmit={submitDirectJoin}>
+            <header className="dj-head">
+              <div>
+                <p className="overline">Multiplayer</p>
+                <h2 id="dj-title">Direct Join</h2>
+              </div>
+              <button type="button" className="icon-btn" onClick={() => setDirectOpen(false)} aria-label="Close Direct Join">
+                <IconClose size={18} />
+              </button>
+            </header>
+            <p className="dj-copy">Enter the host's server address and room number to join their pre-game lobby.</p>
+            <label className="dj-field">
+              <span>Server address (IP:port or wss:// URL)</span>
+              <input
+                type="text"
+                inputMode="url"
+                spellCheck={false}
+                autoComplete="off"
+                autoFocus
+                value={djServer}
+                onChange={(e) => {
+                  setDjServer(e.target.value);
+                  setDjError(null);
+                }}
+                placeholder="192.168.1.20:8787 or wss://your-tunnel.trycloudflare.com"
+              />
+            </label>
+            <label className="dj-field">
+              <span>Room number</span>
+              <input
+                type="text"
+                spellCheck={false}
+                autoComplete="off"
+                maxLength={24}
+                value={djRoom}
+                onChange={(e) => {
+                  setDjRoom(e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, ''));
+                  setDjError(null);
+                }}
+                placeholder="e.g. K7M2Q — leave blank for the first open lobby"
+              />
+            </label>
+            {djError && <p className="dj-error" role="alert">{djError}</p>}
+            <p className="dj-note">
+              On this HTTPS site browsers require a <code>wss://</code> server address — <code>npm run server</code> prints one automatically.
+            </p>
+            <div className="dj-actions">
+              <button type="button" className="btn ghost" onClick={() => setDirectOpen(false)}>Cancel</button>
+              <button type="submit" className="lobby-primary dj-submit" disabled={!directUrlOk}>
+                <IconGlobe size={18} aria-hidden="true" />
+                <span>Join lobby</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {modeOpen && (
         <ModePopout state={state} hasSave={Boolean(save)} saveLoading={saveLoading} onChange={onChange} onClose={closeMode} />

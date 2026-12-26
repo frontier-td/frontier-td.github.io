@@ -273,6 +273,11 @@ interface SummaryProps {
   summary: SummaryInfo;
   onRestart: () => void;
   onExit: () => void;
+  /** Multiplayer summary: rematch/return-to-lobby are host-permission actions. */
+  multiplayer?: boolean;
+  canRematch?: boolean;
+  canReturnToLobby?: boolean;
+  onReturnToLobby?: () => void;
 }
 
 const ENEMY_LABELS: Record<string, string> = {
@@ -285,7 +290,7 @@ const ENEMY_LABELS: Record<string, string> = {
   colossus: 'Siege Colossus',
 };
 
-export function SummaryModal({ summary, onRestart, onExit }: SummaryProps) {
+export function SummaryModal({ summary, onRestart, onExit, multiplayer = false, canRematch = true, canReturnToLobby = false, onReturnToLobby }: SummaryProps) {
   const st = summary.stats;
   const victory = summary.victory;
   const sources = Object.entries(st.damageBySource)
@@ -414,14 +419,29 @@ export function SummaryModal({ summary, onRestart, onExit }: SummaryProps) {
         </div>
 
         <footer className="modal-foot summary-foot">
-          <p className="modal-note">{victory ? 'Start another run with a fresh map to test a different layout.' : 'The failed run was cleared from the save slot. Your rules are kept for the next attempt.'}</p>
+          <p className="modal-note">
+            {multiplayer
+              ? canRematch || canReturnToLobby
+                ? 'Multiplayer room: Rematch starts a fresh shared match for everyone with the same rules; Return to lobby lets the host adjust settings with the same players.'
+                : 'Waiting for the host to start a rematch or return the room to the lobby.'
+              : victory
+                ? 'Start another run with a fresh map to test a different layout.'
+                : 'The failed run was cleared from the save slot. Your rules are kept for the next attempt.'}
+          </p>
           <div className="btn-row">
             <button type="button" className="btn ghost" onClick={onExit}>
-              Change rules
+              {multiplayer ? 'Leave match' : 'Change rules'}
             </button>
-            <button type="button" className="btn primary" onClick={onRestart} autoFocus>
-              <IconPlay size={16} /> Play again · {summary.rules.presetName}
-            </button>
+            {multiplayer && canReturnToLobby && onReturnToLobby && (
+              <button type="button" className="btn secondary" onClick={onReturnToLobby}>
+                Return to lobby
+              </button>
+            )}
+            {(!multiplayer || canRematch) && (
+              <button type="button" className="btn primary" onClick={onRestart} autoFocus>
+                <IconPlay size={16} /> {multiplayer ? 'Rematch' : 'Play again'} · {summary.rules.presetName}
+              </button>
+            )}
           </div>
         </footer>
       </div>
