@@ -961,24 +961,26 @@ export function GameScreen({ rules, save, network, audio, onExit, onRestart }: G
                     </button>
                   </>
                 )}
-                {!snap.connection && (
                 <button
                   type="button"
                   className={`wave-auto-btn ${snap.autoWaves ? 'on' : ''}`}
                   onClick={() => s.toggleAutoWaves()}
                   aria-pressed={snap.autoWaves}
-                  aria-label={snap.autoWaves ? 'Pause autoplay' : 'Play autoplay'}
+                  aria-label={snap.autoWaves ? 'Pause auto-next wave' : 'Enable auto-next wave'}
                   title={
                     snap.autoWaves
                       ? snap.waveActive
-                        ? 'Autoplay on — the next wave starts automatically'
-                        : `Autoplay on — Wave ${snap.wave} starts automatically${snap.autoWaveIn > 0 ? ` in ${Math.ceil(snap.autoWaveIn)}s` : ''}`
-                      : 'Autoplay off — click to auto-start waves'
+                        ? snap.connection
+                          ? 'Auto-next wave on for the room — the next wave starts automatically'
+                          : 'Autoplay on — the next wave starts automatically'
+                        : `${snap.connection ? 'Auto-next wave on for the room' : 'Autoplay on'} — Wave ${snap.wave} starts automatically${snap.autoWaveIn > 0 ? ` in ${Math.ceil(snap.autoWaveIn)}s` : ''}`
+                      : snap.connection
+                        ? 'Auto-next wave off — click to enable room auto-next wave'
+                        : 'Autoplay off — click to auto-start waves'
                   }
                 >
                   {snap.autoWaves ? <IconPause size={16} /> : <IconPlay size={16} />}
                 </button>
-                )}
               </div>
             </div>
           </footer>

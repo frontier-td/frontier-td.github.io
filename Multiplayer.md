@@ -208,6 +208,14 @@ Game speed is a **shared room property**, not a per-client setting:
 - Changing shared speed requires the **Change game speed** permission. Hosts always have it; regular players can be granted or denied it from the **Server** settings page. Players without permission see disabled speed buttons and receive a permission error if a request is still sent.
 - Pause is solo-only; multiplayer matches run continuously.
 
+### Shared auto-next wave (multiplayer)
+
+- Wave autoplay in multiplayer is a **shared room property** run by the authoritative server, enabled with the pause/play toggle beside the in-game wave controls (available on desktop and mobile).
+- **Any seated player** can turn it on or off during a match. The server broadcasts the shared state in every `state` snapshot (`autoWaves`, `autoWaveIn`), so every client shows the same on/off state and countdown (`Auto in Ns` on the wave label) and the button state converges for everyone.
+- Once on, the server runs a single 3.5-second intermission countdown when the match is active between waves (including wave 1 after the base is deployed) and starts the next wave for the whole room. If a wave is already active when toggled on, the countdown begins when that wave finishes.
+- It uses the same real-time 3.5 s delay at every shared speed, freezes while all seats are offline (the room's all-offline pause), and persists as a room setting across rematch / return-to-lobby within the same room (default off for new rooms). Local browser autoplay preference (`frontier-autoplay-v1`) remains solo-only.
+- Changes are announced as a room-chat system line, e.g. `DemoPlayer turned auto-next wave on`. The toggle works without requiring the host or speed permission.
+
 ### Server settings page (admin login, defaults and per-player permissions)
 
 The web app has a dedicated **Server** destination in the main navigation. It is a standalone admin page that connects directly to a game server:
@@ -260,8 +268,8 @@ The multiplayer runtime is tuned to stay responsive during shared matches:
 
 Defined in `src/multiplayer/protocol.ts` and shared by the web app and server:
 
-- **Client → server:** `join` (carries `player.resume` when reconnecting), `action`, `updateLobby`, `setSpeed`, `lobbyChat`, `updateCard`, `startGame` (also used for rematch after a finished game), `returnToLobby`, `leave` (clean exit frees the seat immediately), `adminLogin`, `adminLogout`, `adminUpdateConfig`, `adminSetUserPermissions`, `ping`.
-- **Server → client:** `welcome` (includes the seat's `resumeToken` and `resumed: true` when a seat was restored), `lobby`, `gameStart`, `speed`, `state`, `players`, `adminState`, `actionResult`, `error`, `pong`.
+- **Client → server:** `join` (carries `player.resume` when reconnecting), `action`, `updateLobby`, `setSpeed`, `setAutoWaves`, `lobbyChat`, `updateCard`, `startGame` (also used for rematch after a finished game), `returnToLobby`, `leave` (clean exit frees the seat immediately), `adminLogin`, `adminLogout`, `adminUpdateConfig`, `adminSetUserPermissions`, `ping`.
+- **Server → client:** `welcome` (includes the seat's `resumeToken` and `resumed: true` when a seat was restored), `lobby`, `gameStart`, `speed`, `state` (includes shared `autoWaves` and the server-timed `autoWaveIn` seconds), `players`, `adminState`, `actionResult`, `error`, `pong`.
 - Lobby player entries carry `online: true/false`; disconnected seats stay in the roster marked offline until the grace period expires.
 - Every message is validated and clamped at the boundary (`parseClientMessage` / `parseServerMessage`): cards, chat text, settings, speeds (1/2/3 only), permissions, room codes, coordinates and actions.
 - `PROTOCOL_VERSION` is **3**; the web app and server must both be rebuilt/redeployed after protocol changes.
@@ -353,6 +361,6 @@ Dropped connections are handled instead of freezing the battlefield:
 
 ## 8. Scope and limitations
 
-- Implemented: standalone server, pre-game lobby, host rules/seed/mods/level gate/max players, shared 1×/2×/3× game speed (lobby + in-game speed controls), permission-based start/settings/speed/chat control, solo or co-op start, lobby chat and preset messages, in-match room chat, player cards with username/avatar/accent/tagline/stats, IP:port / WebSocket URL direct connect, authoritative shared simulation with the same controller interface as solo, disconnect handling with seat resume/auto-reconnect/offline overlay/retry and all-offline pause, post-match rematch/return-to-lobby sync, and the **Server** admin settings page (admin password login, server defaults, per-user permission overrides persisted to JSON).
+- Implemented: standalone server, pre-game lobby, host rules/seed/mods/level gate/max players, shared 1×/2×/3× game speed (lobby + in-game speed controls), shared server-timed auto-next wave toggle, permission-based start/settings/speed/chat control, solo or co-op start, lobby chat and preset messages, in-match room chat, player cards with username/avatar/accent/tagline/stats, IP:port / WebSocket URL direct connect, authoritative shared simulation with the same controller interface as solo, disconnect handling with seat resume/auto-reconnect/offline overlay/retry and all-offline pause, post-match rematch/return-to-lobby sync, and the **Server** admin settings page (admin password login, server defaults, per-user permission overrides persisted to JSON).
 - Not implemented: user accounts beyond the admin password, persistent server directory or official matchmaking, ranked/anti-cheat protection, late joining after start (existing seats can resume after a drop), room persistence across a server restart, server-side mod package sync, server-side verification of player-card stats, kicking/banning from the admin page.
 - Treat community servers as self-hosted friend/community play and terminate TLS properly for any network you do not control.

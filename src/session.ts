@@ -831,6 +831,7 @@ export class GameSession {
         conn.error ?? '',
         conn.errorCode ?? '',
         conn.reconnectAttempt ?? 0,
+        conn.autoWaves ? 'auto:1' : 'auto:0',
         JSON.stringify(conn.permissions),
       ].join('|');
       if (meta !== this.lastConnectionMeta) {
@@ -2726,10 +2727,28 @@ export class GameSession {
     return this.controller.retryConnection();
   }
 
-  /** Toggles autoplay (auto-starting waves) and persists the preference. */
+  /** Toggles autoplay (solo: local preference; multiplayer: shared room setting run by the server). */
   toggleAutoWaves(): void {
     if (!this.controller.local) {
-      this.deny('Autoplay is only available in solo play — the server manages wave timing in multiplayer');
+      const conn = this.controller.connection();
+      if (!conn || conn.phase !== 'playing') {
+        this.deny('Auto-next wave is available once the match is running');
+        return;
+      }
+      if (conn.status !== 'connected') {
+        this.deny('Connection lost — reconnecting to the room…');
+        return;
+      }
+      const next = !conn.autoWaves;
+      if (!this.controller.setAutoWaves(next)) {
+        this.deny('Could not update auto-next wave');
+        return;
+      }
+      this.pushToast(
+        next ? 'Auto-next wave on — the room will start each wave automatically' : 'Auto-next wave off',
+        'info',
+      );
+      this.emitNow();
       return;
     }
     this.autoWaves = !this.autoWaves;
@@ -3258,8 +3277,12 @@ export class GameSession {
       rules: sim.rules,
       paused: this.controller.local && !sim.deploying ? this.isPaused() : false,
       speed: this.controller.local ? this.speed : this.controller.connection()?.speed ?? 1,
-      autoWaves: this.autoWaves,
-      autoWaveIn: this.autoWaves && !sim.deploying && !sim.waveActive && sim.status === 'playing' ? Math.max(0, this.autoWaveIn) : 0,
+      autoWaves: this.controller.local ? this.autoWaves : this.controller.connection()?.autoWaves ?? false,
+      autoWaveIn: (() => {
+        const on = this.controller.local ? this.autoWaves : this.controller.connection()?.autoWaves ?? false;
+        if (!on || sim.deploying || sim.waveActive || sim.status !== 'playing') return 0;
+        return Math.max(0, this.controller.local ? this.autoWaveIn : this.controller.connection()?.autoWaveIn ?? 0);
+      })(),
       touchMode: this.ghostConfirmMode,
       buildTool: this.buildTool
         ? this.buildTool.kind === 'turret'

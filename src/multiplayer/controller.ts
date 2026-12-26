@@ -56,6 +56,8 @@ export interface GameController {
   returnToLobby(): boolean;
   /** Requests a shared game-speed change (1×/2×/3×) in multiplayer; no-op locally. */
   setGameSpeed(speed: number): boolean;
+  /** Requests a shared auto-next-wave toggle in multiplayer; no-op locally. */
+  setAutoWaves(enabled: boolean): boolean;
   /** Manually retries a dropped connection/reconnect attempt immediately. */
   retryConnection(): boolean;
   setRejectHandler(handler: (action: PlayerAction, result: ActionResult) => void): void;
@@ -124,6 +126,10 @@ export class LocalController implements GameController {
   }
 
   setGameSpeed(_speed: number): boolean {
+    return false;
+  }
+
+  setAutoWaves(_enabled: boolean): boolean {
     return false;
   }
 
@@ -213,6 +219,8 @@ export class RemoteController implements GameController {
       phase: null,
       lobby: null,
       speed: 1,
+      autoWaves: false,
+      autoWaveIn: 0,
       permissions: { ...DEFAULT_PLAYER_PERMISSIONS },
     };
     const injected = options.transport;
@@ -449,6 +457,8 @@ export class RemoteController implements GameController {
           Object.assign(this.sim, fresh);
           // Prediction events are never surfaced; only server-authoritative events drive feedback.
           (this.sim as unknown as { events: SimEvent[] }).events = [];
+          if (typeof message.autoWaves === 'boolean') this.info.autoWaves = message.autoWaves;
+          if (typeof message.autoWaveIn === 'number') this.info.autoWaveIn = message.autoWaveIn;
           this.hasState = true;
           if (message.events.length > 0) {
             for (const ev of message.events) this.serverEvents.push(ev);
@@ -702,6 +712,17 @@ export class RemoteController implements GameController {
     const next = parseGameSpeed(speed);
     if (next === null || this.info.phase === null) return false;
     return this.sendRaw({ type: 'setSpeed', speed: next });
+  }
+
+  /** Requests a shared auto-next-wave toggle; the server runs one countdown for the whole room. */
+  setAutoWaves(enabled: boolean): boolean {
+    if (this.info.phase !== 'playing') return false;
+    if (!this.sendRaw({ type: 'setAutoWaves', enabled })) return false;
+    // Optimistic UI; the next authoritative state snapshot confirms it.
+    this.info.autoWaves = enabled;
+    this.info.autoWaveIn = 0;
+    this.notify();
+    return true;
   }
 
   retryConnection(): boolean {

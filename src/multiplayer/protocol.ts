@@ -193,6 +193,7 @@ export type ClientMessage =
   | { type: 'action'; seq: number; action: PlayerAction }
   | { type: 'updateLobby'; settings: LobbySettingsInput }
   | { type: 'setSpeed'; speed: number }
+  | { type: 'setAutoWaves'; enabled: boolean }
   | { type: 'lobbyChat'; text: string; kind?: 'text' | 'preset' }
   | { type: 'updateCard'; card: PlayerCardInfo }
   | { type: 'startGame' }
@@ -223,7 +224,7 @@ export type ServerMessage =
   | { type: 'lobby'; lobby: LobbyState }
   | { type: 'gameStart'; rules: GameRules; lobby: LobbyState }
   | { type: 'speed'; speed: GameSpeed }
-  | { type: 'state'; tick: number; time: number; status: SimStatus; snapshot: SerializedSim; events: SimEvent[] }
+  | { type: 'state'; tick: number; time: number; status: SimStatus; snapshot: SerializedSim; events: SimEvent[]; autoWaves?: boolean; autoWaveIn?: number }
   | { type: 'players'; players: PlayerInfo[] }
   | { type: 'adminState'; config: ServerConfig; rooms: AdminRoomInfo[] }
   | { type: 'actionResult'; seq: number; action: string; result: ActionResult }
@@ -264,6 +265,10 @@ export interface ConnectionInfo {
   lobby: LobbyState | null;
   /** Shared room game speed (authoritative for clients). */
   speed: GameSpeed;
+  /** Shared room auto-next-wave setting (authoritative for clients). */
+  autoWaves: boolean;
+  /** Seconds until the server starts the next wave automatically when autoWaves is on. */
+  autoWaveIn: number;
   /** Effective permissions for this player in the current room. */
   permissions: PermissionMap;
 }
@@ -691,6 +696,10 @@ export function parseClientMessage(raw: unknown): ClientMessage | null {
     const speed = parseGameSpeed(raw.speed);
     return speed === null ? null : { type: 'setSpeed', speed };
   }
+  if (raw.type === 'setAutoWaves') {
+    if (typeof raw.enabled !== 'boolean') return null;
+    return { type: 'setAutoWaves', enabled: raw.enabled };
+  }
   if (raw.type === 'returnToLobby') {
     return { type: 'returnToLobby' };
   }
@@ -817,6 +826,8 @@ export function parseServerMessage(raw: unknown): ServerMessage | null {
       status,
       snapshot: raw.snapshot as unknown as SerializedSim,
       events,
+      ...(typeof raw.autoWaves === 'boolean' ? { autoWaves: raw.autoWaves } : {}),
+      ...(typeof raw.autoWaveIn === 'number' && Number.isFinite(raw.autoWaveIn) ? { autoWaveIn: Math.max(0, Math.min(60, raw.autoWaveIn)) } : {}),
     };
   }
   if (raw.type === 'actionResult') {

@@ -95,6 +95,8 @@ export interface RoomStats {
 const DEFAULT_SNAPSHOT_RATE_HZ = 30;
 const MAX_BUFFERED_EVENTS = 1500;
 const MAX_STEPS_PER_TICK = 20;
+/** Delay before the room automatically starts the next wave (matches solo autoplay). */
+const AUTO_WAVE_DELAY_MS = 3500;
 
 export class GameRoom {
   readonly id: string;
@@ -104,6 +106,10 @@ export class GameRoom {
   phase: LobbyPhase = 'lobby';
   /** Shared simulation speed multiplier for this room (1×/2×/3×). */
   speed: GameSpeed = 1;
+  /** Shared room auto-next-wave setting (server-timed for all players). */
+  autoWaves = false;
+  /** Milliseconds remaining before the room auto-starts the next wave. */
+  private autoWaveInMs = 0;
   sim: Simulation;
   readonly players = new Map<string, RoomMember>();
   readonly snapshotRateHz: number;
@@ -420,6 +426,8 @@ export class GameRoom {
       status: this.sim.status,
       snapshot: this.sim.serialize(),
       events,
+      autoWaves: this.autoWaves,
+      autoWaveIn: Math.max(0, this.autoWaveInMs / 1000),
     };
   }
 
@@ -477,6 +485,29 @@ export class GameRoom {
     return true;
   }
 
+  /** Shared auto-next-wave toggle (any seated player; the server runs the countdown for everyone). */
+  setAutoWavesFrom(playerId: string, enabled: boolean): boolean {
+    const member = this.players.get(playerId);
+    if (!member) return false;
+    if (this.phase !== 'playing') {
+      this.sendError(playerId, 'lobby_closed', 'Auto-next wave is available once the match is running');
+      return false;
+    }
+    const next = Boolean(enabled);
+    if (this.autoWaves !== next) {
+      this.autoWaves = next;
+      this.autoWaveInMs = 0;
+      if (next && this.sim.status === 'playing' && !this.sim.deploying && !this.sim.waveActive) {
+        this.autoWaveInMs = AUTO_WAVE_DELAY_MS;
+      }
+      this.systemChat(`${member.card.username} turned auto-next wave ${next ? 'on' : 'off'}`);
+      this.broadcastLobby();
+    }
+    this.broadcastState();
+    this.notifyChanged();
+    return true;
+  }
+
   chatFrom(playerId: string, text: string, kind: 'text' | 'preset' = 'text'): void {
     // Room chat stays available in the lobby and during the match.
     if (!this.hasPermission(playerId, 'chat')) {
@@ -530,6 +561,7 @@ export class GameRoom {
     this.phase = 'playing';
     this.accumulatorMs = 0;
     this.broadcastAccumulatorMs = 0;
+    this.autoWaveInMs = 0;
     this.pendingEvents = [];
     this.dirtyBroadcast = false;
     this.systemChat(isRematch ? 'Host started a rematch' : 'Host started the match');
@@ -558,6 +590,7 @@ export class GameRoom {
     this.sim = new Simulation(this.settings.rules);
     this.accumulatorMs = 0;
     this.broadcastAccumulatorMs = 0;
+    this.autoWaveInMs = 0;
     this.pendingEvents = [];
     this.dirtyBroadcast = false;
     this.settings = { ...this.settings, revision: this.settings.revision + 1 };
@@ -601,6 +634,9 @@ export class GameRoom {
       case 'setSpeed':
         this.setSpeedFrom(playerId, message.speed);
         return;
+      case 'setAutoWaves':
+        this.setAutoWavesFrom(playerId, message.enabled);
+        return;
       case 'lobbyChat':
         this.chatFrom(playerId, message.text, message.kind ?? 'text');
         return;
@@ -641,10 +677,31 @@ export class GameRoom {
       this.flushEvents();
     }
     if (steps >= MAX_STEPS_PER_TICK) this.accumulatorMs = 0;
+    this.updateAutoWave(dt);
     this.broadcastAccumulatorMs += dt;
     const interval = 1000 / this.snapshotRateHz;
     if (this.dirtyBroadcast || this.broadcastAccumulatorMs >= interval) {
       this.broadcastState();
+    }
+  }
+
+  /** Server-side autoplay countdown: only runs while a match is active and at least one player is online. */
+  private updateAutoWave(dtMs: number): void {
+    if (!this.autoWaves || this.sim.status !== 'playing' || this.sim.deploying || this.sim.waveActive) {
+      this.autoWaveInMs = 0;
+      return;
+    }
+    if (this.autoWaveInMs <= 0) this.autoWaveInMs = AUTO_WAVE_DELAY_MS;
+    this.autoWaveInMs -= dtMs;
+    if (this.autoWaveInMs > 0) return;
+    this.autoWaveInMs = 0;
+    const result = applyAction(this.sim, { type: 'startWave' });
+    if (result.ok) {
+      this.flushEvents();
+      this.dirtyBroadcast = true;
+    } else {
+      // Transient state blocked the launch (e.g. base gone); retry shortly.
+      this.autoWaveInMs = 1000;
     }
   }
 

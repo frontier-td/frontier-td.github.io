@@ -1226,3 +1226,86 @@ describe('disconnect recovery and seat resumption', () => {
     controller.dispose();
   });
 });
+
+describe('shared auto-next wave in multiplayer', () => {
+  it('parses setAutoWaves messages and state auto-wave fields', () => {
+    expect(parseClientMessage({ type: 'setAutoWaves', enabled: true })).toEqual({ type: 'setAutoWaves', enabled: true });
+    expect(parseClientMessage({ type: 'setAutoWaves', enabled: false })).toEqual({ type: 'setAutoWaves', enabled: false });
+    expect(parseClientMessage({ type: 'setAutoWaves', enabled: 'yes' })).toBeNull();
+    expect(parseClientMessage({ type: 'setAutoWaves' })).toBeNull();
+    const state = parseServerMessage({ type: 'state', tick: 1, time: 0.1, status: 'playing', snapshot: { version: 2 }, events: [], autoWaves: true, autoWaveIn: 2.25 });
+    expect(state).toMatchObject({ type: 'state', autoWaves: true, autoWaveIn: 2.25 });
+    const clamped = parseServerMessage({ type: 'state', tick: 1, time: 0.1, status: 'playing', snapshot: { version: 2 }, events: [], autoWaves: false, autoWaveIn: 999 });
+    expect(clamped).toMatchObject({ type: 'state', autoWaves: false, autoWaveIn: 60 });
+  });
+
+  it('runs a server-timed auto-next wave for the whole room and syncs the toggle', async () => {
+    const manager = new RoomManager({ snapshotRateHz: 30 });
+    const host = attachController(manager, 'aw-h', { rules: rules(), network: { url: 'memory://auto', createRules: rules(), playerName: 'Host', playerCard: cardFor('Host', 3) } });
+    await flush();
+    const roomId = host.connection()!.roomId!;
+    const guest = attachController(manager, 'aw-g', { rules: rules(), network: { url: 'memory://auto', roomId, playerName: 'Guest', playerCard: cardFor('Guest', 1) } });
+    await flush();
+    expect(host.connection()).toMatchObject({ autoWaves: false, autoWaveIn: 0 });
+    expect(guest.connection()).toMatchObject({ autoWaves: false, autoWaveIn: 0 }); // default off in multiplayer
+    expect(host.startGame()).toBe(true);
+    await flush();
+    expect(host.dispatch({ type: 'foundBase', x: -2, y: -2 }).ok).toBe(true);
+    await flush();
+    const room = manager.rooms.get(roomId)!;
+
+    // Any seated player can enable it; both clients converge and chat records the change.
+    expect(guest.setAutoWaves(true)).toBe(true);
+    await flush();
+    expect(host.connection()?.autoWaves).toBe(true);
+    expect(guest.connection()?.autoWaves).toBe(true);
+    expect(room.lobbyState().chat.some((c) => c.kind === 'system' && /Guest turned auto-next wave on/.test(c.text))).toBe(true);
+
+    // Countdown runs on the server; no wave before ~3.5s.
+    for (let i = 0; i < 40; i++) manager.tickAll(50);
+    await flush();
+    expect(room.sim.waveActive).toBe(false);
+    expect(guest.connection()?.autoWaveIn).toBeGreaterThan(0.5);
+    expect(host.connection()?.autoWaveIn).toBeCloseTo(guest.connection()?.autoWaveIn ?? -1, 4);
+
+    // Crossing the delay starts the wave authoritatively for everyone.
+    for (let i = 0; i < 40; i++) manager.tickAll(50);
+    await flush();
+    expect(room.sim.waveActive).toBe(true);
+    expect(host.sim.waveActive).toBe(true);
+    expect(guest.sim.waveActive).toBe(true);
+    expect(host.connection()?.autoWaves).toBe(true);
+    expect(guest.connection()?.autoWaves).toBe(true);
+
+    // Either player can turn it off again; all clients sync off and countdown clears.
+    expect(host.setAutoWaves(false)).toBe(true);
+    await flush();
+    expect(host.connection()?.autoWaves).toBe(false);
+    expect(guest.connection()?.autoWaves).toBe(false);
+    expect(host.connection()?.autoWaveIn).toBe(0);
+    expect(room.lobbyState().chat.some((c) => c.kind === 'system' && /Host turned auto-next wave off/.test(c.text))).toBe(true);
+
+    guest.dispose();
+    host.dispose();
+  });
+
+  it('freezes the auto-wave countdown when every player is offline', () => {
+    const manager = new RoomManager({ snapshotRateHz: 30, reconnectGraceMs: 60_000 });
+    const created = manager.connect({ id: 'solo-host', send: () => undefined }, {
+      type: 'join',
+      version: PROTOCOL_VERSION,
+      create: { rules: rules() },
+      player: { name: 'Host', card: cardFor('Host', 3) },
+    });
+    const room = created.room!;
+    expect(room.startGameFrom('solo-host')).toBe(true);
+    expect(room.applyActionFrom('solo-host', 1, { type: 'foundBase', x: -2, y: -2 }).ok).toBe(true);
+    expect(room.setAutoWavesFrom('solo-host', true)).toBe(true);
+    for (let i = 0; i < 40; i++) manager.tickAll(50); // 2s of the 3.5s countdown
+    manager.detach('solo-host');
+    const frozenAt = room.sim.time;
+    for (let i = 0; i < 100; i++) manager.tickAll(50); // 5s offline, longer than the remaining countdown
+    expect(room.sim.time).toBe(frozenAt);
+    expect(room.sim.waveActive).toBe(false);
+  });
+});
