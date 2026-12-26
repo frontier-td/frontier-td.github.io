@@ -28,15 +28,24 @@ import {
   AIRCRAFT_CAPACITY,
   AIRCRAFT_COST,
   ENEMIES,
+  ENEMY_ORDER,
   FRAMES,
+  MINER_AGGRO_RANGE,
+  MINER_MAX_LEVEL,
   MODIFIERS,
   POLICY_OPTIONS,
+  RECEIVER_COST,
   SELL_REFUND,
+  TELEPORT_MAX,
+  TELEPORT_SMART_COST,
   UPGRADE_INFO,
   WALL_COST,
   WEAPONS,
   computeTurretStats,
   emptyUpgrades,
+  minerUpgradeCost,
+  minerYieldPerSec,
+  teleporterCost,
   turretCost,
   turretUpgradeCost,
   waveEnemyCount,
@@ -71,6 +80,9 @@ import { PROGRESSION_CONFIG } from './Game/Progression/progressionConfig';
 import { awardExperience, getPlayerProfile, getPublicPlayerInfo, getProgressionRevision, subscribeProgression } from './Game/Progression/profileService';
 import { researchManager } from './Game/Progression/ResearchService';
 import { syncProgressionAchievements } from './Game/Progression/achievementsBridge';
+import { createLocalController, createRemoteController, type GameController } from './multiplayer/controller';
+import type { ActionResult, PlayerAction } from './multiplayer/actions';
+import type { ConnectionInfo, NetworkOptions } from './multiplayer/protocol';
 import {
   AMMUNITION,
   DEFENSE_DEFS,
@@ -91,6 +103,10 @@ export type BuildTool =
   | { kind: 'wall' }
   | { kind: 'turret'; config: TurretConfig }
   | { kind: 'airbase' }
+  | { kind: 'runway' }
+  | { kind: 'teleporter' }
+  | { kind: 'receiver' }
+  | { kind: 'miner' }
   | { kind: 'trap'; trap: TrapKind }
   | { kind: 'defense'; defenseType: DefenseType }
   | { kind: 'terrain'; terrain: EngineeredTerrain };
@@ -232,6 +248,10 @@ export interface StructurePanelInfo {
   wall?: WallPanelInfo;
   defense?: DefensePanelInfo;
   airbase?: { aircraftCount: number; capacity: number; aircraftCost: number };
+  runway?: { jets: number };
+  teleporter?: TeleporterPanelInfo;
+  receiver?: ReceiverPanelInfo;
+  miner?: MinerPanelInfo;
   roadway?: {
     trapType: TrapKind;
     passes: number;
@@ -242,6 +262,38 @@ export interface StructurePanelInfo {
     level: number;
     upgradeCost: number | null;
   };
+}
+
+export interface TeleporterPanelInfo {
+  receiverId: number | null;
+  smartRouting: boolean;
+  smartCost: number;
+  teleports: number;
+  /** Per-vehicle-type receiver overrides (enemy type -> receiver structure id). */
+  rules: Record<string, number>;
+  receivers: Array<{ id: number; x: number; y: number; distance: number; label: string }>;
+  enemyTypes: Array<{ type: string; name: string }>;
+}
+
+export interface ReceiverPanelInfo {
+  /** Teleporters that can deliver here (default link or smart rule). */
+  linkedTeleporters: number;
+  smartLinks: number;
+  accessible: boolean;
+}
+
+export interface MinerPanelInfo {
+  level: number;
+  maxLevel: number;
+  /** Current credits per second. */
+  rate: number;
+  nextRate: number | null;
+  upgradeCost: number | null;
+  extracted: number;
+  depositName: string;
+  aggroRange: number;
+  /** Enemies currently within the targeting radius. */
+  threatsNear: number;
 }
 
 export interface DepositPanelInfo {
@@ -409,6 +461,11 @@ export interface Snapshot {
   aircraftCount: number;
   aircraftCapacity: number;
   aircraftCost: number;
+  teleporterCount: number;
+  teleporterMax: number;
+  nextTeleporterCost: number;
+  receiverCount: number;
+  receiverCost: number;
   preview: WavePreview;
   waveEnemyCount: number;
   toasts: ToastItem[];
@@ -425,6 +482,8 @@ export interface Snapshot {
   wallCost: number;
   combat: CombatSnapshot;
   blackholePreview: BlackholePreviewInfo | null;
+  /** Network session info when playing as a multiplayer client; null for local play. */
+  connection: ConnectionInfo | null;
 }
 
 export interface SessionCallbacks {
@@ -520,9 +579,15 @@ function accuracyLabel(shotsFired: number, shotsHit: number): number | null {
 
 export class GameSession {
   readonly sim: Simulation;
+  /** Game controller boundary: local authority in solo play, remote client in multiplayer. */
+  readonly controller: GameController;
   readonly renderer: Renderer;
   readonly audio: AudioFx;
   private callbacks: SessionCallbacks;
+  private unsubscribeController: () => void = () => undefined;
+  private remoteCameraReady = false;
+  private lastConnectionStatus: ConnectionInfo['status'] | null = null;
+  private lastConnectionError: string | undefined;
 
   paused = false;
   speed = 1;
@@ -605,9 +670,16 @@ export class GameSession {
     visibility: () => void;
   };
 
-  constructor(container: HTMLElement, rules: GameRules, audio: AudioFx, callbacks: SessionCallbacks, save?: SaveGame | null) {
+  constructor(container: HTMLElement, rules: GameRules, audio: AudioFx, callbacks: SessionCallbacks, save?: SaveGame | null, network?: NetworkOptions) {
     const effectiveRules = save ? save.rules : rules;
-    this.sim = save ? Simulation.fromSerialized(save.sim) : new Simulation(effectiveRules);
+    // All gameplay actions flow through the controller. Solo play uses the local authority;
+    // multiplayer clients connect to a server and render what it sends down.
+    this.controller = network
+      ? createRemoteController({ rules: effectiveRules, network })
+      : createLocalController(effectiveRules, save);
+    this.sim = this.controller.sim;
+    this.unsubscribeController = this.controller.subscribe(() => this.handleControllerUpdate());
+    this.controller.setRejectHandler((_action, result) => this.deny(result.reason ?? 'Server rejected the action'));
     this.lifetimeBaseline = { damageDealt: this.sim.stats.damageDealt, creditsEarned: this.sim.stats.creditsEarned, timePlayed: this.sim.stats.timePlayed };
     this.audio = audio;
     this.callbacks = callbacks;
@@ -615,7 +687,7 @@ export class GameSession {
     this.renderer = new Renderer(container, initialSettings);
     this.damageNumbersEnabled = initialSettings.damageNumbers;
     this.frameRateLimit = initialSettings.frameRateLimit;
-    this.sim.setMaxActiveEnemies(initialSettings.maxActiveEnemies);
+    this.controller.setMaxActiveEnemies(initialSettings.maxActiveEnemies);
     this.renderer.setDamageNumbers(this.damageNumbersEnabled);
     this.unsubscribeSettings = subscribeSettings(() => this.applySettings(getSettings()));
     try {
@@ -689,6 +761,33 @@ export class GameSession {
     return () => this.listeners.delete(fn);
   }
 
+  /** Single funnel for every player action (local apply or network intent). */
+  private act(action: PlayerAction): ActionResult {
+    return this.controller.dispatch(action);
+  }
+
+  private handleControllerUpdate(): void {
+    const conn = this.controller.connection();
+    if (conn && (conn.status !== this.lastConnectionStatus || conn.error !== this.lastConnectionError)) {
+      const prev = this.lastConnectionStatus;
+      this.lastConnectionStatus = conn.status;
+      this.lastConnectionError = conn.error;
+      if (conn.status === 'connected' && prev === 'connecting') {
+        this.pushToast(`Connected to room ${conn.roomId}`, 'good');
+      } else if ((conn.status === 'error' || conn.status === 'disconnected') && conn.error) {
+        this.pushToast(conn.error, 'bad');
+      }
+    }
+    if (this.controller.mode === 'client' && !this.remoteCameraReady && !this.sim.deploying) {
+      const base = this.sim.structures.get(this.sim.baseId);
+      if (base && base.kind === 'base') {
+        this.remoteCameraReady = true;
+        this.renderer.setCameraState(base.x + base.w / 2, base.y + base.h / 2, mobileLayout() ? 1.12 : 1);
+      }
+    }
+    this.emit();
+  }
+
   private emit(): void {
     this.lastEmit = performance.now();
     this.revision++;
@@ -704,7 +803,7 @@ export class GameSession {
   /** Pushes central settings into the renderer, simulation and frame limiter. */
   private applySettings(settings: GameSettings): void {
     this.renderer.applySettings(settings);
-    this.sim.setMaxActiveEnemies(settings.maxActiveEnemies);
+    this.controller.setMaxActiveEnemies(settings.maxActiveEnemies);
     if (this.frameRateLimit !== settings.frameRateLimit) this.nextFrameAt = 0;
     this.frameRateLimit = settings.frameRateLimit;
     if (this.damageNumbersEnabled !== settings.damageNumbers) {
@@ -727,11 +826,11 @@ export class GameSession {
 
     this.handleCameraKeys(dt);
 
-    if (this.sim.status === 'playing' && !this.sim.deploying && !this.isPaused()) {
+    if (this.controller.local && this.sim.status === 'playing' && !this.sim.deploying && !this.isPaused()) {
       this.accumulator += dt * this.speed;
       let steps = 0;
       while (this.accumulator >= FIXED_DT && steps < 12) {
-        this.sim.update(FIXED_DT);
+        this.controller.advance(FIXED_DT);
         this.accumulator -= FIXED_DT;
         steps++;
         if (this.sim.status !== 'playing') break;
@@ -740,7 +839,7 @@ export class GameSession {
     }
     this.updateAutoWave(dt);
 
-    const events = this.sim.drainEvents();
+    const events = this.controller.drainEvents();
     if (events.length > 0) this.processEvents(events);
     if (now - this.lastLifetimeSync >= 4000) {
       this.lastLifetimeSync = now;
@@ -772,6 +871,8 @@ export class GameSession {
     this.syncLifetimeTotals(true);
     this.disposed = true;
     cancelAnimationFrame(this.raf);
+    this.unsubscribeController();
+    this.controller.dispose();
     const c = this.renderer.canvas;
     c.removeEventListener('pointerdown', this.boundHandlers.down);
     c.removeEventListener('pointermove', this.boundHandlers.move);
@@ -832,6 +933,8 @@ export class GameSession {
   }
 
   private initScriptRuntime(): void {
+    // Mod scripts execute only on the authoritative local instance; network clients render server state.
+    if (!this.controller.local) return;
     try {
       const manager = getModManager();
       const withScripts = manager.listInstalled().filter((m) => m.scripts.length > 0);
@@ -1171,7 +1274,7 @@ export class GameSession {
           break;
         case 'structureDestroyed':
           this.audio.play('explosion');
-          this.pushToast(`Saboteur destroyed your ${ev.name}`, 'bad');
+          this.pushToast(`Enemy forces destroyed your ${ev.name}`, 'bad');
           break;
         case 'roadwaySnap': {
           this.audio.play(ev.boss ? 'explosion' : 'wall');
@@ -1602,7 +1705,7 @@ export class GameSession {
       this.ghostDragOffset.y,
       g.w,
       g.h,
-      this.buildTool?.kind === 'airbase',
+      this.buildTool?.kind === 'airbase' || this.buildTool?.kind === 'runway',
     );
     this.recomputeGhost();
   }
@@ -1747,7 +1850,7 @@ export class GameSession {
     } else if (tool.kind === 'defense') {
       const def = DEFENSE_DEFS[tool.defenseType];
       range = def ? defenseStats(tool.defenseType, {}).radius : 0;
-    } else if (tool.kind === 'airbase') {
+    } else if (tool.kind === 'airbase' || tool.kind === 'runway') {
       cx = chk.footprint.x + chk.footprint.w / 2;
       cy = chk.footprint.y + chk.footprint.h / 2;
     }
@@ -1783,10 +1886,10 @@ export class GameSession {
     const trap = tool.kind === 'trap' ? tool.trap : undefined;
     const res =
       tool.kind === 'defense'
-        ? this.sim.placeDefense(tool.defenseType, cx, cy)
+        ? this.act({ type: 'placeDefense', defenseType: tool.defenseType, x: cx, y: cy })
         : tool.kind === 'terrain'
-          ? this.sim.placeTerrain(tool.terrain, cx, cy)
-          : this.sim.placeStructure(tool.kind, cx, cy, config, trap);
+          ? this.act({ type: 'placeTerrain', terrain: tool.terrain, x: cx, y: cy })
+          : this.act({ type: 'placeStructure', kind: tool.kind, x: cx, y: cy, config, trapType: trap });
     if (res.ok) {
       this.audio.play('place');
       haptic(10);
@@ -1936,7 +2039,7 @@ export class GameSession {
 
   confirmDeployment(): void {
     if (!this.sim.deploying) return;
-    const res = this.sim.foundBase(this.deployAnchor.x, this.deployAnchor.y);
+    const res = this.act({ type: 'foundBase', x: this.deployAnchor.x, y: this.deployAnchor.y });
     if (!res.ok) {
       this.deny(res.reason ?? 'Cannot establish the base there');
       return;
@@ -2042,7 +2145,7 @@ export class GameSession {
 
   upgradeRoadway(id: number): void {
     if (this.sim.status !== 'playing' || this.sim.deploying) return;
-    const res = this.sim.upgradeRoadway(id);
+    const res = this.act({ type: 'upgradeRoadway', id });
     if (!res.ok) {
       this.deny(res.reason ?? 'Cannot upgrade this trap');
       return;
@@ -2062,6 +2165,82 @@ export class GameSession {
     if (this.buildTool?.kind === 'airbase') this.buildTool = null;
     else {
       this.buildTool = { kind: 'airbase' };
+      this.selection = null;
+    }
+    this.audio.play('ui');
+    if (this.ghostConfirmMode) {
+      this.hoverCell = this.buildTool ? this.findDefaultGhostCell() : null;
+      this.recomputeGhost();
+    } else {
+      this.refreshHoverAfterCamera();
+    }
+    this.emitNow();
+  }
+
+  /** Selects the airfield runway for placement. Always available and stackable, regardless of the aircraft rule. */
+  selectBuildRunway(): void {
+    if (this.modal === 'summary' || this.sim.status !== 'playing' || this.sim.deploying) return;
+    if (this.buildTool?.kind === 'runway') this.buildTool = null;
+    else {
+      if (this.modal !== 'none') this.modal = 'none';
+      this.buildTool = { kind: 'runway' };
+      this.selection = null;
+    }
+    this.audio.play('ui');
+    if (this.ghostConfirmMode) {
+      this.hoverCell = this.buildTool ? this.findDefaultGhostCell() : null;
+      this.recomputeGhost();
+    } else {
+      this.refreshHoverAfterCamera();
+    }
+    this.emitNow();
+  }
+
+  /** Selects the teleporter entry gate for placement (drivable warp pad, escalating cost, max 5). */
+  selectBuildTeleporter(): void {
+    if (this.modal === 'summary' || this.sim.status !== 'playing' || this.sim.deploying) return;
+    if (this.buildTool?.kind === 'teleporter') this.buildTool = null;
+    else {
+      if (this.modal !== 'none') this.modal = 'none';
+      this.buildTool = { kind: 'teleporter' };
+      this.selection = null;
+    }
+    this.audio.play('ui');
+    if (this.ghostConfirmMode) {
+      this.hoverCell = this.buildTool ? this.findDefaultGhostCell() : null;
+      this.recomputeGhost();
+    } else {
+      this.refreshHoverAfterCamera();
+    }
+    this.emitNow();
+  }
+
+  /** Selects a teleporter receiver pad for placement. */
+  selectBuildReceiver(): void {
+    if (this.modal === 'summary' || this.sim.status !== 'playing' || this.sim.deploying) return;
+    if (this.buildTool?.kind === 'receiver') this.buildTool = null;
+    else {
+      if (this.modal !== 'none') this.modal = 'none';
+      this.buildTool = { kind: 'receiver' };
+      this.selection = null;
+    }
+    this.audio.play('ui');
+    if (this.ghostConfirmMode) {
+      this.hoverCell = this.buildTool ? this.findDefaultGhostCell() : null;
+      this.recomputeGhost();
+    } else {
+      this.refreshHoverAfterCamera();
+    }
+    this.emitNow();
+  }
+
+  /** Selects a resource miner for placement on a resource deposit. */
+  selectBuildMiner(): void {
+    if (this.modal === 'summary' || this.sim.status !== 'playing' || this.sim.deploying) return;
+    if (this.buildTool?.kind === 'miner') this.buildTool = null;
+    else {
+      if (this.modal !== 'none') this.modal = 'none';
+      this.buildTool = { kind: 'miner' };
       this.selection = null;
     }
     this.audio.play('ui');
@@ -2244,7 +2423,7 @@ export class GameSession {
       return;
     }
     const comp = sel.componentId ?? null;
-    const ok = this.sim.setFocus(sel.id, mode, comp);
+    const ok = this.act({ type: 'setFocus', enemyId: sel.id, mode, componentId: comp }).ok;
     if (!ok) {
       this.deny('Target is no longer available');
       return;
@@ -2255,20 +2434,20 @@ export class GameSession {
 
   clearFocus(): void {
     if (!this.sim.focus) return;
-    this.sim.clearFocus();
+    this.act({ type: 'clearFocus' });
     this.audio.play('ui');
     this.emitNow();
   }
 
   setTurretPolicy(id: number, policy: Policy): void {
-    if (this.sim.setTurretPolicy(id, policy)) {
+    if (this.act({ type: 'setTurretPolicy', id, policy }).ok) {
       this.audio.play('ui');
       this.emitNow();
     }
   }
 
   upgradeTurret(id: number, stat: UpgradeStat): void {
-    const res = this.sim.upgradeTurret(id, stat);
+    const res = this.act({ type: 'upgradeTurret', id, stat });
     if (res.ok) {
       this.audio.play('upgrade');
       this.emitNow();
@@ -2277,7 +2456,7 @@ export class GameSession {
 
   setTurretAmmo(id: number, ammoId: string): void {
     if (this.sim.status !== 'playing' || this.sim.deploying) return;
-    const res = this.sim.setTurretAmmo(id, ammoId);
+    const res = this.act({ type: 'setTurretAmmo', id, ammoId });
     if (res.ok) {
       this.audio.play('upgrade');
       const ammo = AMMUNITION[ammoId];
@@ -2288,7 +2467,7 @@ export class GameSession {
 
   upgradeDefense(id: number, stat: DefenseUpgradeStat): void {
     if (this.sim.status !== 'playing' || this.sim.deploying) return;
-    const res = this.sim.upgradeDefense(id, stat);
+    const res = this.act({ type: 'upgradeDefense', id, stat });
     if (res.ok) {
       this.audio.play('upgrade');
       this.pushToast(`Defence upgraded · -£${res.cost ?? 0}`, 'good');
@@ -2298,7 +2477,7 @@ export class GameSession {
 
   upgradeWall(id: number): void {
     if (this.sim.status !== 'playing' || this.sim.deploying) return;
-    const res = this.sim.upgradeWall(id);
+    const res = this.act({ type: 'upgradeWall', id });
     if (res.ok) {
       this.audio.play('upgrade');
       this.pushToast(`Wall fortified · -£${res.cost ?? 0}`, 'good');
@@ -2309,7 +2488,7 @@ export class GameSession {
   mountWallWeapon(id: number, weaponId: WeaponId): void {
     if (this.sim.status !== 'playing' || this.sim.deploying) return;
     const config: TurretConfig = { frameId: 'sentry', weaponId, modifierId: 'none', policy: 'closest', ammoId: 'standard' };
-    const res = this.sim.mountWallWeapon(id, config);
+    const res = this.act({ type: 'mountWallWeapon', wallId: id, config });
     if (res.ok) {
       this.audio.play('place');
       this.pushToast(`Mounted ${WEAPONS[weaponId]?.name ?? weaponId} on wall · -£${res.cost ?? 0}`, 'good');
@@ -2319,7 +2498,7 @@ export class GameSession {
 
   unmountWallWeapon(id: number): void {
     if (this.sim.status !== 'playing' || this.sim.deploying) return;
-    const res = this.sim.unmountWallWeapon(id);
+    const res = this.act({ type: 'unmountWallWeapon', wallId: id });
     if (res.ok) {
       this.audio.play('ui');
       this.pushToast(`Wall weapon removed · +£${res.refund ?? 0}`, 'info');
@@ -2327,8 +2506,50 @@ export class GameSession {
     } else if (res.reason) this.deny(res.reason);
   }
 
+  /** Buys the expensive one-time Smart Routing upgrade for a teleporter gate. */
+  upgradeTeleporter(id: number): void {
+    if (this.sim.status !== 'playing' || this.sim.deploying) return;
+    const res = this.act({ type: 'upgradeTeleporter', id });
+    if (res.ok) {
+      this.audio.play('upgrade');
+      this.pushToast(`Smart Routing installed — set per-vehicle destinations · -£${res.cost ?? 0}`, 'good');
+      this.emitNow();
+    } else if (res.reason) this.deny(res.reason);
+  }
+
+  /** Upgrades a resource miner to raise its extraction rate. */
+  upgradeMiner(id: number): void {
+    if (this.sim.status !== 'playing' || this.sim.deploying) return;
+    const res = this.act({ type: 'upgradeMiner', id });
+    if (res.ok) {
+      this.audio.play('upgrade');
+      const s = this.sim.structures.get(id);
+      const rate = s && s.kind === 'miner' ? minerYieldPerSec(s.level) : 0;
+      this.pushToast(`Miner upgraded — extracting £${rate.toFixed(1)}/s · -£${res.cost ?? 0}`, 'good');
+      this.emitNow();
+    } else if (res.reason) this.deny(res.reason);
+  }
+
+  setTeleportReceiver(id: number, receiverId: number | null): void {
+    if (this.sim.status !== 'playing' || this.sim.deploying) return;
+    const res = this.act({ type: 'setTeleportReceiver', id, receiverId });
+    if (res.ok) {
+      this.audio.play('ui');
+      this.emitNow();
+    } else if (res.reason) this.deny(res.reason);
+  }
+
+  setTeleportRule(id: number, enemyType: string, receiverId: number | null): void {
+    if (this.sim.status !== 'playing' || this.sim.deploying) return;
+    const res = this.act({ type: 'setTeleportRule', id, enemyType, receiverId });
+    if (res.ok) {
+      this.audio.play('ui');
+      this.emitNow();
+    } else if (res.reason) this.deny(res.reason);
+  }
+
   repairStructure(id: number): void {
-    const res = this.sim.repairStructure(id);
+    const res = this.act({ type: 'repairStructure', id });
     if (res.ok) {
       this.audio.play('upgrade');
       this.emitNow();
@@ -2336,7 +2557,7 @@ export class GameSession {
   }
 
   repairBase(): void {
-    const res = this.sim.repairBase();
+    const res = this.act({ type: 'repairBase' });
     if (res.ok) {
       this.audio.play('upgrade');
       this.pushToast(`Base repaired for £${res.cost}`, 'good');
@@ -2346,7 +2567,7 @@ export class GameSession {
   sellStructure(id: number): void {
     const s = this.sim.structures.get(id);
     if (!s || s.kind === 'base') return;
-    const res = this.sim.sellStructure(id);
+    const res = this.act({ type: 'sellStructure', id });
     if (res.ok) {
       this.selection = null;
       this.audio.play('sell');
@@ -2356,7 +2577,7 @@ export class GameSession {
   }
 
   exploreExpansion(): void {
-    const res = this.sim.exploreFurther();
+    const res = this.act({ type: 'exploreFurther' });
     if (res.ok) {
       this.audio.play('upgrade');
       this.emitNow();
@@ -2364,7 +2585,7 @@ export class GameSession {
   }
 
   buildAircraft(): void {
-    const res = this.sim.buildAircraft();
+    const res = this.act({ type: 'buildAircraft' });
     if (res.ok) {
       this.audio.play('aircraft');
       this.emitNow();
@@ -2373,7 +2594,7 @@ export class GameSession {
 
   /** Autoplay controller: counts down between waves and launches the next one when enabled. */
   private updateAutoWave(dt: number): void {
-    if (!this.autoWaves || this.sim.status !== 'playing' || this.sim.deploying || this.sim.waveActive) {
+    if (!this.controller.local || !this.autoWaves || this.sim.status !== 'playing' || this.sim.deploying || this.sim.waveActive) {
       this.autoWaveIn = 0;
       return;
     }
@@ -2382,7 +2603,7 @@ export class GameSession {
     this.autoWaveIn -= dt;
     if (this.autoWaveIn > 0) return;
     this.autoWaveIn = 0;
-    const res = this.sim.startWave();
+    const res = this.act({ type: 'startWave' });
     if (res.ok) {
       this.audio.play('wave');
       this.emitNow();
@@ -2394,6 +2615,10 @@ export class GameSession {
 
   /** Toggles autoplay (auto-starting waves) and persists the preference. */
   toggleAutoWaves(): void {
+    if (!this.controller.local) {
+      this.deny('Autoplay is only available in solo play — the server manages wave timing in multiplayer');
+      return;
+    }
     this.autoWaves = !this.autoWaves;
     try {
       localStorage.setItem(AUTO_WAVE_STORAGE_KEY, this.autoWaves ? '1' : '0');
@@ -2413,7 +2638,7 @@ export class GameSession {
     }
     if (this.sim.status !== 'playing') return;
     if (this.modal === 'tower' || this.modal === 'menu') this.modal = 'none';
-    const res = this.sim.startWave();
+    const res = this.act({ type: 'startWave' });
     if (res.ok) {
       this.autoWaveIn = 0;
       this.emitNow();
@@ -2435,6 +2660,10 @@ export class GameSession {
   }
 
   async saveNow(): Promise<boolean> {
+    if (!this.controller.local) {
+      this.pushToast('Saving is disabled in multiplayer — the server owns this match', 'info');
+      return false;
+    }
     if (this.sim.status !== 'playing' || this.sim.deploying) return false;
     const ok = await saveGameToDb(this.buildSave());
     if (ok) this.pushToast('Installation saved locally', 'good');
@@ -2443,12 +2672,13 @@ export class GameSession {
   }
 
   private async autoSave(): Promise<void> {
+    if (!this.controller.local) return;
     if (this.sim.status !== 'playing' || this.sim.deploying) return;
     await saveGameToDb(this.buildSave());
   }
 
   async quitToMenu(save = true): Promise<void> {
-    if (save && this.sim.status === 'playing' && !this.sim.deploying) await saveGameToDb(this.buildSave());
+    if (save && this.controller.local && this.sim.status === 'playing' && !this.sim.deploying) await saveGameToDb(this.buildSave());
     this.callbacks.onExit();
   }
 
@@ -2702,6 +2932,60 @@ export class GameSession {
       }
     } else if (s.kind === 'airbase') {
       panel.airbase = { aircraftCount: this.sim.aircraftCount(), capacity: AIRCRAFT_CAPACITY, aircraftCost: AIRCRAFT_COST };
+    } else if (s.kind === 'runway') {
+      panel.runway = { jets: this.sim.jetsFor(s.id) };
+    } else if (s.kind === 'teleporter') {
+      const recs: Array<{ id: number; x: number; y: number; distance: number; label: string }> = [];
+      for (const r of this.sim.structures.values()) {
+        if (r.kind !== 'receiver') continue;
+        const distance = Math.round(Math.hypot(r.x - s.x, r.y - s.y) * 10) / 10;
+        recs.push({ id: r.id, x: r.x, y: r.y, distance, label: `#${r.id} · (${r.x}, ${r.y}) · ${distance} cells` });
+      }
+      recs.sort((a, b) => a.distance - b.distance || a.id - b.id);
+      panel.teleporter = {
+        receiverId: typeof s.receiverId === 'number' ? s.receiverId : null,
+        smartRouting: !!s.smartRouting,
+        smartCost: TELEPORT_SMART_COST,
+        teleports: s.teleports ?? 0,
+        rules: { ...(s.rules ?? {}) },
+        receivers: recs,
+        enemyTypes: ENEMY_ORDER.filter((type) => ENEMIES[type] && !ENEMIES[type].air).map((type) => ({ type, name: ENEMIES[type].name })),
+      };
+    } else if (s.kind === 'receiver') {
+      let linked = 0;
+      let smart = 0;
+      for (const t of this.sim.structures.values()) {
+        if (t.kind !== 'teleporter') continue;
+        if (t.receiverId === s.id) linked++;
+        if (t.smartRouting && t.rules) {
+          for (const target of Object.values(t.rules)) if (target === s.id) smart++;
+        }
+      }
+      panel.receiver = {
+        linkedTeleporters: linked + smart,
+        smartLinks: smart,
+        accessible: this.sim.cellReachesBase(s.x, s.y),
+      };
+    } else if (s.kind === 'miner') {
+      const level = Math.max(0, Math.floor(s.level ?? 0));
+      const nextCost = minerUpgradeCost(level);
+      const dep = this.sim.world.deposits.get(s.depositId) ?? this.sim.world.depositAt(s.x, s.y);
+      let threatsNear = 0;
+      for (const e of this.sim.enemies.values()) {
+        if (!e.alive) continue;
+        if (Math.max(Math.abs(Math.floor(e.x) - s.x), Math.abs(Math.floor(e.y) - s.y)) <= MINER_AGGRO_RANGE) threatsNear++;
+      }
+      panel.miner = {
+        level,
+        maxLevel: MINER_MAX_LEVEL,
+        rate: minerYieldPerSec(level),
+        nextRate: nextCost !== null ? minerYieldPerSec(level + 1) : null,
+        upgradeCost: nextCost,
+        extracted: s.extracted ?? 0,
+        depositName: dep ? RESOURCE_INFO[dep.resource].name : 'Resource',
+        aggroRange: MINER_AGGRO_RANGE,
+        threatsNear,
+      };
     } else if (s.kind === 'roadway') {
       const chain = this.sim.roadwayChain(s);
       const level = s.level ?? 0;
@@ -2896,6 +3180,11 @@ export class GameSession {
       aircraftCount: sim.aircraftCount(),
       aircraftCapacity: AIRCRAFT_CAPACITY,
       aircraftCost: AIRCRAFT_COST,
+      teleporterCount: sim.teleporterCount(),
+      teleporterMax: TELEPORT_MAX,
+      nextTeleporterCost: teleporterCost(sim.teleporterCount()),
+      receiverCount: sim.receiverCount(),
+      receiverCost: RECEIVER_COST,
       preview: planWave(sim.wave, sim.rules),
       waveEnemyCount: waveEnemyCount(sim.wave, sim.rules),
       toasts: activeToasts,
@@ -2912,6 +3201,7 @@ export class GameSession {
       wallCost: WALL_COST,
       combat: this.buildCombatSnapshot(turrets),
       blackholePreview: this.buildBlackholePreview(),
+      connection: this.controller.connection(),
     };
   }
 }

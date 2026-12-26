@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import type { TrapKind, TurretConfig, WeaponFamily, WeaponId } from '../../sim/types';
-import { AIRBASE_COST, MODIFIERS, TRAP_DEFS, TRAP_ORDER, WEAPONS, turretCost, waveBonus } from '../../sim/content';
+import { AIRBASE_COST, MINER_COST, MODIFIERS, RUNWAY_COST, TRAP_DEFS, TRAP_ORDER, WEAPONS, turretCost, waveBonus } from '../../sim/content';
 import { DEFENSE_DEFS, DEFENSE_ORDER, TERRAIN_DEFS, type DefenseType, type EngineeredTerrain } from '../../sim/arsenal';
 import type { Snapshot } from '../../session';
 import { formatCredits, formatNumber } from '../../engine/format';
@@ -181,7 +181,7 @@ export const TURRET_PRESETS: TurretPreset[] = [
     id: 'tornado',
     name: 'Tornado Tower',
     config: { frameId: 'sentry', weaponId: 'tornado_tower', modifierId: 'none', policy: 'closest' },
-    description: 'Whirlwind that lifts nearby ground vehicles and carries them back away from the base. Colossi resist; upgrades push farther.',
+    description: 'Whirlwind that lifts nearby ground vehicles and pushes them back away from the base. Repeated pushes have diminishing returns, so enemies can still close in; Colossi resist.',
     tags: ['Pushes back', 'Splash'],
     family: 'wind',
   },
@@ -208,6 +208,10 @@ interface BuildPanelProps {
   onClose: () => void;
   onPickTurret: (config: TurretConfig) => void;
   onPickAirbase: () => void;
+  onPickRunway: () => void;
+  onPickMiner: () => void;
+  onPickTeleporter: () => void;
+  onPickReceiver: () => void;
   onPickTrap: (trap: TrapKind) => void;
   onPickDefense: (defenseType: DefenseType) => void;
   onPickTerrain: (terrain: EngineeredTerrain) => void;
@@ -215,9 +219,14 @@ interface BuildPanelProps {
   onExplore: () => void;
 }
 
-export function BuildPanel({ snap, onClose, onPickTurret, onPickAirbase, onPickTrap, onPickDefense, onPickTerrain, onOpenWorkshop, onExplore }: BuildPanelProps) {
+export function BuildPanel({ snap, onClose, onPickTurret, onPickAirbase, onPickRunway, onPickMiner, onPickTeleporter, onPickReceiver, onPickTrap, onPickDefense, onPickTerrain, onOpenWorkshop, onExplore }: BuildPanelProps) {
   const credits = snap.credits;
   const airbaseAffordable = credits >= AIRBASE_COST;
+  const runwayAffordable = credits >= RUNWAY_COST;
+  const minerAffordable = credits >= MINER_COST;
+  const teleporterMaxed = snap.teleporterCount >= snap.teleporterMax;
+  const teleporterAffordable = !teleporterMaxed && credits >= snap.nextTeleporterCost;
+  const receiverAffordable = credits >= snap.receiverCost;
   // Air-capable turrets are only offered when the optional aircraft system is enabled.
   const visiblePresets = TURRET_PRESETS.filter((preset) => snap.aircraftEnabled || !WEAPONS[preset.config.weaponId].airSpecialist);
 
@@ -356,7 +365,107 @@ export function BuildPanel({ snap, onClose, onPickTurret, onPickAirbase, onPickT
       </div>
 
       <div className="panel-section">
+        <SectionLabel>Economy</SectionLabel>
+        <p className="field-help">Passive income you have to defend: enemies within 5 grid squares of a miner divert to destroy it.</p>
+        <div className="build-list">
+          <button
+            type="button"
+            className={`build-item miner ${minerAffordable ? '' : 'unaffordable'}`}
+            onClick={onPickMiner}
+            title={minerAffordable ? `Place a Resource Miner (${formatCredits(MINER_COST)})` : `Need ${formatCredits(MINER_COST - credits)} more`}
+          >
+            <span className="build-item-icon amber" aria-hidden="true">⛏</span>
+            <span className="build-item-text">
+              <span className="build-item-title">
+                <b>Resource Miner</b>
+                <em>{formatCredits(MINER_COST)}</em>
+              </span>
+              <span className="build-item-desc">Built on a resource deposit. Extracts £2.0/s into your bank at level 0; upgrade to extract more. Enemies within 5 cells target it.</span>
+              <span className="build-item-tags">
+                <span className="mini-tag">Passive income</span>
+                <span className="mini-tag">Upgradeable</span>
+                <span className="mini-tag">Enemy target</span>
+              </span>
+            </span>
+          </button>
+        </div>
+      </div>
+
+      <div className="panel-section">
+        <SectionLabel>Teleport network</SectionLabel>
+        <p className="field-help">Warp gates pull any ground vehicle that crosses the pad and drop it at a receiver. Gates are stackable up to {snap.teleporterMax}; each costs 1.5× the previous.</p>
+        <div className="build-list">
+          <button
+            type="button"
+            className={`build-item teleporter ${teleporterMaxed ? 'locked' : teleporterAffordable ? '' : 'unaffordable'}`}
+            onClick={onPickTeleporter}
+            disabled={teleporterMaxed}
+            title={
+              teleporterMaxed
+                ? `Teleporter network limit reached (${snap.teleporterMax} gates max)`
+                : teleporterAffordable
+                  ? `Place a Teleporter Gate (${formatCredits(snap.nextTeleporterCost)})`
+                  : `Need ${formatCredits(snap.nextTeleporterCost - credits)} more`
+            }
+          >
+            <span className="build-item-icon violet" aria-hidden="true">◈</span>
+            <span className="build-item-text">
+              <span className="build-item-title">
+                <b>Teleporter Gate</b>
+                <em>{teleporterMaxed ? `Max ${snap.teleporterMax}` : formatCredits(snap.nextTeleporterCost)}</em>
+              </span>
+              <span className="build-item-desc">Drivable warp pad. Any ground vehicle that travels over it is teleported to the gate's linked receiver. Select a gate to choose its receiver.</span>
+              <span className="build-item-tags">
+                <span className="mini-tag">{snap.teleporterCount}/{snap.teleporterMax} gates built</span>
+                <span className="mini-tag">+50% each</span>
+              </span>
+            </span>
+          </button>
+          <button
+            type="button"
+            className={`build-item receiver ${receiverAffordable ? '' : 'unaffordable'}`}
+            onClick={onPickReceiver}
+            title={receiverAffordable ? `Place a Receiver (${formatCredits(snap.receiverCost)})` : `Need ${formatCredits(snap.receiverCost - credits)} more`}
+          >
+            <span className="build-item-icon amber" aria-hidden="true">◎</span>
+            <span className="build-item-text">
+              <span className="build-item-title">
+                <b>Receiver</b>
+                <em>{formatCredits(snap.receiverCost)}</em>
+              </span>
+              <span className="build-item-desc">Exit pad for the warp network. It must keep an open route to the base; vehicles emerge here and resume their assault. New unlinked gates attach automatically.</span>
+              <span className="build-item-tags">
+                <span className="mini-tag">{snap.receiverCount} built</span>
+                <span className="mini-tag">Base access required</span>
+              </span>
+            </span>
+          </button>
+        </div>
+      </div>
+
+      <div className="panel-section">
         <SectionLabel topic="aircraft">Support</SectionLabel>
+        <button
+          type="button"
+          className={`build-item air runway ${runwayAffordable ? '' : 'unaffordable'}`}
+          onClick={onPickRunway}
+          title={runwayAffordable ? `Lay a Runway (${formatCredits(RUNWAY_COST)}) — launches 2 jets, stackable` : `Need ${formatCredits(RUNWAY_COST - credits)} more`}
+        >
+          <span className="build-item-icon amber">
+            <IconAirbase size={20} />
+          </span>
+          <span className="build-item-text">
+            <span className="build-item-title">
+              <b>Runway</b>
+              <em>{formatCredits(RUNWAY_COST)}</em>
+            </span>
+            <span className="build-item-desc">4×2 airstrip. Launches 2 autonomous jets that patrol and engage ground or air targets. Always available and stackable — build multiple runways for a larger airforce.</span>
+            <span className="build-item-tags">
+              <span className="mini-tag">Always available</span>
+              <span className="mini-tag">Stackable</span>
+            </span>
+          </span>
+        </button>
         {snap.aircraftEnabled ? (
           snap.hasAirbase ? (
             <div className="build-item static done">

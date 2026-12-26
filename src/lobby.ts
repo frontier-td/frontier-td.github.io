@@ -141,11 +141,11 @@ export const SERVER_TYPES: readonly ServerTypeOption[] = [
   {
     id: 'community',
     name: 'Community Servers',
-    kicker: 'Open to everyone',
-    blurb: 'Player-hosted battles, custom rules and community modpacks. No premium account required.',
+    kicker: 'Direct connect available',
+    blurb: 'Player-hosted shared-command battles. Host a room or join with a room code. No premium account required.',
     detail:
-      'Community servers are hosted by players and will support server browsing, availability, supported modes, required modpacks and direct connection where supported. Hosting and server browsing are not implemented in this build.',
-    availability: 'Server browser and direct connection are not available in this build.',
+      'Community servers are hosted by players over WebSocket. Host a new shared-command room or join one with a room code: the server is authoritative, and every player controls the shared base, credits and defences together. Server browsing, modpack sync and matchmaking are not implemented yet.',
+    availability: 'Direct connect is available — host a room or join with a room code below.',
   },
   {
     id: 'official',
@@ -192,6 +192,22 @@ export function buildArcadeRules(id: ArcadeGameType, seed?: number, now: Date = 
   const def = arcadeType(id);
   const resolvedSeed = seed ?? (def.dailySeed ? dailySeed(now) : (Date.now() ^ Math.floor(Math.random() * 0xffffffff)) >>> 0);
   return buildRules(`arcade-${def.id}`, `Arcade · ${def.name}`, def.draft, resolvedSeed);
+}
+
+/**
+ * Ruleset for a shared-command multiplayer room. All multiplayer types share the
+ * same base/credits pool in this foundation build; mode-specific objectives
+ * (PvP, teams) will layer their own rules on top later.
+ */
+export function buildMultiplayerRules(mode: MultiplayerMode, seed?: number): GameRules {
+  const def = multiplayerMode(mode);
+  const resolvedSeed = seed ?? ((Date.now() ^ Math.floor(Math.random() * 0xffffffff)) >>> 0);
+  return buildRules(
+    `multiplayer-${def.id}`,
+    `Multiplayer · ${def.name}`,
+    { startingCredits: 900, baseHealth: 2600, totalWaves: 15, aircraftEnabled: false, enemyScaling: 1.05 },
+    resolvedSeed,
+  );
 }
 
 export const SECTION_SCENES: Record<Exclude<LobbySection, 'play'>, LobbyScene> = {

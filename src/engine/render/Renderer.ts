@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { Enemy, FocusOrder, FrameId, SimEvent, SimStatus, Structure, TrapKind, WeaponId } from '../../sim/types';
-import { ENEMIES, WEAPONS } from '../../sim/content';
+import { ENEMIES, MINER_AGGRO_RANGE, WEAPONS } from '../../sim/content';
 import { AMMUNITION, defenseStats, type DefenseType } from '../../sim/arsenal';
 import { bossComponentWorldPos, type Simulation } from '../../sim/simulation';
 import { CHUNK_SIZE, DEPLOY_REVEAL_RADIUS, RESOURCE_INFO, WORLD_PAN_LIMIT } from '../../sim/world';
@@ -11,7 +11,7 @@ import { renderProfile, type GameSettings, type RenderProfile } from '../../sett
 export type EntityTextureKind = 'turretHead' | 'turretBase' | 'enemy' | 'trap';
 
 export interface GhostInfo {
-  tool: 'wall' | 'turret' | 'airbase' | 'base' | 'roadway' | 'trap' | 'defense' | 'terrain';
+  tool: 'wall' | 'turret' | 'airbase' | 'runway' | 'base' | 'roadway' | 'trap' | 'defense' | 'terrain' | 'teleporter' | 'receiver' | 'miner';
   x: number;
   y: number;
   w: number;
@@ -49,6 +49,9 @@ interface StructureView {
   headMat?: THREE.MeshBasicMaterial;
   warning?: THREE.Mesh;
   warningMat?: THREE.MeshBasicMaterial;
+  /** Orange/red low-health caution triangle floating above a damaged structure. */
+  lowHp?: THREE.Mesh;
+  lowHpMat?: THREE.MeshBasicMaterial;
   /** 3×3 cluster of upgrade pips: rows = damage / rate / range, columns = level 1-3. */
   pipGroup?: THREE.Group;
   pips?: { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; row: number; col: number; filled: boolean }[];
@@ -329,7 +332,7 @@ export class Renderer {
 
   // Scene object caches
   private structureViews = new Map<number, StructureView>();
-  private terrainViews = new Map<string, { type: 'water' | 'lava'; group: THREE.Group; edges: THREE.Mesh[]; glow?: THREE.Mesh }>();
+  private terrainViews = new Map<string, { type: 'water' | 'lava'; x: number; y: number; group: THREE.Group; edges: THREE.Mesh[]; glow?: THREE.Mesh; ambient?: THREE.Mesh; sheen?: THREE.Mesh }>();
   private terrainMats!: {
     water: THREE.MeshBasicMaterial;
     lava: THREE.MeshBasicMaterial;
@@ -337,10 +340,16 @@ export class Renderer {
     lavaBank: THREE.MeshBasicMaterial;
     /** Additive pulsing halo drawn over engineered lava cells. */
     lavaGlow: THREE.MeshBasicMaterial;
+    /** Wide soft ambient glow that bleeds heat onto neighbouring ground around lava. */
+    lavaAmbient: THREE.MeshBasicMaterial;
+    /** Additive shimmer layer for engineered water cells. */
+    waterSheen: THREE.MeshBasicMaterial;
     waterTex: THREE.CanvasTexture;
+    waterSheenTex: THREE.CanvasTexture;
     lavaTex: THREE.CanvasTexture;
   };
   private enemyViews = new Map<number, EnemyView>();
+  private emberAccumulator = 0;
   private aircraftViews = new Map<number, THREE.Mesh>();
   private projectileViews = new Map<number, { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial }>();
 
@@ -363,6 +372,11 @@ export class Renderer {
   private ghostPreviewHeadMat: THREE.MeshBasicMaterial;
   private selectionRing: THREE.Mesh;
   private selectionMat: THREE.MeshBasicMaterial;
+  /** Effective operating range drawn for the currently selected tower/structure. */
+  private selectionRange: THREE.LineLoop;
+  private selectionRangeMat: THREE.LineBasicMaterial;
+  private selectionRangeFill: THREE.Mesh;
+  private selectionRangeFillMat: THREE.MeshBasicMaterial;
   private focusRing: THREE.Mesh;
   private focusMat: THREE.MeshBasicMaterial;
   private compRing: THREE.Mesh;
@@ -512,6 +526,23 @@ export class Renderer {
     this.selectionRing.visible = false;
     this.selectionRing.renderOrder = 9;
     this.scene.add(this.selectionRing);
+
+    // Selected tower true-range overlay: crisp ring + faint area fill (drawn under structures).
+    const selectedRangePts: THREE.Vector3[] = [];
+    for (let i = 0; i < 128; i++) {
+      const a = (i / 128) * Math.PI * 2;
+      selectedRangePts.push(new THREE.Vector3(Math.cos(a), Math.sin(a), 0));
+    }
+    this.selectionRangeMat = new THREE.LineBasicMaterial({ color: 0x6fe7ff, transparent: true, opacity: 0.8, blending: THREE.AdditiveBlending, depthTest: false });
+    this.selectionRange = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(selectedRangePts), this.selectionRangeMat);
+    this.selectionRange.visible = false;
+    this.selectionRange.renderOrder = 2;
+    this.scene.add(this.selectionRange);
+    this.selectionRangeFillMat = new THREE.MeshBasicMaterial({ color: 0x6fe7ff, transparent: true, opacity: 0.06, blending: THREE.AdditiveBlending, depthTest: false, depthWrite: false, side: THREE.DoubleSide });
+    this.selectionRangeFill = new THREE.Mesh(new THREE.CircleGeometry(1, 72), this.selectionRangeFillMat);
+    this.selectionRangeFill.visible = false;
+    this.selectionRangeFill.renderOrder = 1;
+    this.scene.add(this.selectionRangeFill);
 
     this.focusMat = new THREE.MeshBasicMaterial({ color: 0xff5a66, transparent: true, opacity: 0.95, blending: THREE.AdditiveBlending, depthTest: false, depthWrite: false });
     this.focusRing = new THREE.Mesh(new THREE.RingGeometry(0.66, 0.72, 40), this.focusMat);
@@ -1015,6 +1046,52 @@ export class Renderer {
       group.position.set(s.x + s.w / 2, s.y + s.h / 2, 0.3);
       return { group, kind: s.kind, baseMat: mat };
     }
+    if (s.kind === 'runway') {
+      const mat = new THREE.MeshBasicMaterial({ map: this.tex.runway, transparent: true, depthTest: false, depthWrite: false });
+      const mesh = new THREE.Mesh(this.plane, mat);
+      mesh.scale.set(s.w, s.h, 1);
+      mesh.renderOrder = 4;
+      group.add(mesh);
+      group.position.set(s.x + s.w / 2, s.y + s.h / 2, 0.3);
+      return { group, kind: s.kind, baseMat: mat };
+    }
+    if (s.kind === 'teleporter' || s.kind === 'receiver') {
+      const isGate = s.kind === 'teleporter';
+      const mat = new THREE.MeshBasicMaterial({ map: isGate ? this.tex.teleporter : this.tex.receiver, transparent: true, depthTest: false, depthWrite: false });
+      const mesh = new THREE.Mesh(this.plane, mat);
+      mesh.scale.set(0.98, 0.98, 1);
+      mesh.renderOrder = 3;
+      group.add(mesh);
+      // Spinning energy ring around the pad; pulses on every teleport transit.
+      const color = isGate ? 0xa678ff : 0xffb648;
+      const fieldMat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.2, blending: THREE.AdditiveBlending, depthTest: false, depthWrite: false, side: THREE.DoubleSide });
+      const fieldRing = new THREE.Mesh(new THREE.RingGeometry(0.41, 0.475, 40), fieldMat);
+      fieldRing.position.z = 0.008;
+      fieldRing.renderOrder = 3;
+      group.add(fieldRing);
+      group.position.set(s.x + 0.5, s.y + 0.5, 0.24);
+      return { group, kind: s.kind, baseMat: mat, fieldRing, fieldMat, pulse: 0, extraMats: [fieldMat] };
+    }
+    if (s.kind === 'miner') {
+      const mat = new THREE.MeshBasicMaterial({ map: this.tex.miner, transparent: true, depthTest: false, depthWrite: false });
+      const mesh = new THREE.Mesh(this.plane, mat);
+      mesh.scale.set(0.98, 0.98, 1);
+      mesh.renderOrder = 4;
+      group.add(mesh);
+      // Rotating drill overlay spins faster at higher extraction levels.
+      const spinMat = new THREE.MeshBasicMaterial({ map: this.tex.minerDrill, transparent: true, opacity: 0.9, depthTest: false, depthWrite: false });
+      const spinMesh = new THREE.Mesh(this.plane, spinMat);
+      spinMesh.position.z = 0.012;
+      spinMesh.renderOrder = 5;
+      group.add(spinMesh);
+      const fieldMat = new THREE.MeshBasicMaterial({ color: 0xffb648, transparent: true, opacity: 0.14, blending: THREE.AdditiveBlending, depthTest: false, depthWrite: false, side: THREE.DoubleSide });
+      const fieldRing = new THREE.Mesh(new THREE.RingGeometry(0.45, 0.5, 40), fieldMat);
+      fieldRing.position.z = -0.004;
+      fieldRing.renderOrder = 3;
+      group.add(fieldRing);
+      group.position.set(s.x + 0.5, s.y + 0.5, 0.26);
+      return { group, kind: s.kind, baseMat: mat, spinMesh, spinMat, fieldRing, fieldMat, extraMats: [spinMat, fieldMat] };
+    }
     if (s.kind === 'roadway') {
       const fallbackTrap =
         s.trapType === 'tar_pit'
@@ -1132,7 +1209,7 @@ export class Renderer {
       }
       let spinMesh2: THREE.Mesh | undefined;
       let spinMat2: THREE.MeshBasicMaterial | undefined;
-      if (overlayTex && type === 'gate') {
+      if (overlayTex && type === 'gate' && !this.lite) {
         // A second counter-rotated arc sheet flickers out of phase, giving the gate a live crackle.
         spinMat2 = new THREE.MeshBasicMaterial({
           map: overlayTex,
@@ -1222,7 +1299,7 @@ export class Renderer {
   private createTerrainMaterials(): Renderer['terrainMats'] {
     const TAU = Math.PI * 2;
     const makeTex = (kind: 'water' | 'lava'): THREE.CanvasTexture => {
-      const size = 64;
+      const size = 128;
       const canvas = document.createElement('canvas');
       canvas.width = size;
       canvas.height = size;
@@ -1241,9 +1318,12 @@ export class Renderer {
               const w3 = Math.sin(TAU * (u * 1 + v * 1 + 0.2 * Math.sin(TAU * v)));
               const ripple = Math.max(0, w1 * 0.5 + w2 * 0.3 + w3 * 0.2);
               const foam = Math.max(0, w1 * 0.6 + w3 * 0.55 - 0.72);
-              r = 6 + ripple * 26 + foam * 175;
-              g = 58 + ripple * 96 + foam * 165;
-              b = 104 + ripple * 110 + foam * 140;
+              // Caustic glints: sharp bright crests riding the wave interference field.
+              const caustic = Math.pow(Math.max(0, w1 * 0.55 + w2 * 0.45), 5);
+              const depth = 0.5 + 0.5 * Math.sin(TAU * (u * 1 - v * 2 + 0.1 * Math.sin(TAU * u)));
+              r = 5 + depth * 12 + ripple * 28 + foam * 168 + caustic * 150;
+              g = 52 + depth * 36 + ripple * 98 + foam * 158 + caustic * 188;
+              b = 98 + depth * 44 + ripple * 112 + foam * 142 + caustic * 170;
             } else {
               // Seamless glowing magma veins flowing between dark basalt crust plates.
               const v1 = Math.sin(TAU * (u * 2 + 0.2 * Math.sin(TAU * (v * 2))));
@@ -1274,19 +1354,40 @@ export class Renderer {
       return tex;
     };
     const waterTex = makeTex('water');
+    const waterSheenTex = waterTex.clone();
+    waterSheenTex.needsUpdate = true;
     const lavaTex = makeTex('lava');
     return {
       waterTex,
+      waterSheenTex,
       lavaTex,
-      water: new THREE.MeshBasicMaterial({ map: waterTex, transparent: true, opacity: 0.96, depthTest: false, depthWrite: false }),
-      lava: new THREE.MeshBasicMaterial({ map: lavaTex, transparent: true, opacity: 0.97, depthTest: false, depthWrite: false }),
-      waterBank: new THREE.MeshBasicMaterial({ color: 0x03131f, transparent: true, opacity: 0.92, depthTest: false, depthWrite: false }),
+      water: new THREE.MeshBasicMaterial({ map: waterTex, transparent: true, opacity: 0.97, depthTest: false, depthWrite: false }),
+      lava: new THREE.MeshBasicMaterial({ map: lavaTex, transparent: true, opacity: 0.98, depthTest: false, depthWrite: false }),
+      waterBank: new THREE.MeshBasicMaterial({ color: 0x052238, transparent: true, opacity: 0.94, depthTest: false, depthWrite: false }),
       lavaBank: new THREE.MeshBasicMaterial({ color: 0x260804, transparent: true, opacity: 0.95, depthTest: false, depthWrite: false }),
+      waterSheen: new THREE.MeshBasicMaterial({
+        map: waterSheenTex,
+        color: 0x8eeaff,
+        transparent: true,
+        opacity: 0.22,
+        blending: THREE.AdditiveBlending,
+        depthTest: false,
+        depthWrite: false,
+      }),
       lavaGlow: new THREE.MeshBasicMaterial({
         map: this.tex.glow,
         color: 0xff6a1f,
         transparent: true,
         opacity: 0.42,
+        blending: THREE.AdditiveBlending,
+        depthTest: false,
+        depthWrite: false,
+      }),
+      lavaAmbient: new THREE.MeshBasicMaterial({
+        map: this.tex.glow,
+        color: 0xff4d14,
+        transparent: true,
+        opacity: 0.18,
         blending: THREE.AdditiveBlending,
         depthTest: false,
         depthWrite: false,
@@ -1299,23 +1400,39 @@ export class Renderer {
    * Adjacent cells of the same type hide their shared edge, so connected placements read as a river,
    * while a dark bank line is drawn only where the channel meets another terrain type or open ground.
    */
-  private syncTerrain(sim: Simulation, time: number): void {
+  private syncTerrain(sim: Simulation, time: number, dt: number): void {
     const mats = this.terrainMats;
+    const env = this.profile.environmentLevel;
     // Flow the seamless textures; all cells share one map per terrain type so motion is continuous across cells.
     mats.waterTex.offset.set((time * 0.045) % 1, (time * 0.022) % 1);
+    mats.waterSheenTex.offset.set((0.37 - time * 0.031) % 1, (0.21 + time * 0.018) % 1);
     mats.lavaTex.offset.set((-time * 0.026) % 1, (time * 0.018) % 1);
+    mats.waterSheen.opacity = env > 0 ? 0.2 + 0.075 * Math.sin(time * 2.3) + 0.03 * Math.sin(time * 5.1) : 0;
     // Pulsing heat shimmer for lava channels: shared material opacity plus gentle per-cell breathing.
-    mats.lavaGlow.opacity = 0.38 + 0.14 * Math.sin(time * 3.2) + 0.05 * Math.sin(time * 7.9);
+    mats.lavaGlow.opacity = 0.36 + 0.14 * Math.sin(time * 3.2) + 0.05 * Math.sin(time * 7.9);
+    mats.lavaAmbient.opacity = (env >= 1 ? 0.2 : 0.15) + 0.07 * Math.sin(time * 1.7 + 0.8) + 0.025 * Math.sin(time * 4.3);
     const seen = new Set<string>();
+    const embersEnabled = !this.lite && env >= 1 && this.profile.effectsEnabled && this.profile.particleDensity > 0.5;
+    const lavaCells: Array<[number, number]> = [];
     for (const [key, type] of sim.terrainBlocks) {
       seen.add(key);
-      const [x, y] = key.split(',').map(Number);
       let v = this.terrainViews.get(key);
       if (v && v.type !== type) {
         this.scene.remove(v.group);
         this.terrainViews.delete(key);
         v = undefined;
       }
+      let x: number;
+      let y: number;
+      if (v) {
+        x = v.x;
+        y = v.y;
+      } else {
+        const comma = key.indexOf(',');
+        x = Number(key.slice(0, comma));
+        y = Number(key.slice(comma + 1));
+      }
+      if (embersEnabled && type === 'lava') lavaCells.push([x, y]);
       if (!v) {
         const group = new THREE.Group();
         const tile = new THREE.Mesh(this.plane, type === 'lava' ? mats.lava : mats.water);
@@ -1324,13 +1441,29 @@ export class Renderer {
         tile.renderOrder = 2;
         group.add(tile);
         let glow: THREE.Mesh | undefined;
+        let ambient: THREE.Mesh | undefined;
+        let sheen: THREE.Mesh | undefined;
         if (type === 'lava') {
-          // Hot additive halo bleeding beyond the tile so lava blocks read as glowing surfaces.
+          // Wide soft ambient bloom (desktop/high environment) bleeds heat beyond the cell; a tighter hot halo sits over the tile.
+          if (!this.lite && env > 0) {
+            ambient = new THREE.Mesh(this.plane, mats.lavaAmbient);
+            ambient.position.z = 0.16;
+            ambient.scale.set(2.05, 2.05, 1);
+            ambient.renderOrder = 1;
+            group.add(ambient);
+          }
           glow = new THREE.Mesh(this.plane, mats.lavaGlow);
           glow.position.z = 0.175;
           glow.scale.set(1.34, 1.34, 1);
           glow.renderOrder = 3;
           group.add(glow);
+        } else if (!this.lite && env > 0) {
+          // Additive shimmer glints make water read as a living surface (rich FX skipped on lite/mobile devices).
+          sheen = new THREE.Mesh(this.plane, mats.waterSheen);
+          sheen.position.z = 0.174;
+          sheen.scale.set(1, 1, 1);
+          sheen.renderOrder = 3;
+          group.add(sheen);
         }
         const edges: THREE.Mesh[] = [];
         const bankMat = type === 'lava' ? mats.lavaBank : mats.waterBank;
@@ -1347,13 +1480,17 @@ export class Renderer {
           group.add(edge);
         }
         this.scene.add(group);
-        v = { type, group, edges, glow };
+        v = { type, x, y, group, edges, glow, ambient, sheen };
         this.terrainViews.set(key, v);
       }
       v.group.position.set(x + 0.5, y + 0.5, 0);
       if (v.glow) {
         const gs = 1.36 + 0.06 * Math.sin(time * 2.6 + x * 0.9 + y * 0.7);
         v.glow.scale.set(gs, gs, 1);
+      }
+      if (v.ambient) {
+        const as = 2.06 + 0.13 * Math.sin(time * 1.6 + x * 0.55 + y * 0.65);
+        v.ambient.scale.set(as, as, 1);
       }
       // Draw banks only along edges that border a different terrain type or open ground.
       const same = (nx: number, ny: number): boolean => sim.terrainBlocks.get(cellKeyFor(nx, ny)) === type;
@@ -1366,6 +1503,31 @@ export class Renderer {
       if (seen.has(key)) continue;
       this.scene.remove(v.group);
       this.terrainViews.delete(key);
+    }
+    // High-environment embers: a slow trickle of glowing sparks rising from lava cells.
+    if (embersEnabled && lavaCells.length > 0) {
+      const rate = 2.4 + Math.min(6, lavaCells.length * 0.22);
+      this.emberAccumulator = Math.min(3, this.emberAccumulator + dt * rate);
+      while (this.emberAccumulator >= 1) {
+        this.emberAccumulator -= 1;
+        const [lx, ly] = lavaCells[Math.floor(Math.random() * lavaCells.length)];
+        const ex = lx + 0.12 + Math.random() * 0.76;
+        const ey = ly + 0.12 + Math.random() * 0.76;
+        const warm = Math.random() < 0.35 ? 0xffd166 : Math.random() < 0.6 ? 0xff8a3c : 0xff5a1f;
+        this.spawnParticle(
+          ex,
+          ey,
+          new THREE.Color(warm),
+          (Math.random() - 0.5) * 0.35,
+          0.25 + Math.random() * 0.45,
+          0.75 + Math.random() * 0.75,
+          0.05 + Math.random() * 0.045,
+          0.012,
+          0.25,
+        );
+      }
+    } else {
+      this.emberAccumulator = 0;
     }
   }
 
@@ -1413,6 +1575,40 @@ export class Renderer {
         // Fades while re-arming after a snap, so players can see which traps are live.
         view.baseMat.opacity = s.cooldown > 0 ? 0.32 : 0.96;
         view.baseMat.color.setHex(s.cooldown > 0 ? 0x7d8a93 : 0xffffff);
+      }
+      if (s.kind === 'runway' && view.baseMat) {
+        // Damaged runways shift warmer like walls so low-health markers read at a glance.
+        const ratio = s.maxHp > 0 ? Math.max(0, Math.min(1, s.hp / s.maxHp)) : 0;
+        view.baseMat.color.setRGB(1, 0.55 + 0.45 * ratio, 0.5 + 0.5 * ratio);
+      }
+      if (s.kind === 'teleporter' || s.kind === 'receiver') {
+        const isGate = s.kind === 'teleporter';
+        const pulse = 0.5 + 0.5 * Math.sin(time * 2.8 + s.id * 1.2);
+        const fired = view.pulse ?? 0;
+        if (view.baseMat) view.baseMat.opacity = Math.min(1, 0.9 + 0.08 * pulse + fired * 0.12);
+        if (view.fieldRing && view.fieldMat) {
+          view.fieldRing.rotation.z = time * (isGate ? 0.55 : -0.32) + s.id;
+          const sc = 1 + 0.035 * Math.sin(time * 3 + s.id) + fired * 0.1;
+          view.fieldRing.scale.set(sc, sc, 1);
+          view.fieldMat.opacity = Math.min(1, 0.18 + 0.16 * pulse + fired * 0.32);
+        }
+        view.pulse = Math.max(0, fired - dt * 2.2);
+      }
+      if (s.kind === 'miner') {
+        const lvl = s.level ?? 0;
+        if (view.spinMesh && view.spinMat) {
+          view.spinMesh.rotation.z = time * (1.5 + lvl * 0.4);
+          view.spinMat.opacity = 0.8 + 0.16 * Math.sin(time * 4.3 + s.id);
+          const ss = 0.94 + lvl * 0.018;
+          view.spinMesh.scale.set(ss, ss, 1);
+        }
+        if (view.baseMat) view.baseMat.opacity = 0.93 + 0.05 * Math.sin(time * 2.3 + s.id);
+        if (view.fieldRing && view.fieldMat) {
+          view.fieldRing.rotation.z = time * 0.25;
+          const sc = 1 + 0.025 * Math.sin(time * 2.8 + s.id) + lvl * 0.02;
+          view.fieldRing.scale.set(sc, sc, 1);
+          view.fieldMat.opacity = 0.1 + 0.06 * Math.sin(time * 2.4 + s.id) + lvl * 0.02;
+        }
       }
       if (s.kind === 'wall' && view.baseMat) {
         // Show structural wear: undamaged walls stay steel-blue, damaged walls shift toward hot orange.
@@ -1551,6 +1747,35 @@ export class Renderer {
           view.warning.visible = false;
         }
       }
+      // Low-health caution marker: any damaged structure at or below 35% health gets a floating orange triangle
+      // (red-orange and faster-pulsing in the critical <15% range). Select the structure to repair it if affordable.
+      const hpRatio = s.maxHp > 0 ? s.hp / s.maxHp : 1;
+      const showLowHp = sim.status === 'playing' && !sim.deploying && s.kind !== 'roadway' && hpRatio > 0 && hpRatio <= 0.35;
+      if (showLowHp) {
+        if (!view.lowHp) {
+          const lowMat = new THREE.MeshBasicMaterial({ map: this.tex.warning, transparent: true, depthTest: false, depthWrite: false });
+          const lowMesh = new THREE.Mesh(this.plane, lowMat);
+          lowMesh.renderOrder = 9;
+          this.scene.add(lowMesh);
+          view.lowHp = lowMesh;
+          view.lowHpMat = lowMat;
+        }
+        const critical = hpRatio <= 0.15;
+        const bob = 0.055 * Math.sin(time * (critical ? 7 : 4.2) + s.id * 1.3);
+        const cx = s.x + s.w / 2;
+        const cy = s.w > 1 || s.h > 1 ? s.y + s.h + 0.34 + bob : s.y + 0.5 + 0.95 + bob;
+        view.lowHp.visible = true;
+        view.lowHp.position.set(cx, cy, 0.9);
+        const pulse = Math.sin(time * (critical ? 8 : 4.6) + s.id * 0.7);
+        const size = (critical ? 0.34 : 0.29) + 0.04 * pulse;
+        view.lowHp.scale.set(size, size, 1);
+        if (view.lowHpMat) {
+          view.lowHpMat.color.setHex(critical ? 0xff5a2c : 0xffa53a);
+          view.lowHpMat.opacity = 0.8 + 0.2 * pulse;
+        }
+      } else if (view.lowHp) {
+        view.lowHp.visible = false;
+      }
     }
     for (const [id, view] of this.structureViews) {
       if (!sim.structures.has(id)) {
@@ -1570,6 +1795,10 @@ export class Renderer {
         if (view.warning) {
           this.scene.remove(view.warning);
           view.warningMat?.dispose();
+        }
+        if (view.lowHp) {
+          this.scene.remove(view.lowHp);
+          view.lowHpMat?.dispose();
         }
         this.structureViews.delete(id);
       }
@@ -1608,9 +1837,46 @@ export class Renderer {
     v.comps.clear();
   }
 
+  /**
+   * Hard cap on enemy sprites drawn at once. The simulation still runs every
+   * enemy (hundreds can be active); excess units off-screen are simply skipped
+   * and appear as soon as they enter the view or nearer units die.
+   */
+  private enemyDrawLimit(): number {
+    const detail = this.settings.enemyDetail;
+    const base = detail === 'low' ? 110 : detail === 'high' ? 240 : 180;
+    return this.lite ? Math.min(base, 90) : base;
+  }
+
+  /** Picks which living enemies to draw: bosses/focus first, then visible enemies closest to the camera. */
+  private drawableEnemies(sim: Simulation): Enemy[] {
+    const alive: Enemy[] = [];
+    for (const e of sim.enemies.values()) if (e.alive) alive.push(e);
+    const limit = this.enemyDrawLimit();
+    if (alive.length <= limit) return alive;
+    const vw = this.halfW / Math.max(0.05, this.camZoom) + 1.5;
+    const vh = this.halfH / Math.max(0.05, this.camZoom) + 1.5;
+    const cx = this.camX;
+    const cy = this.camY;
+    const focusId = sim.focus?.enemyId ?? -1;
+    const scored = alive.map((e) => {
+      const dx = Math.abs(e.x - cx);
+      const dy = Math.abs(e.y - cy);
+      const onScreen = dx <= vw && dy <= vh;
+      const dist = Math.hypot(dx, dy);
+      const priority = e.boss || e.id === focusId ? 0 : onScreen ? 1 : 2;
+      return { e, priority, dist };
+    });
+    scored.sort((a, b) => a.priority - b.priority || a.dist - b.dist);
+    return scored.slice(0, limit).map((s) => s.e);
+  }
+
   private syncEnemies(sim: Simulation, dt: number, time: number): void {
-    for (const e of sim.enemies.values()) {
+    const drawn = this.drawableEnemies(sim);
+    const drawnIds = new Set<number>();
+    for (const e of drawn) {
       if (!e.alive) continue;
+      drawnIds.add(e.id);
       let v = this.enemyViews.get(e.id);
       if (!v) {
         v = this.createEnemyView(e);
@@ -1685,7 +1951,7 @@ export class Renderer {
       }
     }
     for (const [id, v] of this.enemyViews) {
-      if (!sim.enemies.has(id)) {
+      if (!drawnIds.has(id)) {
         this.removeEnemyView(v);
         this.enemyViews.delete(id);
       }
@@ -1696,9 +1962,10 @@ export class Renderer {
     const seen = new Set<number>();
     for (const a of sim.playerAircraft) {
       seen.add(a.id);
+      const isJet = a.kind === 'jet';
       let mesh = this.aircraftViews.get(a.id);
       if (!mesh) {
-        const mat = new THREE.MeshBasicMaterial({ map: this.tex.playerAircraft, transparent: true, depthTest: false, depthWrite: false });
+        const mat = new THREE.MeshBasicMaterial({ map: isJet ? this.tex.jetFighter : this.tex.playerAircraft, transparent: true, depthTest: false, depthWrite: false });
         mesh = new THREE.Mesh(this.plane, mat);
         mesh.renderOrder = 6;
         this.scene.add(mesh);
@@ -1706,7 +1973,8 @@ export class Renderer {
       }
       mesh.position.set(a.x, a.y, 0.66);
       mesh.rotation.z = a.angle;
-      mesh.scale.set(1.22, 1.22, 1);
+      const scale = isJet ? 1.5 : 1.22;
+      mesh.scale.set(scale, scale, 1);
     }
     for (const [id, mesh] of this.aircraftViews) {
       if (!seen.has(id)) {
@@ -1827,11 +2095,23 @@ export class Renderer {
           this.ghostPreviewHead.visible = true;
           this.ghostPreviewHead.position.set(ghost.cx, ghost.cy, 0.81);
           this.ghostPreviewHead.scale.set(1.14, 1.14, 1);
-        } else if (ghost.tool === 'airbase') {
-          setTex(this.ghostPreviewBaseMat, this.tex.airbase);
+        } else if (ghost.tool === 'airbase' || ghost.tool === 'runway') {
+          setTex(this.ghostPreviewBaseMat, ghost.tool === 'runway' ? this.tex.runway : this.tex.airbase);
           this.ghostPreviewBase.visible = true;
           this.ghostPreviewBase.position.set(ghost.cx, ghost.cy, 0.8);
           this.ghostPreviewBase.scale.set(ghost.w, ghost.h, 1);
+        } else if (ghost.tool === 'teleporter' || ghost.tool === 'receiver') {
+          setTex(this.ghostPreviewBaseMat, ghost.tool === 'teleporter' ? this.tex.teleporter : this.tex.receiver);
+          this.ghostPreviewBaseMat.color.setHex(ghost.valid ? 0xffffff : 0xff7b8a);
+          this.ghostPreviewBase.visible = true;
+          this.ghostPreviewBase.position.set(ghost.cx, ghost.cy, 0.8);
+          this.ghostPreviewBase.scale.set(0.98, 0.98, 1);
+        } else if (ghost.tool === 'miner') {
+          setTex(this.ghostPreviewBaseMat, this.tex.miner);
+          this.ghostPreviewBaseMat.color.setHex(ghost.valid ? 0xffffff : 0xff7b8a);
+          this.ghostPreviewBase.visible = true;
+          this.ghostPreviewBase.position.set(ghost.cx, ghost.cy, 0.8);
+          this.ghostPreviewBase.scale.set(0.98, 0.98, 1);
         } else if (ghost.tool === 'wall') {
           setTex(this.ghostPreviewBaseMat, this.tex.wall);
           this.ghostPreviewBase.visible = true;
@@ -1942,6 +2222,42 @@ export class Renderer {
           this.selectionMat.color.setHex(sel.kind === 'deposit' ? 0x6fe7ff : 0xffb547);
         }
       }
+    }
+
+    // Selected structure true operating range (effective range incl. upgrades, ammo and interference).
+    let selectedRange: { x: number; y: number; radius: number; color: number } | null = null;
+    if (sel && sel.kind === 'structure') {
+      const st = sim.structures.get(Number(sel.id));
+      if (st) {
+        if (st.kind === 'turret') {
+          const color = st.config.frameId === 'bastion' ? 0xffb648 : st.config.frameId === 'aegis' ? 0x9f8cff : 0x5fe3ff;
+          selectedRange = { x: st.x + 0.5, y: st.y + 0.5, radius: sim.getTurretStats(st).range, color };
+        } else if (st.kind === 'wall' && st.mount) {
+          const color = st.mount.config.frameId === 'bastion' ? 0xffb648 : st.mount.config.frameId === 'aegis' ? 0x9f8cff : 0x5fe3ff;
+          selectedRange = { x: st.x + 0.5, y: st.y + 0.5, radius: sim.getTurretStats(st.mount).range, color };
+        } else if (st.kind === 'defense') {
+          const defType = st.defenseType as DefenseType;
+          const color = defType === 'radiation' ? 0xb9ff5c : defType === 'blades' ? 0xdbe8f2 : defType === 'push' ? 0x6fe7ff : defType === 'gate' ? 0x8fdcff : 0xa06bff;
+          selectedRange = { x: st.x + 0.5, y: st.y + 0.5, radius: defenseStats(defType, st.upgrades ?? {}).radius, color };
+        } else if (st.kind === 'miner') {
+          selectedRange = { x: st.x + 0.5, y: st.y + 0.5, radius: MINER_AGGRO_RANGE, color: 0xffb648 };
+        }
+      }
+    }
+    if (selectedRange && selectedRange.radius > 0) {
+      this.selectionRange.visible = true;
+      this.selectionRange.position.set(selectedRange.x, selectedRange.y, 0.36);
+      this.selectionRange.scale.set(selectedRange.radius, selectedRange.radius, 1);
+      this.selectionRangeMat.color.setHex(selectedRange.color);
+      this.selectionRangeMat.opacity = 0.82 + 0.12 * Math.sin(time * 3.2);
+      this.selectionRangeFill.visible = true;
+      this.selectionRangeFill.position.set(selectedRange.x, selectedRange.y, 0.34);
+      this.selectionRangeFill.scale.set(selectedRange.radius, selectedRange.radius, 1);
+      this.selectionRangeFillMat.color.setHex(selectedRange.color);
+      this.selectionRangeFillMat.opacity = 0.05 + 0.015 * Math.sin(time * 3.2);
+    } else {
+      this.selectionRange.visible = false;
+      this.selectionRangeFill.visible = false;
     }
 
     // Focus order marker
@@ -2205,7 +2521,7 @@ export class Renderer {
       this.shadowMesh.setMatrixAt(n++, d.matrix);
     };
     for (const s of sim.structures.values()) {
-      if (s.kind === 'base' || s.kind === 'airbase') add(s.x + s.w / 2, s.y + s.h / 2 - 0.1, s.w * 1.18, s.h * 1.14);
+      if (s.kind === 'base' || s.kind === 'airbase' || s.kind === 'runway') add(s.x + s.w / 2, s.y + s.h / 2 - 0.1, s.w * 1.18, s.h * 1.14);
       else if (s.kind === 'wall') add(s.x + 0.5, s.y + 0.42, 1.08);
       else if (s.kind === 'turret') add(s.x + 0.5, s.y + 0.42, 1.04);
       else add(s.x + 0.5, s.y + 0.5, 0.86);
@@ -2353,6 +2669,24 @@ export class Renderer {
         this.spawnRing(ev.x, ev.y, 0x9ff5e3, 0.25, ev.boss ? 2.6 : 1.2, 0.34, 0.9);
         this.shake = Math.max(this.shake, ev.boss ? 0.45 : 0.14);
         break;
+      case 'teleport': {
+        const fromView = this.structureViews.get(ev.teleporterId);
+        const toView = this.structureViews.get(ev.receiverId);
+        if (fromView) fromView.pulse = 1;
+        if (toView) toView.pulse = 1;
+        this.addBeam(ev.fromX, ev.fromY, ev.toX, ev.toY, '#c9b2ff', 0.22, 0.9);
+        this.spawnRing(ev.fromX, ev.fromY, 0xb388ff, 0.24, 0.85, 0.45, 0.9);
+        this.spawnRing(ev.toX, ev.toY, 0xffc45c, 0.24, 0.85, 0.5, 0.9);
+        if (this.profile.effectsEnabled && this.profile.particleDensity > 0) {
+          for (let i = 0; i < 3; i++) {
+            const a = Math.random() * Math.PI * 2;
+            this.spawnParticle(ev.fromX + Math.cos(a) * 0.3, ev.fromY + Math.sin(a) * 0.3, new THREE.Color(0xc5a6ff), -Math.cos(a) * 0.9, -Math.sin(a) * 0.9, 0.32, 0.22, 0.04, 2.2);
+            const b = Math.random() * Math.PI * 2;
+            this.spawnParticle(ev.toX + Math.cos(b) * 0.3, ev.toY + Math.sin(b) * 0.3, new THREE.Color(0xffcf7a), Math.cos(b) * 0.9, Math.sin(b) * 0.9, 0.34, 0.22, 0.04, 2.0);
+          }
+        }
+        break;
+      }
       case 'trapTrigger':
         if (ev.trapType === 'magnet_mine') {
           this.spawnExplosion(ev.x, ev.y, 2.3, 'explosion');
@@ -2456,7 +2790,7 @@ export class Renderer {
     const worldTime = env >= 1 ? time : env > 0 ? time * 0.35 : 0;
     this.syncChunks(sim, worldTime, lineWidth);
     this.syncStructures(sim, safeDt, time);
-    this.syncTerrain(sim, time);
+    this.syncTerrain(sim, time, safeDt);
     // Low enemy detail updates visual transforms every other frame; the simulation stays at full rate.
     const enemyMod = this.profile.enemySyncModulo;
     this.enemySyncCounter = (this.enemySyncCounter + 1) % Math.max(1, enemyMod);
@@ -2473,6 +2807,7 @@ export class Renderer {
     (this.glowMesh.material as THREE.MeshBasicMaterial).opacity =
       env >= 1 ? 0.48 + 0.16 * Math.sin(time * 2.2) : env > 0 ? 0.45 + 0.05 * Math.sin(time * 1.1) : 0.44;
 
+    if (!this.settings.screenShake || this.settings.reducedMotion) this.shake = 0;
     let sx = 0;
     let sy = 0;
     if (this.shake > 0.002) {
@@ -2504,6 +2839,10 @@ export class Renderer {
         this.scene.remove(v.warning);
         v.warningMat?.dispose();
       }
+      if (v.lowHp) {
+        this.scene.remove(v.lowHp);
+        v.lowHpMat?.dispose();
+      }
     }
     this.structureViews.clear();
     for (const v of this.terrainViews.values()) this.scene.remove(v.group);
@@ -2516,6 +2855,9 @@ export class Renderer {
       this.terrainMats.waterBank.dispose();
       this.terrainMats.lavaBank.dispose();
       this.terrainMats.lavaGlow.dispose();
+      this.terrainMats.lavaAmbient.dispose();
+      this.terrainMats.waterSheen.dispose();
+      this.terrainMats.waterSheenTex.dispose();
     }
     for (const m of this.aircraftViews.values()) {
       this.scene.remove(m);
@@ -2548,6 +2890,10 @@ export class Renderer {
     this.ghostBaseMat.dispose();
     this.ghostPreviewBaseMat.dispose();
     this.ghostPreviewHeadMat.dispose();
+    this.selectionRange.geometry.dispose();
+    this.selectionRangeMat.dispose();
+    this.selectionRangeFill.geometry.dispose();
+    this.selectionRangeFillMat.dispose();
     for (const t of this.tex.all) t.dispose();
     this.plane.dispose();
     this.barGeo.dispose();

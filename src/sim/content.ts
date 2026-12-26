@@ -201,8 +201,59 @@ export const AIRBASE_H = Number(airbaseDef?.h ?? 3);
 export const AIRCRAFT_COST = Number(aircraftDef?.cost ?? 160);
 export const AIRCRAFT_CAPACITY = Number(aircraftDef?.capacity ?? 3);
 export const AIRCRAFT_UPKEEP = Number(aircraftDef?.upkeep ?? 5);
+// Player-owned airfield runway + jets: always available, independent of the optional enemy-aircraft rule.
+export const RUNWAY_COST = 220;
+export const RUNWAY_HP = 360;
+export const RUNWAY_W = 4;
+export const RUNWAY_H = 2;
+export const RUNWAY_JETS = 2;
+export const JET_DAMAGE = 14;
+export const JET_ATTACK_INTERVAL = 0.18;
+export const JET_SPEED = 7.4;
+export const JET_STANDOFF = 2.6;
+export const JET_RANGE = 3.9;
+export const JET_SCAN_RANGE = 15;
+// Teleporter network: drivable entry gates + receivers. Every gate costs 1.5× the previous, max 5 per world.
+export const TELEPORT_COST = 320;
+export const TELEPORT_COST_GROWTH = 1.5;
+export const TELEPORT_MAX = 5;
+export const TELEPORT_HP = 260;
+export const RECEIVER_COST = 180;
+export const RECEIVER_HP = 200;
+/** Very expensive one-time upgrade on a gate: per-vehicle-type destination rules. */
+export const TELEPORT_SMART_COST = 800;
+/** Seconds a vehicle cannot be teleported again after arriving (prevents instantaneous loops). */
+export const TELEPORT_COOLDOWN = 2.2;
+
+/** Price of the next teleporter gate when `count` gates already exist (0-indexed: 320, 480, 720, 1080, 1620). */
+export function teleporterCost(count: number): number {
+  const n = Math.max(0, Math.min(TELEPORT_MAX, Math.floor(Number.isFinite(count) ? count : 0)));
+  return Math.round(TELEPORT_COST * Math.pow(TELEPORT_COST_GROWTH, n));
+}
 export const MAX_UPGRADE_LEVEL = 3;
 export const SELL_REFUND = 0.5;
+// Resource miners: passive, upgradable income built on resource deposits. Enemies within 5 cells target them.
+export const MINER_COST = 200;
+export const MINER_HP = 220;
+export const MINER_MAX_LEVEL = 4;
+export const MINER_BASE_RATE = 2;
+export const MINER_RATE_PER_LEVEL = 0.8;
+export const MINER_AGGRO_RANGE = 5;
+export const MINER_ATTACK_RANGE = 1.25;
+export const MINER_UPGRADE_COSTS: readonly number[] = [160, 280, 480, 800];
+
+/** Credits per second extracted by a miner at the given upgrade level (0 = base). */
+export function minerYieldPerSec(level: number): number {
+  const lv = Math.max(0, Math.min(MINER_MAX_LEVEL, Math.floor(Number.isFinite(level) ? level : 0)));
+  return Math.round((MINER_BASE_RATE + lv * MINER_RATE_PER_LEVEL) * 100) / 100;
+}
+
+/** Cost of the next miner upgrade, or null at max level. */
+export function minerUpgradeCost(level: number): number | null {
+  const lv = Math.max(0, Math.floor(Number.isFinite(level) ? level : 0));
+  if (lv >= MINER_MAX_LEVEL) return null;
+  return MINER_UPGRADE_COSTS[lv] ?? null;
+}
 
 export const LAVA_COAT_DPS = Number(lavaParams.dps ?? 16);
 export const LAVA_COAT_DURATION = Number(lavaParams.duration ?? 5);
@@ -489,12 +540,14 @@ export function waveScaling(wave: number, rules: GameRules): { hp: number; bossH
 /** Deterministic roster for a wave (used both for spawning and for the UI preview). */
 export function planWave(wave: number, rules: GameRules): WavePreview {
   const counts: Partial<Record<EnemyType, number>> = {};
-  counts.scout = Math.min(40, 5 + Math.round(wave * 1.2));
-  if (wave >= 2) counts.swarm = Math.min(30, Math.round((wave - 1) * 2.2));
-  if (wave >= 2) counts.saboteur = Math.min(8, 1 + Math.floor((wave - 2) / 2));
-  if (wave >= 3) counts.tank = Math.min(8, 1 + Math.floor((wave - 3) / 3));
-  if (wave >= 4) counts.siege = Math.min(8, Math.floor((wave + 1) / 4));
-  if (rules.aircraftEnabled && wave >= 3) counts.bomber = Math.min(6, 1 + Math.floor((wave - 3) / 3));
+  // Total enemy count grows without an upper cap: the renderer/simulation draw and
+  // active-spawn limits decide how many are shown at once, never the wave plan.
+  counts.scout = 5 + Math.round(wave * 1.2);
+  if (wave >= 2) counts.swarm = Math.round((wave - 1) * 2.2);
+  if (wave >= 2) counts.saboteur = 1 + Math.floor((wave - 2) / 2);
+  if (wave >= 3) counts.tank = 1 + Math.floor((wave - 3) / 3);
+  if (wave >= 4) counts.siege = Math.floor((wave + 1) / 4);
+  if (rules.aircraftEnabled && wave >= 3) counts.bomber = 1 + Math.floor((wave - 3) / 3);
   const boss = wave % 5 === 0;
   if (boss) {
     // Boss waves are about the Colossus: trim its escort so the player can focus fire and breathe between waves.

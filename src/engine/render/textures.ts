@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { EnemyType, FrameId, WeaponId } from '../../sim/types';
 import type { DefenseType } from '../../sim/arsenal';
-import { drawTurretBase, drawTurretHead, drawWallMount } from './towerArt';
+import { drawJetFighter, drawMiner, drawMinerDrill, drawReceiverPad, drawRunway, drawTeleporterPad, drawTurretBase, drawTurretHead, drawWallMount } from './towerArt';
 import { drawDefenseBase, drawDefenseHead, drawDefenseOverlay, drawBladeArm } from './defenseArt';
 
 // All battlefield artwork is generated procedurally into canvases at startup.
@@ -1050,6 +1050,12 @@ export interface SpriteTextures {
   defenseOverlays: Partial<Record<DefenseType, THREE.Texture>>;
   bladeArm: THREE.Texture;
   wallMount: THREE.Texture;
+  runway: THREE.Texture;
+  jetFighter: THREE.Texture;
+  teleporter: THREE.Texture;
+  receiver: THREE.Texture;
+  miner: THREE.Texture;
+  minerDrill: THREE.Texture;
   enemies: Record<EnemyType, THREE.Texture>;
   playerAircraft: THREE.Texture;
   bossComponents: Record<string, THREE.Texture>;
@@ -1136,6 +1142,12 @@ export function createTextures(): SpriteTextures {
   };
   const bladeArm = canvasTex(256, 64, (c, w, h) => drawBladeArm(c, w, h));
   const wallMount = canvasTex(128, 128, drawWallMount);
+  const runway = canvasTex(512, 256, drawRunway);
+  const jetFighter = canvasTex(128, 128, drawJetFighter);
+  const teleporter = canvasTex(128, 128, drawTeleporterPad);
+  const receiver = canvasTex(128, 128, drawReceiverPad);
+  const miner = canvasTex(128, 128, drawMiner);
+  const minerDrill = canvasTex(128, 128, drawMinerDrill);
   const enemies: Record<EnemyType, THREE.Texture> = {
     scout: canvasTex(128, 128, drawScout),
     swarm: canvasTex(128, 128, drawSwarm),
@@ -1174,8 +1186,14 @@ export function createTextures(): SpriteTextures {
     ...Object.values(defenseOverlays),
     bladeArm,
     wallMount,
+    runway,
+    jetFighter,
+    teleporter,
+    receiver,
+    miner,
+    minerDrill,
     ...Object.values(enemies),
     ...Object.values(bossComponents),
   ];
-  return { rock, crystal, wall, base, airbase, gate, warning, pipFilled, pipEmpty, sawBlade, roadway, tarpit, caltrops, magnetMine, glow, turretBases, turretHeads, defenseBases, defenseHeads, defenseOverlays, bladeArm, wallMount, enemies, playerAircraft, bossComponents, all };
+  return { rock, crystal, wall, base, airbase, gate, warning, pipFilled, pipEmpty, sawBlade, roadway, tarpit, caltrops, magnetMine, glow, turretBases, turretHeads, defenseBases, defenseHeads, defenseOverlays, bladeArm, wallMount, runway, jetFighter, teleporter, receiver, miner, minerDrill, enemies, playerAircraft, bossComponents, all };
 }

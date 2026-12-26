@@ -20,6 +20,7 @@ describe('settings state', () => {
     expect(SETTINGS_DEFAULTS.sound).toBe(true);
     expect(SETTINGS_DEFAULTS.backgroundEffects).toBe(true);
     expect(SETTINGS_DEFAULTS.reducedMotion).toBe(false);
+    expect(SETTINGS_DEFAULTS.screenShake).toBe(true);
   });
 
   it('applies presets without overwriting audio or interface preferences', () => {
@@ -67,6 +68,7 @@ describe('settings state', () => {
       damageNumbers: 'nope',
       tutorialTips: false,
       reducedMotion: true,
+      screenShake: false,
     });
     expect(sanitized.renderScale).toBe(100);
     expect(sanitized.textureQuality).toBe('medium');
@@ -78,6 +80,7 @@ describe('settings state', () => {
     expect(sanitized.damageNumbers).toBe(true);
     expect(sanitized.tutorialTips).toBe(false);
     expect(sanitized.reducedMotion).toBe(true);
+    expect(sanitized.screenShake).toBe(false);
     // Values no longer match High, so the stored preset must not claim to be High.
     expect(sanitized.preset).toBe('custom');
   });

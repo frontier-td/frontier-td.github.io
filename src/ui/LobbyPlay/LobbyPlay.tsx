@@ -7,6 +7,7 @@ import {
   UPCOMING_ARCADE,
   arcadeType,
   buildArcadeRules,
+  buildMultiplayerRules,
   lobbyScene,
   lobbySelectionSummary,
   multiplayerMode,
@@ -18,7 +19,19 @@ import { LOBBY_ART } from '../common/lobbyArt';
 import { dismissProgressionNotice } from '../../Game/Progression/profileService';
 import { useProgression } from '../../Game/Progression/useProgression';
 import { ModePopout } from '../ModePopout/ModePopout';
-import { IconCheck, IconChevronDown, IconLock, IconPlay, IconTrash, IconUsers } from '../common/icons';
+import { DEFAULT_SERVER_URL, isValidServerUrl, sanitizeRoomCode, type NetworkOptions } from '../../multiplayer/protocol';
+import { IconCheck, IconChevronDown, IconGlobe, IconLock, IconPlay, IconTrash, IconUsers } from '../common/icons';
+
+const MP_URL_STORAGE_KEY = 'frontier-mp-server-v1';
+
+function loadServerUrl(): string {
+  try {
+    if (typeof localStorage !== 'undefined') return localStorage.getItem(MP_URL_STORAGE_KEY) || DEFAULT_SERVER_URL;
+  } catch {
+    // storage unavailable
+  }
+  return DEFAULT_SERVER_URL;
+}
 
 interface LobbyPlayProps {
   state: LobbyState;
@@ -28,16 +41,20 @@ interface LobbyPlayProps {
   onContinue: (save: SaveGame) => void;
   onDiscardSave: () => void;
   onDeployArcade: (rules: GameRules) => void;
+  onConnectMultiplayer: (rules: GameRules, network: NetworkOptions) => void;
   onOpenResearch: () => void;
 }
 
-export function LobbyPlay({ state, save, saveLoading, onChange, onContinue, onDiscardSave, onDeployArcade, onOpenResearch }: LobbyPlayProps) {
+export function LobbyPlay({ state, save, saveLoading, onChange, onContinue, onDiscardSave, onDeployArcade, onConnectMultiplayer, onOpenResearch }: LobbyPlayProps) {
   const progression = useProgression();
   const profile = progression.profile;
   const latestLevelUp = progression.notices[progression.notices.length - 1];
   const xpRatio = Math.min(1, profile.experience / Math.max(1, profile.experienceToNextLevel));
   const [modeOpen, setModeOpen] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [mpServerUrl, setMpServerUrl] = useState(loadServerUrl);
+  const [mpRoomCode, setMpRoomCode] = useState('');
+  const [mpConnectError, setMpConnectError] = useState<string | null>(null);
   const closeMode = useCallback(() => setModeOpen(false), []);
 
   const summary = lobbySelectionSummary(state, Boolean(save));
@@ -58,13 +75,62 @@ export function LobbyPlay({ state, save, saveLoading, onChange, onContinue, onDi
   let action: () => void = () => onDeployArcade(buildArcadeRules(state.arcadeType));
   let ActionIcon = IconPlay;
 
+  const mpServerOk = isValidServerUrl(mpServerUrl);
+  const persistServerUrl = (): void => {
+    try {
+      if (typeof localStorage !== 'undefined') localStorage.setItem(MP_URL_STORAGE_KEY, mpServerUrl.trim());
+    } catch {
+      // ignore storage failures
+    }
+  };
+  const hostMultiplayerRoom = (): void => {
+    if (!multiplayer || state.multiplayerServerType !== 'community') return;
+    if (!mpServerOk) {
+      setMpConnectError('Enter a valid WebSocket server address (ws:// or wss://).');
+      return;
+    }
+    setMpConnectError(null);
+    persistServerUrl();
+    const rules = buildMultiplayerRules(state.multiplayerMode);
+    onConnectMultiplayer(rules, { url: mpServerUrl.trim(), createRules: rules, playerName: profile.username || 'DemoPlayer' });
+  };
+  const joinMultiplayerRoom = (): void => {
+    if (!multiplayer || state.multiplayerServerType !== 'community') return;
+    if (!mpServerOk) {
+      setMpConnectError('Enter a valid WebSocket server address (ws:// or wss://).');
+      return;
+    }
+    const roomId = sanitizeRoomCode(mpRoomCode);
+    if (!roomId) {
+      setMpConnectError('Enter the room code shared by the host.');
+      return;
+    }
+    setMpConnectError(null);
+    persistServerUrl();
+    onConnectMultiplayer(buildMultiplayerRules(state.multiplayerMode), {
+      url: mpServerUrl.trim(),
+      roomId,
+      playerName: profile.username || 'DemoPlayer',
+    });
+  };
+
   if (multiplayer) {
-    actionLabel = 'Find Match';
-    actionNote = `${server.name}: ${server.availability}`;
-    actionDisabled = true;
-    actionUnavailable = true;
-    action = () => undefined;
     ActionIcon = IconUsers;
+    if (state.multiplayerServerType === 'community') {
+      actionLabel = 'Host Match';
+      actionNote = mpServerOk
+        ? `Host a new ${multiMode.name} shared-command room at ${mpServerUrl.trim()} — you'll get a room code to share.`
+        : 'Enter a valid WebSocket server address (ws:// or wss://) to host a room.';
+      actionDisabled = !mpServerOk;
+      actionUnavailable = false;
+      action = hostMultiplayerRoom;
+    } else {
+      actionLabel = 'Find Match';
+      actionNote = `${server.name}: ${server.availability}`;
+      actionDisabled = true;
+      actionUnavailable = true;
+      action = () => undefined;
+    }
   }
 
   const waveTotal = save && save.rules.totalWaves > 0 ? ` of ${save.rules.totalWaves}` : save ? ' · Endless' : '';
@@ -205,12 +271,65 @@ export function LobbyPlay({ state, save, saveLoading, onChange, onContinue, onDi
                 );
               })}
             </div>
-            <div className="lobby-unavailable" role="status">
-              <IconLock size={15} aria-hidden="true" />
-              <span>
-                <b>{server.name}</b> — {server.availability}
-              </span>
-            </div>
+            {state.multiplayerServerType === 'community' ? (
+              <div className="mp-connect" aria-label="Direct connect">
+                <div className="mp-connect-head">
+                  <IconGlobe size={15} aria-hidden="true" />
+                  <span>Direct connect</span>
+                  <em>Authoritative server · shared base, credits and defences</em>
+                </div>
+                <div className="mp-connect-fields">
+                  <label className="mp-connect-field mp-connect-url">
+                    <span>Server address</span>
+                    <input
+                      type="url"
+                      inputMode="url"
+                      spellCheck={false}
+                      autoComplete="off"
+                      value={mpServerUrl}
+                      placeholder="ws://localhost:8787"
+                      onChange={(e) => {
+                        setMpServerUrl(e.target.value);
+                        setMpConnectError(null);
+                      }}
+                      aria-invalid={!mpServerOk}
+                    />
+                  </label>
+                  <label className="mp-connect-field mp-connect-room">
+                    <span>Room code</span>
+                    <input
+                      type="text"
+                      spellCheck={false}
+                      autoComplete="off"
+                      maxLength={8}
+                      value={mpRoomCode}
+                      placeholder="e.g. K7M2Q"
+                      onChange={(e) => {
+                        setMpRoomCode(e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, ''));
+                        setMpConnectError(null);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') joinMultiplayerRoom();
+                      }}
+                    />
+                  </label>
+                  <button type="button" className="mp-connect-join" onClick={joinMultiplayerRoom} disabled={!mpServerOk || !sanitizeRoomCode(mpRoomCode)}>
+                    Join room
+                  </button>
+                </div>
+                <p className={`mp-connect-note ${mpConnectError ? 'error' : ''}`} role={mpConnectError ? 'alert' : 'status'}>
+                  {mpConnectError ??
+                    'Host Match below opens a new room on this server. To join an existing room, enter its code and choose Join room. Run the bundled server with `npm run server`.'}
+                </p>
+              </div>
+            ) : (
+              <div className="lobby-unavailable" role="status">
+                <IconLock size={15} aria-hidden="true" />
+                <span>
+                  <b>{server.name}</b> — {server.availability}
+                </span>
+              </div>
+            )}
           </div>
         )}
 

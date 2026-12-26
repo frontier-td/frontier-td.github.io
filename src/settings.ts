@@ -57,6 +57,8 @@ export interface GameSettings extends RenderSettings {
   damageNumbers: boolean;
   tutorialTips: boolean;
   reducedMotion: boolean;
+  /** Camera shake on explosions, boss kills and heavy impacts. */
+  screenShake: boolean;
 }
 
 export type PresetRenderSettings = Omit<RenderSettings, 'preset'>;
@@ -119,6 +121,7 @@ export const SETTINGS_DEFAULTS: GameSettings = {
   damageNumbers: true,
   tutorialTips: true,
   reducedMotion: false,
+  screenShake: true,
 };
 
 type RenderValueKey = Exclude<keyof RenderSettings, 'preset'>;
@@ -219,6 +222,7 @@ export function sanitizeSettings(raw: unknown, legacy: LegacyPreference = {}): G
     damageNumbers: boolOr(input.damageNumbers, base.damageNumbers),
     tutorialTips: boolOr(input.tutorialTips, base.tutorialTips),
     reducedMotion: boolOr(input.reducedMotion, base.reducedMotion),
+    screenShake: boolOr(input.screenShake, base.screenShake),
   };
   // A stored preset must agree with its profile; otherwise it is customised.
   if (sanitized.preset !== 'custom' && !matchesPreset(sanitized, sanitized.preset)) sanitized.preset = 'custom';

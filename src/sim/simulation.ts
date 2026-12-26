@@ -1,5 +1,9 @@
 import type {
   AirbaseStructure,
+  RunwayStructure,
+  ReceiverStructure,
+  TeleporterStructure,
+  MinerStructure,
   BaseStructure,
   BossComponentDef,
   BossComponentState,
@@ -42,6 +46,31 @@ import type {
 import {
   AIRCRAFT_CAPACITY,
   AIRCRAFT_COST,
+  JET_ATTACK_INTERVAL,
+  JET_DAMAGE,
+  JET_RANGE,
+  JET_SCAN_RANGE,
+  JET_SPEED,
+  JET_STANDOFF,
+  RUNWAY_COST,
+  RUNWAY_H,
+  RUNWAY_HP,
+  RUNWAY_JETS,
+  RUNWAY_W,
+  RECEIVER_COST,
+  RECEIVER_HP,
+  MINER_AGGRO_RANGE,
+  MINER_ATTACK_RANGE,
+  MINER_COST,
+  MINER_HP,
+  MINER_MAX_LEVEL,
+  minerUpgradeCost,
+  minerYieldPerSec,
+  TELEPORT_COOLDOWN,
+  TELEPORT_HP,
+  TELEPORT_MAX,
+  TELEPORT_SMART_COST,
+  teleporterCost,
   AIRBASE_COST,
   AIRBASE_H,
   AIRBASE_HP,
@@ -129,7 +158,7 @@ const MAX_TURRET_METRICS_TIME = 600;
 /** Uniform base-contact distance for every ground chassis (small scouts through Colossi). */
 const BASE_ASSAULT_CONTACT = 1.2;
 
-export type BuildableKind = 'wall' | 'turret' | 'airbase' | 'trap' | 'roadway';
+export type BuildableKind = 'wall' | 'turret' | 'airbase' | 'runway' | 'teleporter' | 'receiver' | 'miner' | 'trap' | 'roadway';
 
 export interface PlacementCheck {
   ok: boolean;
@@ -183,6 +212,14 @@ interface DamageOptions {
   kind?: DamageKind;
   ammo?: AmmoDef;
   potency?: number;
+}
+
+interface MinerRoute {
+  minerId: number;
+  path: Cell[] | null;
+  index: number;
+  version: number;
+  retryAt: number;
 }
 
 interface GravityWell {
@@ -328,6 +365,8 @@ export class Simulation {
   private stuckWatch = new Map<number, { x: number; y: number; t: number }>();
   /** Caps heavy A* route evaluations per simulation tick so periodic re-planning never causes a frame spike. */
   private routeBudget = 2;
+  /** Ephemeral approach routes for enemies within 5 cells of a resource miner. */
+  private minerRoutes = new Map<number, MinerRoute>();
   /**
    * Performance preference: maximum simultaneously active wave enemies (0 = unlimited).
    * Enforced by deferring new wave spawns, never by deleting enemies or skipping
@@ -565,7 +604,11 @@ export class Simulation {
     if (id !== undefined) {
       // Vanishing roadways are drivable traps, not obstacles: they never block a route.
       const s = id >= 0 ? this.structures.get(id) : undefined;
-      const passableStructure = s?.kind === 'roadway' || (s?.kind === 'defense' && DEFENSE_DEFS[s.defenseType as DefenseType]?.blocksRouting === false);
+      const passableStructure =
+        s?.kind === 'roadway' ||
+        s?.kind === 'teleporter' ||
+        s?.kind === 'receiver' ||
+        (s?.kind === 'defense' && DEFENSE_DEFS[s.defenseType as DefenseType]?.blocksRouting === false);
       if (!s || !passableStructure) return false;
     }
     if (this.terrainBlocks.has(cellKey(x, y))) return false;
@@ -602,9 +645,54 @@ export class Simulation {
     return ok;
   }
 
+  /** True when a ground vehicle at (cx, cy) has a legal open route to the command base's perimeter. */
+  cellReachesBase(cx: number, cy: number): boolean {
+    if (!this.passableForRoute(cx, cy)) return false;
+    return bfsReach({
+      starts: [{ x: cx, y: cy }],
+      passable: (x, y) => this.passableForRoute(x, y),
+      found: (x, y) => this.isBaseAdjacent(x, y),
+      maxVisited: 90000,
+    });
+  }
+
+  /**
+   * Every placed receiver must always be able to access the base (same accessibility rule as the
+   * frontier route). Validates with an optional structure footprint temporarily treated as solid.
+   */
+  receiversAccessible(extraBlock?: { x: number; y: number; w: number; h: number }): boolean {
+    const receivers: ReceiverStructure[] = [];
+    for (const s of this.structures.values()) if (s.kind === 'receiver') receivers.push(s);
+    if (receivers.length === 0) return true;
+    const blocked: string[] = [];
+    if (extraBlock) {
+      for (let yy = extraBlock.y; yy < extraBlock.y + extraBlock.h; yy++) {
+        for (let xx = extraBlock.x; xx < extraBlock.x + extraBlock.w; xx++) {
+          const k = cellKey(xx, yy);
+          if (!this.occupancy.has(k)) {
+            this.occupancy.set(k, BLOCK_SENTINEL);
+            blocked.push(k);
+          }
+        }
+      }
+    }
+    let ok = true;
+    for (const r of receivers) {
+      if (!this.cellReachesBase(r.x, r.y)) {
+        ok = false;
+        break;
+      }
+    }
+    for (const k of blocked) this.occupancy.delete(k);
+    return ok;
+  }
+
   footprintFor(kind: BuildableKind, cx: number, cy: number): { x: number; y: number; w: number; h: number } {
     if (kind === 'airbase') {
       return { x: cx - Math.floor(AIRBASE_W / 2), y: cy - Math.floor(AIRBASE_H / 2), w: AIRBASE_W, h: AIRBASE_H };
+    }
+    if (kind === 'runway') {
+      return { x: cx - Math.floor(RUNWAY_W / 2), y: cy - Math.floor(RUNWAY_H / 2), w: RUNWAY_W, h: RUNWAY_H };
     }
     return { x: cx, y: cy, w: 1, h: 1 };
   }
@@ -639,8 +727,10 @@ export class Simulation {
     const key = cellKey(cx, cy);
     this.terrainBlocks.set(key, type);
     const intact = this.routesIntact();
+    const receiversOk = this.receiversAccessible();
     this.terrainBlocks.delete(key);
     if (!intact) return fail('Denied — engineered terrain cannot seal the last route to the base');
+    if (!receiversOk) return fail('Denied — engineered terrain cannot cut a receiver off from the base');
     return { ok: true, cost };
   }
 
@@ -693,7 +783,10 @@ export class Simulation {
       if (Math.hypot(e.x - nx, e.y - ny) < radius + 0.08) return fail('Enemy in the way');
     }
     if (this.credits < cost) return fail(`Insufficient credits — need £${Math.ceil(cost - this.credits)} more`);
-    if (def.blocksRouting && !this.routesIntact(fp)) return fail('Denied — permanent construction cannot seal the last route to the base');
+    if (def.blocksRouting) {
+      if (!this.routesIntact(fp)) return fail('Denied — permanent construction cannot seal the last route to the base');
+      if (!this.receiversAccessible(fp)) return fail('Denied — construction cannot cut a receiver off from the base');
+    }
     return { ok: true, cost, footprint: fp, hp };
   }
 
@@ -743,7 +836,7 @@ export class Simulation {
       const sy = s.y + s.h / 2;
       const d = Math.hypot(sx - tx, sy - ty);
       if (d > radius) continue;
-      const name = s.kind === 'turret' ? WEAPONS[s.config.weaponId].name : s.kind === 'defense' ? DEFENSE_DEFS[s.defenseType as DefenseType]?.name ?? 'Defence' : s.kind === 'airbase' ? 'Airbase' : s.kind === 'wall' ? (s.mount ? `Wall + ${WEAPONS[s.mount.config.weaponId].name}` : 'Wall') : 'Structure';
+      const name = s.kind === 'turret' ? WEAPONS[s.config.weaponId].name : s.kind === 'defense' ? DEFENSE_DEFS[s.defenseType as DefenseType]?.name ?? 'Defence' : s.kind === 'airbase' ? 'Airbase' : s.kind === 'runway' ? 'Runway' : s.kind === 'teleporter' ? 'Teleporter' : s.kind === 'receiver' ? 'Receiver' : s.kind === 'miner' ? 'Resource Miner' : s.kind === 'wall' ? (s.mount ? `Wall + ${WEAPONS[s.mount.config.weaponId].name}` : 'Wall') : 'Structure';
       out.push({ id: s.id, name, distance: Math.round(d * 10) / 10, x: sx, y: sy });
     }
     out.sort((a, b) => a.distance - b.distance);
@@ -778,6 +871,38 @@ export class Simulation {
     return count;
   }
 
+  /** Teleporter gates placed so far (max 5 per world). */
+  teleporterCount(): number {
+    let n = 0;
+    for (const s of this.structures.values()) if (s.kind === 'teleporter') n++;
+    return n;
+  }
+
+  receiverCount(): number {
+    let n = 0;
+    for (const s of this.structures.values()) if (s.kind === 'receiver') n++;
+    return n;
+  }
+
+  private receivers(): ReceiverStructure[] {
+    const out: ReceiverStructure[] = [];
+    for (const s of this.structures.values()) if (s.kind === 'receiver') out.push(s);
+    return out;
+  }
+
+  private nearestReceiver(x: number, y: number): ReceiverStructure | null {
+    let best: ReceiverStructure | null = null;
+    let bestDist = Infinity;
+    for (const r of this.receivers()) {
+      const d = Math.hypot(r.x - x, r.y - y);
+      if (d < bestDist || (d === bestDist && best && r.id < best.id)) {
+        bestDist = d;
+        best = r;
+      }
+    }
+    return best;
+  }
+
   private noteCombatTowersPeak(): void {
     const n = this.towerCount();
     if (n > this.runMetrics.combatTowersPeak) this.runMetrics.combatTowersPeak = n;
@@ -805,6 +930,10 @@ export class Simulation {
   costFor(kind: BuildableKind, config?: TurretConfig, trapType?: TrapKind): number {
     if (kind === 'wall') return Math.max(0, Math.round(WALL_COST * getCostResearchModifiers('walls', 'core:wall').costMult));
     if (kind === 'airbase') return Math.max(0, Math.round(AIRBASE_COST * getCostResearchModifiers('walls', 'core:airbase').costMult));
+    if (kind === 'runway') return RUNWAY_COST;
+    if (kind === 'teleporter') return teleporterCost(this.teleporterCount());
+    if (kind === 'receiver') return RECEIVER_COST;
+    if (kind === 'miner') return MINER_COST;
     if (kind === 'roadway') return Math.max(0, Math.round(TRAP_DEFS.roadway.cost * getCostResearchModifiers('traps', 'core:roadway').costMult));
     if (kind === 'trap') {
       const chosen = trapType ?? 'roadway';
@@ -817,6 +946,10 @@ export class Simulation {
   hpFor(kind: BuildableKind, config?: TurretConfig, trapType?: TrapKind): number {
     if (kind === 'wall') return Math.round(WALL_HP * getCostResearchModifiers('walls', 'core:wall').hpMult);
     if (kind === 'airbase') return Math.round(AIRBASE_HP * getCostResearchModifiers('walls', 'core:airbase').hpMult);
+    if (kind === 'runway') return RUNWAY_HP;
+    if (kind === 'teleporter') return TELEPORT_HP;
+    if (kind === 'receiver') return RECEIVER_HP;
+    if (kind === 'miner') return MINER_HP;
     if (kind === 'roadway') return Math.round(TRAP_DEFS.roadway.hp * getCostResearchModifiers('traps', 'core:roadway').hpMult);
     if (kind === 'trap') {
       const chosen = trapType ?? 'roadway';
@@ -835,6 +968,8 @@ export class Simulation {
     if (this.status !== 'playing') return fail('Mission ended');
     if (kind === 'airbase' && !this.rules.aircraftEnabled) return fail('Aircraft system is disabled in these rules');
     if (kind === 'airbase' && this.firstAirbase()) return fail('Only one Airbase may be operational');
+    if (kind === 'teleporter' && this.teleporterCount() >= TELEPORT_MAX) return fail(`Teleporter network limit reached (${TELEPORT_MAX} gates max)`);
+    if (kind === 'miner' && !this.world.depositAt(cx, cy)) return fail('Resource Miner must be built on a resource deposit');
     if (kind === 'turret' && !config) return fail('Missing turret configuration');
 
     for (let yy = fp.y; yy < fp.y + fp.h; yy++) {
@@ -844,7 +979,7 @@ export class Simulation {
         // Rough/uneven ground can be built on — it is a movement challenge for enemies, not a building ban.
         if (terrain === 2) return fail('Hazardous terrain — cannot build here');
         if (this.world.obstacleAt(xx, yy)) return fail('Blocked by a natural obstacle');
-        if (this.world.depositAt(xx, yy)) return fail('Resource deposit in the way');
+        if (this.world.depositAt(xx, yy) && kind !== 'miner') return fail('Resource deposit in the way');
         if (this.occupancy.has(cellKey(xx, yy))) return fail('Cell occupied');
       }
     }
@@ -858,8 +993,15 @@ export class Simulation {
       if (Math.hypot(e.x - nx, e.y - ny) < radius + 0.08) return fail('Enemy in the way');
     }
     if (this.credits < cost) return fail(`Insufficient credits — need £${Math.ceil(cost - this.credits)} more`);
-    // Traps are drivable, so they never seal a route.
-    if (!isTrap && !this.routesIntact(fp)) return fail('Denied — permanent construction cannot seal the last route to the base');
+    // The receiver pad is placed on open ground and must itself have a route to the base.
+    if (kind === 'receiver' && !this.cellReachesBase(cx, cy)) return fail('Receiver must have an open route to the base');
+    // Traps, teleporters and receivers are drivable pass-through pads, so they never seal a route.
+    // Miners occupy an already-impassable deposit cell, so they cannot change routing either.
+    const passablePad = kind === 'teleporter' || kind === 'receiver';
+    if (!isTrap && !passablePad && kind !== 'miner') {
+      if (!this.routesIntact(fp)) return fail('Denied — permanent construction cannot seal the last route to the base');
+      if (!this.receiversAccessible(fp)) return fail('Denied — construction cannot cut a receiver off from the base');
+    }
     return { ok: true, cost, footprint: fp, hp };
   }
 
@@ -875,6 +1017,31 @@ export class Simulation {
       s = { ...common, kind: 'wall', level: 0, armor: 0, totalCost: check.cost } satisfies WallStructure;
     } else if (kind === 'airbase') {
       s = { ...common, kind: 'airbase', totalCost: check.cost } satisfies AirbaseStructure;
+    } else if (kind === 'runway') {
+      s = { ...common, kind: 'runway', totalCost: check.cost } satisfies RunwayStructure;
+    } else if (kind === 'teleporter') {
+      const nearest = this.nearestReceiver(cx, cy);
+      s = {
+        ...common,
+        kind: 'teleporter',
+        totalCost: check.cost,
+        receiverId: nearest?.id ?? null,
+        smartRouting: false,
+        rules: {},
+        teleports: 0,
+      } satisfies TeleporterStructure;
+    } else if (kind === 'receiver') {
+      s = { ...common, kind: 'receiver', totalCost: check.cost } satisfies ReceiverStructure;
+    } else if (kind === 'miner') {
+      s = {
+        ...common,
+        kind: 'miner',
+        totalCost: check.cost,
+        level: 0,
+        depositId: this.world.depositAt(fp.x, fp.y)?.id ?? '',
+        buffer: 0,
+        extracted: 0,
+      } satisfies MinerStructure;
     } else if (isTrap) {
       const chosen: TrapKind = kind === 'roadway' ? 'roadway' : (trapType ?? 'roadway');
       s = {
@@ -915,6 +1082,13 @@ export class Simulation {
     this.structures.set(id, s);
     this.fillOccupancy(s, id);
     this.gridVersion++;
+    if (s.kind === 'runway') this.launchRunwayJets(s);
+    if (s.kind === 'receiver') {
+      // Auto-link any unlinked gates to the first available receiver.
+      for (const t of this.structures.values()) {
+        if (t.kind === 'teleporter' && (t.receiverId === null || t.receiverId === undefined)) t.receiverId = s.id;
+      }
+    }
     if (kind === 'wall') this.stats.wallsBuilt++;
     if (s.kind === 'turret') {
       this.runMetrics.turretsBuilt++;
@@ -940,7 +1114,7 @@ export class Simulation {
     this.credits += refund;
     this.stats.creditsEarned += refund;
     this.removeStructure(id);
-    if (s.kind === 'airbase') this.playerAircraft = this.playerAircraft.filter((a) => a.airbaseId !== id);
+    if (s.kind === 'airbase' || s.kind === 'runway') this.playerAircraft = this.playerAircraft.filter((a) => a.airbaseId !== id);
     this.emit({ type: 'sell', x: s.x, y: s.y });
     return { ok: true, refund };
   }
@@ -1143,6 +1317,328 @@ export class Simulation {
     return { ok: true, cost };
   }
 
+  // -------------------------------------------------------------------------
+  // Teleporter network: linking + expensive per-vehicle smart routing
+  // -------------------------------------------------------------------------
+
+  /** Buys the expensive one-time Smart Routing upgrade for one teleporter gate. */
+  upgradeTeleporter(id: number): { ok: boolean; reason?: string; cost?: number } {
+    const s = this.structures.get(id);
+    if (!s || s.kind !== 'teleporter') return { ok: false, reason: 'Not a teleporter' };
+    if (s.smartRouting) return { ok: false, reason: 'Smart Routing is already installed on this gate' };
+    const cost = TELEPORT_SMART_COST;
+    if (this.credits < cost) return { ok: false, reason: `Insufficient credits — need £${Math.ceil(cost - this.credits)} more` };
+    this.credits -= cost;
+    this.stats.creditsSpent += cost;
+    s.smartRouting = true;
+    s.rules = s.rules ?? {};
+    s.totalCost += cost;
+    this.emit({ type: 'upgrade', x: s.x, y: s.y, structureKind: 'teleporter' });
+    return { ok: true, cost };
+  }
+
+  /** Sets (or clears) a gate's default receiver. */
+  setTeleportReceiver(id: number, receiverId: number | null): { ok: boolean; reason?: string } {
+    const t = this.structures.get(id);
+    if (!t || t.kind !== 'teleporter') return { ok: false, reason: 'Not a teleporter' };
+    if (receiverId !== null) {
+      const r = this.structures.get(receiverId);
+      if (!r || r.kind !== 'receiver') return { ok: false, reason: 'Receiver not found' };
+    }
+    t.receiverId = receiverId;
+    return { ok: true };
+  }
+
+  /**
+   * Sets one vehicle-type rule for a Smart Routing gate. `receiverId === null` clears the rule so
+   * that vehicle type falls back to the gate's default receiver.
+   */
+  setTeleportRule(id: number, enemyType: EnemyType, receiverId: number | null): { ok: boolean; reason?: string } {
+    const t = this.structures.get(id);
+    if (!t || t.kind !== 'teleporter') return { ok: false, reason: 'Not a teleporter' };
+    if (!t.smartRouting) return { ok: false, reason: 'Purchase Smart Routing on this gate first' };
+    if (!ENEMIES[enemyType]) return { ok: false, reason: 'Unknown vehicle type' };
+    if (receiverId !== null) {
+      const r = this.structures.get(receiverId);
+      if (!r || r.kind !== 'receiver') return { ok: false, reason: 'Receiver not found' };
+    }
+    t.rules = t.rules ?? {};
+    if (receiverId === null) delete t.rules[enemyType];
+    else t.rules[enemyType] = receiverId;
+    return { ok: true };
+  }
+
+  /** Resolves which receiver a given vehicle should arrive at for this gate (rule override, else default). */
+  private teleportDestination(e: Enemy, t: TeleporterStructure): ReceiverStructure | null {
+    let rid: number | null = t.receiverId ?? null;
+    if (t.smartRouting && t.rules) {
+      const override = t.rules[e.type];
+      if (typeof override === 'number') rid = override;
+    }
+    let r = rid !== null ? this.structures.get(rid) : undefined;
+    if ((!r || r.kind !== 'receiver') && rid !== t.receiverId) {
+      r = t.receiverId !== null ? this.structures.get(t.receiverId) : undefined;
+    }
+    return r && r.kind === 'receiver' ? r : null;
+  }
+
+  private teleportUnitsAt(t: TeleporterStructure, arrivals: Enemy[], dt: number): void {
+    void dt;
+    for (const e of this.enemies.values()) {
+      if (!e.alive || e.air) continue;
+      if (Math.floor(e.x) !== t.x || Math.floor(e.y) !== t.y) continue;
+      if (this.time < (e.teleportReadyAt ?? 0)) continue;
+      const r = this.teleportDestination(e, t);
+      if (!r) continue;
+      const fromX = e.x;
+      const fromY = e.y;
+      e.x = r.x + 0.5;
+      e.y = r.y + 0.5;
+      e.teleportReadyAt = this.time + TELEPORT_COOLDOWN;
+      e.path = null;
+      e.pathIndex = 0;
+      e.pathVersion = -1;
+      e.pathCost = 0;
+      e.thinkTimer = 0;
+      e.blockedTime = 0;
+      this.stuckWatch.delete(e.id);
+      t.teleports = (t.teleports ?? 0) + 1;
+      arrivals.push(e);
+      this.emit({
+        type: 'teleport',
+        enemyId: e.id,
+        enemyType: e.type,
+        teleporterId: t.id,
+        receiverId: r.id,
+        fromX,
+        fromY,
+        toX: e.x,
+        toY: e.y,
+      });
+    }
+  }
+
+  /** Teleports any ground vehicle standing on a warp gate to its resolved receiver. */
+  private updateTeleporters(dt: number): void {
+    let hasGate = false;
+    for (const s of this.structures.values()) if (s.kind === 'teleporter') { hasGate = true; break; }
+    if (!hasGate) return;
+    const arrivals: Enemy[] = [];
+    for (const t of [...this.structures.values()]) {
+      if (t.kind !== 'teleporter' || !this.structures.has(t.id)) continue;
+      this.teleportUnitsAt(t, arrivals, dt);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Resource miners: passive income + enemy targeting
+  // -------------------------------------------------------------------------
+
+  private updateMiners(dt: number): void {
+    for (const s of this.structures.values()) {
+      if (s.kind !== 'miner' || s.hp <= 0) continue;
+      const total = (s.buffer ?? 0) + minerYieldPerSec(s.level ?? 0) * dt;
+      const whole = Math.floor(total);
+      if (whole > 0) {
+        s.buffer = total - whole;
+        s.extracted = (s.extracted ?? 0) + whole;
+        this.credits += whole;
+        this.stats.creditsEarned += whole;
+      } else {
+        s.buffer = total;
+      }
+    }
+  }
+
+  /** Upgrades a miner one level to extract more credits per second. */
+  upgradeMiner(id: number): { ok: boolean; reason?: string; cost?: number } {
+    const s = this.structures.get(id);
+    if (!s || s.kind !== 'miner') return { ok: false, reason: 'Not a resource miner' };
+    const level = Math.max(0, Math.floor(s.level ?? 0));
+    const cost = minerUpgradeCost(level);
+    if (cost === null) return { ok: false, reason: 'Miner is already at maximum level' };
+    if (this.credits < cost) return { ok: false, reason: `Insufficient credits — need £${Math.ceil(cost - this.credits)} more` };
+    this.credits -= cost;
+    this.stats.creditsSpent += cost;
+    s.level = level + 1;
+    s.totalCost += cost;
+    const gain = Math.round(MINER_HP * 0.1);
+    s.maxHp += gain;
+    s.hp = Math.min(s.maxHp, s.hp + gain);
+    this.emit({ type: 'upgrade', x: s.x, y: s.y, structureKind: 'miner' });
+    return { ok: true, cost };
+  }
+
+  /** Nearest living miner within 5 grid squares (Chebyshev) of an enemy, or null. */
+  private targetMinerFor(e: Enemy): MinerStructure | null {
+    const ex = Math.floor(e.x);
+    const ey = Math.floor(e.y);
+    let best: MinerStructure | null = null;
+    let bestDist = Infinity;
+    for (const s of this.structures.values()) {
+      if (s.kind !== 'miner' || s.hp <= 0) continue;
+      if (Math.max(Math.abs(ex - s.x), Math.abs(ey - s.y)) > MINER_AGGRO_RANGE) continue;
+      const d = Math.hypot(e.x - (s.x + 0.5), e.y - (s.y + 0.5));
+      if (d < bestDist || (d === bestDist && best && s.id < best.id)) {
+        bestDist = d;
+        best = s;
+      }
+    }
+    return best;
+  }
+
+  /** Short A* to a cell orthogonally adjacent to a miner (the deposit cell itself is impassable). */
+  private computeApproachRoute(
+    type: EnemyType,
+    start: Cell,
+    tx: number,
+    ty: number,
+    enemyId: number,
+    congestion: Map<string, number> | null,
+  ): AStarResult | null {
+    const def = ENEMIES[type];
+    const profile = ENEMY_MOVEMENT[type];
+    const allowWalls = def.saboteur;
+    const allowObstacles = profile.obstacleBreaker;
+    const jitter = profile.jitter;
+    const jitterSeed = enemyId * 2654435761;
+    const isGoal = (x: number, y: number): boolean => Math.abs(x - tx) + Math.abs(y - ty) === 1;
+    const heuristic = (x: number, y: number): number => Math.max(0, Math.abs(x - tx) + Math.abs(y - ty) - 1);
+    for (const margin of [8, 16, 28]) {
+      const res = findPath({
+        start,
+        isGoal,
+        heuristic,
+        cost: (x, y) => this.cellRouteCost(type, x, y, allowWalls, allowObstacles, congestion, jitter, jitterSeed),
+        bounds: {
+          minX: Math.min(start.x, tx) - margin,
+          maxX: Math.max(start.x, tx) + margin,
+          minY: Math.min(start.y, ty) - margin,
+          maxY: Math.max(start.y, ty) + margin,
+        },
+        maxExpansions: 3500,
+      });
+      if (res) return res;
+    }
+    return null;
+  }
+
+  /**
+   * Enemies within MINER_AGGRO_RANGE grid squares divert to attack a miner. Returns true when
+   * this tick was spent moving toward / striking a miner (so the base route logic is skipped).
+   */
+  private updateMinerAggro(e: Enemy, dt: number, buckets: Map<string, Enemy[]>, congestion: Map<string, number>): boolean {
+    const target = this.targetMinerFor(e);
+    let rec = this.minerRoutes.get(e.id);
+    if (!target) {
+      if (rec) {
+        this.minerRoutes.delete(e.id);
+        e.path = null;
+        e.pathIndex = 0;
+        e.pathVersion = -1;
+        e.thinkTimer = 0;
+      }
+      return false;
+    }
+    if (rec && rec.minerId !== target.id) {
+      rec = undefined;
+      this.minerRoutes.delete(e.id);
+    }
+    const needsRoute = !rec || rec.version !== this.gridVersion || (rec.path === null && this.time >= rec.retryAt);
+    if (needsRoute) {
+      if (this.routeBudget <= 0) {
+        // No search budget this tick: keep following a still-valid cached route, or let the base AI run.
+        if (!rec || rec.path === null) return false;
+        if (rec.index < rec.path.length && this.isCellHardBlockedFor(e, rec.path[rec.index])) return false;
+      } else {
+        this.routeBudget--;
+        const res = this.computeApproachRoute(e.type, { x: Math.floor(e.x), y: Math.floor(e.y) }, target.x, target.y, e.id, congestion);
+        rec = { minerId: target.id, path: res ? res.path : null, index: 0, version: this.gridVersion, retryAt: res ? 0 : this.time + 0.6 };
+        this.minerRoutes.set(e.id, rec);
+        if (!rec.path) return false;
+      }
+    }
+    if (!rec || !rec.path) return false;
+
+    if (rec.index < rec.path.length) {
+      const next = rec.path[rec.index];
+      const tx = next.x + 0.5;
+      const ty = next.y + 0.5;
+      const dx = tx - e.x;
+      const dy = ty - e.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist < 0.04) {
+        e.x = tx;
+        e.y = ty;
+        rec.index++;
+      } else {
+        const hx = dx / dist;
+        const hy = dy / dist;
+        e.angle = Math.atan2(hy, hx);
+        const nb = this.world.biomeAt(next.x, next.y);
+        const nt = this.world.terrainAt(next.x, next.y);
+        const terrainSlow = terrainSpeedFactor(e.type, nb, nt) || 1;
+        const tf = this.trafficFactor(e, hx, hy, buckets);
+        if (tf < 0.24) {
+          e.blockedTime += dt;
+          if (e.blockedTime > 0.7) {
+            e.blockedTime = 0;
+            rec.version = -1;
+          }
+        } else {
+          e.blockedTime = Math.max(0, e.blockedTime - dt * 0.6);
+        }
+        const step = Math.min(dist, e.speed * this.speedFactor(e) * terrainSlow * tf * dt);
+        if (step >= dist) {
+          e.x = tx;
+          e.y = ty;
+          rec.index++;
+        } else {
+          e.x += hx * step;
+          e.y += hy * step;
+        }
+        return true;
+      }
+    }
+
+    const cxm = target.x + 0.5;
+    const cym = target.y + 0.5;
+    const mdx = cxm - e.x;
+    const mdy = cym - e.y;
+    const mdist = Math.hypot(mdx, mdy);
+    if (mdist > MINER_ATTACK_RANGE + 0.75) {
+      // Drifted away from the route end — rebuild the approach next tick.
+      rec.path = null;
+      rec.version = -1;
+      rec.index = 0;
+      rec.retryAt = 0;
+      return true;
+    }
+    e.angle = Math.atan2(mdy, mdx);
+    if (mdist > MINER_ATTACK_RANGE) {
+      const hx = mdx / (mdist || 1);
+      const hy = mdy / (mdist || 1);
+      const step = Math.min(mdist - MINER_ATTACK_RANGE + 0.05, e.speed * this.speedFactor(e) * dt);
+      e.x += hx * step;
+      e.y += hy * step;
+      return true;
+    }
+    if (this.time < (e.empUntil ?? 0)) return true;
+    e.attackTimer -= dt;
+    if (e.attackTimer <= 0) {
+      e.attackTimer = Math.max(0.35, e.attackInterval);
+      this.damageStructure(target, e.baseDamage);
+      if (!this.structures.has(target.id)) {
+        this.minerRoutes.delete(e.id);
+        e.path = null;
+        e.pathIndex = 0;
+        e.pathVersion = -1;
+        e.thinkTimer = 0;
+      }
+    }
+    return true;
+  }
+
   repairCostFor(s: Structure): number {
     const missing = Math.max(0, s.maxHp - s.hp);
     if (missing <= 0) return 0;
@@ -1215,15 +1711,43 @@ export class Simulation {
     return this.world.exploreSpan();
   }
 
+  /** Number of Airbase interceptors (runway jets are counted separately per runway). */
   aircraftCount(): number {
-    return this.playerAircraft.length;
+    let n = 0;
+    for (const a of this.playerAircraft) if (a.kind !== 'jet') n++;
+    return n;
+  }
+
+  /** Jets currently airborne from a specific runway. */
+  jetsFor(runwayId: number): number {
+    let n = 0;
+    for (const a of this.playerAircraft) if (a.kind === 'jet' && a.airbaseId === runwayId) n++;
+    return n;
+  }
+
+  /** Launches the two autonomous jets that belong to a newly built runway. */
+  private launchRunwayJets(runway: RunwayStructure): void {
+    for (let i = 0; i < RUNWAY_JETS; i++) {
+      this.playerAircraft.push({
+        id: this.allocId(),
+        x: runway.x + runway.w / 2 + (i - (RUNWAY_JETS - 1) / 2) * 1.2,
+        y: runway.y + runway.h / 2,
+        angle: 0,
+        cooldown: i * 0.1,
+        targetId: null,
+        orbitAngle: (i / RUNWAY_JETS) * Math.PI * 2,
+        airbaseId: runway.id,
+        kind: 'jet',
+      });
+    }
+    this.emit({ type: 'toast', text: 'Runway online — jets airborne', tone: 'good' });
   }
 
   buildAircraft(): { ok: boolean; reason?: string; cost?: number } {
     if (!this.rules.aircraftEnabled) return { ok: false, reason: 'Aircraft system is disabled in these rules' };
     const airbase = this.firstAirbase();
     if (!airbase) return { ok: false, reason: 'Construct an Airbase first' };
-    if (this.playerAircraft.length >= AIRCRAFT_CAPACITY) return { ok: false, reason: `Airbase wing is full (${AIRCRAFT_CAPACITY})` };
+    if (this.aircraftCount() >= AIRCRAFT_CAPACITY) return { ok: false, reason: `Airbase wing is full (${AIRCRAFT_CAPACITY})` };
     if (this.credits < AIRCRAFT_COST) return { ok: false, reason: `Insufficient credits — need £${AIRCRAFT_COST}` };
     this.credits -= AIRCRAFT_COST;
     this.stats.creditsSpent += AIRCRAFT_COST;
@@ -1235,8 +1759,9 @@ export class Simulation {
       angle: 0,
       cooldown: 0,
       targetId: null,
-      orbitAngle: this.playerAircraft.length * 2.1,
+      orbitAngle: this.aircraftCount() * 2.1,
       airbaseId: airbase.id,
+      kind: 'interceptor',
     });
     this.emit({ type: 'toast', text: 'Interceptor launched — autonomous air cover active', tone: 'good' });
     return { ok: true, cost: AIRCRAFT_COST };
@@ -1591,7 +2116,17 @@ export class Simulation {
     return this.world.isPassableTerrain(cx, cy) || this.terrainBlocks.has(cellKey(cx, cy));
   }
 
-  /** Carries a ground enemy away from the base along the radial line, stopping at obstacles. Bosses resist. */
+  /** Knockback resist stacks cap and decay cadence (seconds without a push). */
+  private static readonly KNOCKBACK_MAX_RESIST = 6;
+  private static readonly KNOCKBACK_RESET_AFTER = 5;
+  private static readonly KNOCKBACK_DECAY_STEP = 2;
+
+  /**
+   * Carries a ground enemy away from the base along the radial line, stopping at obstacles. Bosses resist.
+   * Repeated pushes on the same vehicle suffer diminishing returns (stacking resist that decays again
+   * after a few seconds without wind hits), so a wall of tornado towers can delay but never permanently
+   * deny access to the base.
+   */
   private pushEnemyAway(e: Enemy, distance: number): number {
     if (e.air || e.boss) return 0;
     const base = this.structures.get(this.baseId);
@@ -1604,7 +2139,15 @@ export class Simulation {
     dx /= d;
     dy /= d;
     const weight = e.type === 'tank' || e.type === 'siege' ? 0.6 : 1;
-    let remaining = distance * weight;
+    // Diminishing returns: each successive push on the same vehicle is weaker, capped at 6 stacks.
+    const lastPush = e.knockbackLastAt ?? -1e9;
+    const sincePush = this.time - lastPush;
+    let resist = e.knockbackResist ?? 0;
+    if (sincePush > Simulation.KNOCKBACK_RESET_AFTER) resist = 0;
+    else if (sincePush > Simulation.KNOCKBACK_DECAY_STEP) resist = Math.max(0, resist - 1);
+    const stacks = Math.min(Simulation.KNOCKBACK_MAX_RESIST, Math.max(0, resist));
+    const diminishing = 1 / (1 + stacks * 0.85);
+    let remaining = distance * weight * diminishing;
     let nx = e.x;
     let ny = e.y;
     while (remaining > 0.04) {
@@ -1620,6 +2163,9 @@ export class Simulation {
     if (moved > 0.02) {
       e.x = nx;
       e.y = ny;
+      // Build resist only when the push actually moved the vehicle (capped for stability).
+      e.knockbackResist = Math.min(Simulation.KNOCKBACK_MAX_RESIST, stacks + 1);
+      e.knockbackLastAt = this.time;
       // Force a fresh route from the new position on the next tick.
       e.path = null;
       e.pathIndex = 0;
@@ -1948,7 +2494,7 @@ export class Simulation {
       }
       let anyDealt = false;
       let pushed = 0;
-      const pushDistance = 2.4 + t.upgrades.damage * 0.35;
+      const pushDistance = 2.2 + t.upgrades.damage * 0.3;
       for (const e of victims) {
         const dealt = this.applyDamage(e, damage, {
           armorPen: stats.armorPen,
@@ -2357,6 +2903,39 @@ export class Simulation {
   private removeStructure(id: number): void {
     const s = this.structures.get(id);
     if (!s) return;
+    if (s.kind === 'miner') {
+      // Release any enemies heading for this miner and reset their base routes from their current cell.
+      for (const [enemyId, rec] of [...this.minerRoutes]) {
+        if (rec.minerId !== id) continue;
+        this.minerRoutes.delete(enemyId);
+        const en = this.enemies.get(enemyId);
+        if (en) {
+          en.path = null;
+          en.pathIndex = 0;
+          en.pathVersion = -1;
+          en.thinkTimer = 0;
+        }
+      }
+    }
+    if (s.kind === 'receiver') {
+      // Clear links and smart rules pointing at this receiver; fall back to another receiver when one exists.
+      let fallback: ReceiverStructure | null = null;
+      for (const other of this.structures.values()) {
+        if (other.kind === 'receiver' && other.id !== id) {
+          fallback = other;
+          break;
+        }
+      }
+      for (const t of this.structures.values()) {
+        if (t.kind !== 'teleporter') continue;
+        if (t.receiverId === id) t.receiverId = fallback ? fallback.id : null;
+        if (t.rules) {
+          for (const key of Object.keys(t.rules) as EnemyType[]) {
+            if (t.rules[key] === id) delete t.rules[key];
+          }
+        }
+      }
+    }
     this.clearOccupancy(s);
     this.structures.delete(id);
     this.gridVersion++;
@@ -2383,8 +2962,8 @@ export class Simulation {
     const cy = s.y + s.h / 2;
     this.emit({ type: 'structureHit', x: cx, y: cy, by: 'saboteur' });
     if (s.hp > 0) return;
-    const name = s.kind === 'airbase' ? 'Airbase' : s.kind === 'turret' ? WEAPONS[s.config.weaponId].name : s.kind === 'defense' ? DEFENSE_DEFS[s.defenseType as DefenseType]?.name ?? 'Defence' : 'Roadway';
-    if (s.kind === 'airbase') this.playerAircraft = this.playerAircraft.filter((a) => a.airbaseId !== s.id);
+    const name = s.kind === 'airbase' ? 'Airbase' : s.kind === 'runway' ? 'Runway' : s.kind === 'teleporter' ? 'Teleporter' : s.kind === 'receiver' ? 'Receiver' : s.kind === 'miner' ? 'Resource Miner' : s.kind === 'turret' ? WEAPONS[s.config.weaponId].name : s.kind === 'defense' ? DEFENSE_DEFS[s.defenseType as DefenseType]?.name ?? 'Defence' : 'Roadway';
+    if (s.kind === 'airbase' || s.kind === 'runway') this.playerAircraft = this.playerAircraft.filter((a) => a.airbaseId !== s.id);
     const kind = s.kind;
     const id = s.id;
     this.removeStructure(id);
@@ -2412,12 +2991,12 @@ export class Simulation {
     const sid = this.occupancyNum.get(cid);
     if (sid !== undefined) {
       const s = this.structures.get(sid);
-      const passThrough = s && (s.kind === 'roadway' || (s.kind === 'defense' && DEFENSE_DEFS[s.defenseType as DefenseType]?.blocksRouting === false));
+      const passThrough = s && (s.kind === 'roadway' || s.kind === 'teleporter' || s.kind === 'receiver' || (s.kind === 'defense' && DEFENSE_DEFS[s.defenseType as DefenseType]?.blocksRouting === false));
       if (s && !passThrough) {
         if (allowWalls) {
           if (s.kind === 'wall') return WALL_BREACH_COST;
           // Saboteurs also route through (and wreck) long-range emplacements and Airbases.
-          if (s.kind === 'airbase' || s.kind === 'defense' || (s.kind === 'turret' && SABOTAGE_WEAPONS.includes(s.config.weaponId))) return SABOTAGE_COST;
+          if (s.kind === 'airbase' || s.kind === 'runway' || s.kind === 'defense' || (s.kind === 'turret' && SABOTAGE_WEAPONS.includes(s.config.weaponId))) return SABOTAGE_COST;
         }
         return Infinity;
       }
@@ -2544,7 +3123,7 @@ export class Simulation {
 
   /** Structures a Null Saboteur is willing to stop and destroy en route: walls, Airbases and long-range weapons. */
   isSabotageTarget(s: Structure): boolean {
-    if (s.kind === 'wall' || s.kind === 'airbase' || s.kind === 'defense') return true;
+    if (s.kind === 'wall' || s.kind === 'airbase' || s.kind === 'runway' || s.kind === 'defense') return true;
     return s.kind === 'turret' && SABOTAGE_WEAPONS.includes(s.config.weaponId);
   }
 
@@ -2670,7 +3249,7 @@ export class Simulation {
     const def = ENEMIES[e.type];
     const profile = ENEMY_MOVEMENT[e.type];
     const s = this.structureAtCell(next.x, next.y);
-    if (s && !(s.kind === 'roadway' || (s.kind === 'defense' && DEFENSE_DEFS[s.defenseType as DefenseType]?.blocksRouting === false))) {
+    if (s && !(s.kind === 'roadway' || s.kind === 'teleporter' || s.kind === 'receiver' || (s.kind === 'defense' && DEFENSE_DEFS[s.defenseType as DefenseType]?.blocksRouting === false))) {
       if (def.saboteur && this.isSabotageTarget(s)) return false;
       return true;
     }
@@ -3007,6 +3586,9 @@ export class Simulation {
     const def = ENEMIES[e.type];
     const profile = ENEMY_MOVEMENT[e.type];
 
+    // Enemies within 5 grid squares of a resource miner divert to attack it.
+    if (this.updateMinerAggro(e, dt, buckets, congestion)) return;
+
     // Route validity is checked every tick (blocked next cell, new grid version, or no route), while the
     // full congestion-aware A* is refreshed on the unit's evaluation cadence and immediately on any grid change.
     // A Saboteur already closing on a sabotage target stays committed until it breaks it.
@@ -3213,6 +3795,31 @@ export class Simulation {
     const def = ENEMIES[e.type];
     const base = this.structures.get(this.baseId);
     if (!base) return;
+    // Aircraft within 5 grid squares of a miner make a strafing run on it instead of the base.
+    const strafeTarget = this.targetMinerFor(e);
+    if (strafeTarget) {
+      const mx = strafeTarget.x + 0.5;
+      const my = strafeTarget.y + 0.5;
+      const dx = mx - e.x;
+      const dy = my - e.y;
+      const dist = Math.hypot(dx, dy) || 1;
+      e.angle = Math.atan2(dy, dx);
+      const standoff = 1.05;
+      if (dist > standoff) {
+        const step = Math.min(dist - standoff, e.speed * dt);
+        e.x += (dx / dist) * step;
+        e.y += (dy / dist) * step;
+      }
+      if (dist <= standoff + 0.5) {
+        if (this.time < (e.empUntil ?? 0)) return;
+        e.attackTimer -= dt;
+        if (e.attackTimer <= 0) {
+          e.attackTimer = e.attackInterval;
+          this.damageStructure(strafeTarget, e.baseDamage);
+        }
+      }
+      return;
+    }
     const baseDist = this.distanceToBase(e.x, e.y);
     const bx = base.x + base.w / 2;
     const by = base.y + base.h / 2;
@@ -3257,13 +3864,15 @@ export class Simulation {
   // -------------------------------------------------------------------------
 
   private findAircraftTarget(a: PlayerAircraft): Enemy | undefined {
+    const isJet = a.kind === 'jet';
+    const scanRange = isJet ? JET_SCAN_RANGE : 17;
     let best: Enemy | undefined;
     let bestDist = Infinity;
     for (const e of this.enemies.values()) {
       if (!e.alive) continue;
       const d = Math.hypot(e.x - a.x, e.y - a.y);
-      if (d > 17) continue;
-      const score = d - (e.air ? 2.5 : 0);
+      if (d > scanRange) continue;
+      const score = d - (e.air ? (isJet ? 1.2 : 2.5) : 0);
       if (score < bestDist) {
         bestDist = score;
         best = e;
@@ -3279,39 +3888,46 @@ export class Simulation {
     const baseX = base.x + base.w / 2;
     const baseY = base.y + base.h / 2;
     for (const a of this.playerAircraft) {
+      const isJet = a.kind === 'jet';
+      const origin = this.structures.get(a.airbaseId);
+      if (isJet && (!origin || origin.kind !== 'runway')) continue;
       a.cooldown = Math.max(0, a.cooldown - dt);
       let target = a.targetId !== null ? this.enemies.get(a.targetId) : undefined;
       if (!target || !target.alive) {
         target = this.findAircraftTarget(a);
         a.targetId = target ? target.id : null;
       }
+      const speed = isJet ? JET_SPEED : PLAYER_AIRCRAFT_SPEED;
       if (target) {
         const dx = target.x - a.x;
         const dy = target.y - a.y;
         const dist = Math.hypot(dx, dy) || 1;
         a.angle = Math.atan2(dy, dx);
-        const standoff = 2.3;
+        const standoff = isJet ? JET_STANDOFF : 2.3;
         if (dist > standoff) {
-          const step = Math.min(dist - standoff, PLAYER_AIRCRAFT_SPEED * dt);
+          const step = Math.min(dist - standoff, speed * dt);
           a.x += (dx / dist) * step;
           a.y += (dy / dist) * step;
         }
-        if (dist <= 3.3 && a.cooldown <= 0) {
-          a.cooldown = 0.22;
+        const attackRange = isJet ? JET_RANGE : 3.3;
+        if (dist <= attackRange && a.cooldown <= 0) {
+          a.cooldown = isJet ? JET_ATTACK_INTERVAL : 0.22;
           this.stats.shotsFired++;
-          this.emit({ type: 'shot', family: 'kinetic', beam: true, fromX: a.x, fromY: a.y, toX: target.x, toY: target.y, color: '#7df9ff' });
-          this.applyDamage(target, 11, { armorPen: 0.35, modifierId: 'none', sourceName: 'Interceptor', kind: 'kinetic', crit: false });
+          this.emit({ type: 'shot', family: 'kinetic', beam: true, fromX: a.x, fromY: a.y, toX: target.x, toY: target.y, color: isJet ? '#9fe8ff' : '#7df9ff' });
+          this.applyDamage(target, isJet ? JET_DAMAGE : 11, { armorPen: isJet ? 0.4 : 0.35, modifierId: 'none', sourceName: isJet ? 'Runway Jet' : 'Interceptor', kind: 'kinetic', crit: false });
         }
       } else {
-        const radius = 5.2 + (a.id % 3) * 0.55;
-        a.orbitAngle += dt * 0.85;
-        const ox = baseX + Math.cos(a.orbitAngle) * radius;
-        const oy = baseY + Math.sin(a.orbitAngle) * radius;
+        const orbitCenterX = isJet && origin ? origin.x + origin.w / 2 : baseX;
+        const orbitCenterY = isJet && origin ? origin.y + origin.h / 2 : baseY;
+        const radius = isJet ? 3.4 + (a.id % 3) * 0.4 : 5.2 + (a.id % 3) * 0.55;
+        a.orbitAngle += dt * (isJet ? 1.25 : 0.85);
+        const ox = orbitCenterX + Math.cos(a.orbitAngle) * radius;
+        const oy = orbitCenterY + Math.sin(a.orbitAngle) * radius;
         const dx = ox - a.x;
         const dy = oy - a.y;
         const dist = Math.hypot(dx, dy);
         if (dist > 0.01) {
-          const step = Math.min(dist, PLAYER_AIRCRAFT_SPEED * 0.85 * dt);
+          const step = Math.min(dist, speed * 0.85 * dt);
           a.x += (dx / dist) * step;
           a.y += (dy / dist) * step;
           a.angle = Math.atan2(dy, dx);
@@ -3807,9 +4423,12 @@ export class Simulation {
     this.tick++;
     this.stats.timePlayed += dt;
     this.routeBudget = 2;
+    this.updateMiners(dt);
 
     this.updateSpawns(dt);
     this.updateEnemies(dt);
+    if (this.status !== 'playing') return;
+    this.updateTeleporters(dt);
     if (this.status !== 'playing') return;
     this.updateRoadways(dt);
     if (this.status !== 'playing') return;
@@ -4109,6 +4728,23 @@ export class Simulation {
         st.cooldown = st.cooldown ?? 0;
         st.totalCost = st.totalCost ?? DEFENSE_DEFS[st.defenseType as DefenseType]?.cost ?? 0;
       }
+      if (st.kind === 'teleporter') {
+        st.receiverId = typeof st.receiverId === 'number' ? st.receiverId : null;
+        st.smartRouting = !!st.smartRouting;
+        st.rules = st.rules && typeof st.rules === 'object' ? { ...st.rules } : {};
+        st.teleports = typeof st.teleports === 'number' && st.teleports > 0 ? Math.floor(st.teleports) : 0;
+        st.totalCost = typeof st.totalCost === 'number' ? st.totalCost : teleporterCost(0);
+      }
+      if (st.kind === 'receiver') {
+        st.totalCost = typeof st.totalCost === 'number' ? st.totalCost : RECEIVER_COST;
+      }
+      if (st.kind === 'miner') {
+        st.level = Math.max(0, Math.min(MINER_MAX_LEVEL, Math.floor(typeof st.level === 'number' ? st.level : 0)));
+        st.totalCost = typeof st.totalCost === 'number' ? st.totalCost : MINER_COST;
+        st.buffer = typeof st.buffer === 'number' && st.buffer >= 0 ? st.buffer : 0;
+        st.extracted = typeof st.extracted === 'number' && st.extracted >= 0 ? Math.floor(st.extracted) : 0;
+        if (!st.depositId) st.depositId = sim.world.depositAt(st.x, st.y)?.id ?? '';
+      }
     }
     sim.deploying = !sim.structures.has(sim.baseId);
     sim.enemies = new Map();
@@ -4124,6 +4760,7 @@ export class Simulation {
     }
     sim.projectiles = data.projectiles.map((p) => ({ ...p }));
     sim.playerAircraft = data.playerAircraft.map((a) => ({ ...a }));
+    for (const a of sim.playerAircraft) if (a.kind !== 'jet' && a.kind !== 'interceptor') a.kind = 'interceptor';
     sim.focus = data.focus ? { ...data.focus } : null;
     sim.status = data.status;
     sim.wave = data.wave;

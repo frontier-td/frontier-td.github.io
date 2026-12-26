@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { GameRules, SaveGame } from '../../sim/types';
-import { AIRBASE_COST, ENEMIES, TRAP_DEFS, WEAPONS, turretCost } from '../../sim/content';
+import type { ConnectionInfo, NetworkOptions } from '../../multiplayer/protocol';
+import { AIRBASE_COST, ENEMIES, MINER_COST, RUNWAY_COST, TRAP_DEFS, WEAPONS, turretCost } from '../../sim/content';
 import { DEFENSE_DEFS, TERRAIN_DEFS } from '../../sim/arsenal';
 import type { AudioFx } from '../../engine/audio/audio';
 import { GameSession, type Snapshot } from '../../session';
@@ -33,6 +34,8 @@ import {
 interface GameScreenProps {
   rules: GameRules;
   save: SaveGame | null;
+  /** Present when connected as a multiplayer client. */
+  network?: NetworkOptions;
   audio: AudioFx;
   onExit: () => void;
   onRestart: (rules: GameRules, seed: number) => void;
@@ -63,6 +66,27 @@ function buildHint(snap: Snapshot): { label: string; text: string } | null {
   if (tool.kind === 'airbase') {
     return { label: `Airbase · ${formatCredits(AIRBASE_COST)}`, text: 'Choose a clear 4×3 area to place the Airbase.' };
   }
+  if (tool.kind === 'runway') {
+    return { label: `Runway · ${formatCredits(RUNWAY_COST)}`, text: 'Choose a clear 4×2 area to lay the runway. Two jets launch immediately; build as many runways as you like.' };
+  }
+  if (tool.kind === 'miner') {
+    return {
+      label: `Resource Miner · ${formatCredits(MINER_COST)}`,
+      text: 'Pick a discovered resource deposit cell. Extracts £2.0/s at level 0 and upgrades for more; enemies within 5 grid squares divert to destroy it.',
+    };
+  }
+  if (tool.kind === 'teleporter') {
+    return {
+      label: `Teleporter Gate · ${formatCredits(snap.nextTeleporterCost)}`,
+      text: `${snap.teleporterCount}/${snap.teleporterMax} gates built. Pick an open cell vehicles travel through — every ground vehicle crossing it is warped to its receiver. Each gate costs 1.5× the previous.`,
+    };
+  }
+  if (tool.kind === 'receiver') {
+    return {
+      label: `Receiver · ${formatCredits(snap.receiverCost)}`,
+      text: 'Pick an open cell with a clear route to the base. Teleported vehicles emerge here and resume their assault; construction cannot cut a receiver off from the base.',
+    };
+  }
   if (tool.kind === 'trap') {
     const trap = TRAP_DEFS[tool.trap];
     return { label: `${trap?.name ?? tool.trap} · ${formatCredits(trap?.cost ?? 0)}`, text: 'Pick any open cell — narrow paths catch the most enemies.' };
@@ -84,7 +108,33 @@ function buildHint(snap: Snapshot): { label: string; text: string } | null {
   return { label: `${weapon?.name ?? tool.config.weaponId} turret · ${formatCredits(turretCost(tool.config))}`, text: 'Move the preview over a clear grid cell to place the turret.' };
 }
 
-export function GameScreen({ rules, save, audio, onExit, onRestart }: GameScreenProps) {
+function NetPill({ conn }: { conn: ConnectionInfo }) {
+  return (
+    <span
+      className={`net-pill status-${conn.status}`}
+      role="status"
+      title={
+        conn.error
+          ? conn.error
+          : `Online · Room ${conn.roomId ?? '—'} · ${conn.players.length} player${conn.players.length === 1 ? '' : 's'} · ${conn.url}`
+      }
+    >
+      <i aria-hidden="true" />
+      <span className="net-pill-text">
+        {conn.status === 'connected'
+          ? `ONLINE · ROOM ${conn.roomId ?? '—'}`
+          : conn.status === 'connecting'
+            ? 'CONNECTING…'
+            : conn.status === 'error'
+              ? 'OFFLINE'
+              : 'DISCONNECTED'}
+      </span>
+      {conn.status === 'connected' && conn.players.length > 0 && <em>{conn.players.length}P</em>}
+    </span>
+  );
+}
+
+export function GameScreen({ rules, save, network, audio, onExit, onRestart }: GameScreenProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [snap, setSnap] = useState<Snapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -111,6 +161,7 @@ export function GameScreen({ rules, save, audio, onExit, onRestart }: GameScreen
           onRestart: (r, seed) => callbacksRef.current.onRestart(r, seed),
         },
         save,
+        network,
       );
     } catch (err) {
       console.error('[FRONTIER] Renderer failed to start', err);
@@ -126,7 +177,7 @@ export function GameScreen({ rules, save, audio, onExit, onRestart }: GameScreen
       sessionRef.current = null;
       if (import.meta.env.DEV) delete (window as unknown as { __FRONTIER__?: GameSession }).__FRONTIER__;
     };
-  }, [rules, save, audio]);
+  }, [rules, save, network, audio]);
 
   // Close popovers whenever a modal dialog opens or deployment begins.
   useEffect(() => {
@@ -270,6 +321,7 @@ export function GameScreen({ rules, save, audio, onExit, onRestart }: GameScreen
                 <span className="deploy-chip">Deployment</span>
               </div>
               <span className="deploy-top-meta">{snap.rules.presetName} · {formatCredits(snap.credits)} starting credits</span>
+              {snap.connection && <NetPill conn={snap.connection} />}
             </header>
 
             <div className="deploy-card panel-frame" role="dialog" aria-modal="false" aria-labelledby="deploy-title">
@@ -414,6 +466,7 @@ export function GameScreen({ rules, save, audio, onExit, onRestart }: GameScreen
                 </span>
                 <b className="hud-brand-name">FRONTIER</b>
               </div>
+              {snap.connection && <NetPill conn={snap.connection} />}
               <button
                 type="button"
                 className={`credits-button ${panel === 'credits' ? 'active' : ''}`}
@@ -591,6 +644,10 @@ export function GameScreen({ rules, save, audio, onExit, onRestart }: GameScreen
                 onMountWall={(id, weaponId) => s.mountWallWeapon(id, weaponId)}
                 onUnmountWall={(id) => s.unmountWallWeapon(id)}
                 onUpgradeTrap={(id) => s.upgradeRoadway(id)}
+                onUpgradeTeleporter={(id) => s.upgradeTeleporter(id)}
+                onUpgradeMiner={(id) => s.upgradeMiner(id)}
+                onSetTeleportReceiver={(id, receiverId) => s.setTeleportReceiver(id, receiverId)}
+                onSetTeleportRule={(id, enemyType, receiverId) => s.setTeleportRule(id, enemyType, receiverId)}
                 onSell={(id) => s.sellStructure(id)}
                 onRepair={(id) => s.repairStructure(id)}
                 onBuildAircraft={() => s.buildAircraft()}
@@ -660,7 +717,7 @@ export function GameScreen({ rules, save, audio, onExit, onRestart }: GameScreen
               <nav className="action-bar panel-frame" aria-label="Main actions">
                 <button
                   type="button"
-                  className={`action-btn ${panel === 'build' || snap.buildTool?.kind === 'turret' || snap.buildTool?.kind === 'airbase' ? 'active' : ''}`}
+                  className={`action-btn ${panel === 'build' || snap.buildTool ? 'active' : ''}`}
                   onClick={() => togglePanel('build')}
                   aria-expanded={panel === 'build'}
                   title="Build — turrets, Airbase, Turret Workshop and Explore (B)"
@@ -740,6 +797,7 @@ export function GameScreen({ rules, save, audio, onExit, onRestart }: GameScreen
                     </button>
                   </>
                 )}
+                {!snap.connection && (
                 <button
                   type="button"
                   className={`wave-auto-btn ${snap.autoWaves ? 'on' : ''}`}
@@ -756,6 +814,7 @@ export function GameScreen({ rules, save, audio, onExit, onRestart }: GameScreen
                 >
                   {snap.autoWaves ? <IconPause size={16} /> : <IconPlay size={16} />}
                 </button>
+                )}
               </div>
             </div>
           </footer>
@@ -772,6 +831,22 @@ export function GameScreen({ rules, save, audio, onExit, onRestart }: GameScreen
               onPickAirbase={() => {
                 setPanel(null);
                 s.selectBuildAirbase();
+              }}
+              onPickRunway={() => {
+                setPanel(null);
+                s.selectBuildRunway();
+              }}
+              onPickMiner={() => {
+                setPanel(null);
+                s.selectBuildMiner();
+              }}
+              onPickTeleporter={() => {
+                setPanel(null);
+                s.selectBuildTeleporter();
+              }}
+              onPickReceiver={() => {
+                setPanel(null);
+                s.selectBuildReceiver();
               }}
               onPickTrap={(trap) => {
                 setPanel(null);

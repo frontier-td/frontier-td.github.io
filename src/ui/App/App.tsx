@@ -5,10 +5,11 @@ import { deleteSaveFromDb, loadGameFromDb } from '../../engine/save/db';
 import { MainMenu } from '../MainMenu/MainMenu';
 import { GameScreen } from '../GameScreen/GameScreen';
 import { useSettings } from '../../settings';
+import type { NetworkOptions } from '../../multiplayer/protocol';
 
 type Screen =
   | { kind: 'menu' }
-  | { kind: 'game'; key: number; rules: GameRules; save: SaveGame | null };
+  | { kind: 'game'; key: number; rules: GameRules; save: SaveGame | null; network?: NetworkOptions };
 
 export default function App() {
   const audioRef = useRef<AudioFx | null>(null);
@@ -56,6 +57,14 @@ export default function App() {
     [audio],
   );
 
+  const connectMultiplayer = useCallback(
+    (rules: GameRules, network: NetworkOptions) => {
+      audio.unlock();
+      setScreen({ kind: 'game', key: keyRef.current++, rules, save: null, network });
+    },
+    [audio],
+  );
+
   const continueGame = useCallback(
     (s: SaveGame) => {
       audio.unlock();
@@ -84,7 +93,16 @@ export default function App() {
   }, []);
 
   if (screen.kind === 'menu') {
-    return <MainMenu save={save} saveLoading={saveLoading} onDeploy={deploy} onContinue={continueGame} onDiscardSave={discardSave} />;
+    return (
+      <MainMenu
+        save={save}
+        saveLoading={saveLoading}
+        onDeploy={deploy}
+        onConnectMultiplayer={connectMultiplayer}
+        onContinue={continueGame}
+        onDiscardSave={discardSave}
+      />
+    );
   }
 
   return (
@@ -92,6 +110,7 @@ export default function App() {
       key={screen.key}
       rules={screen.rules}
       save={screen.save}
+      network={screen.network}
       audio={audio}
       onExit={handleExit}
       onRestart={handleRestart}

@@ -19,6 +19,7 @@ import {
   regularPoly,
   ringOfBolts,
   rivet,
+  rrPath,
   rivets,
   steelBox,
 } from './artKit';
@@ -2660,5 +2661,639 @@ export function drawWallMount(ctx: Ctx, s: number): void {
     s * 0.022,
   );
   circle(ctx, c, c, s * 0.058, '#0b1822', '#74e39a', s * 0.016);
+  ctx.restore();
+}
+
+// ---------------------------------------------------------------------------
+// Airfield runway (4×2 cells) and player jets
+// ---------------------------------------------------------------------------
+
+/** Top-down airfield strip: tarmac, hangar apron, threshold markings, centreline and edge lights. */
+export function drawRunway(ctx: Ctx, w: number, h: number): void {
+  const out = '#060d12';
+  ctx.save();
+  // Ground shadow.
+  groundShadow(ctx, w / 2, h / 2 + h * 0.035, w * 0.49, h * 0.48, 0.58);
+
+  // Full tarmac plate.
+  steelBox(ctx, w * 0.012, h * 0.03, w * 0.976, h * 0.94, h * 0.07, lin(ctx, 0, h * 0.03, 0, h * 0.97, [
+    [0, '#2a3742'],
+    [0.32, '#1a252f'],
+    [0.7, '#121b23'],
+    [1, '#0a1117'],
+  ]), out, 5);
+  // Apron band along the top.
+  fillRR(ctx, w * 0.028, h * 0.065, w * 0.944, h * 0.17, h * 0.035, lin(ctx, 0, h * 0.065, 0, h * 0.24, [
+    [0, '#4a5b68'],
+    [0.6, '#2a3843'],
+    [1, '#1a252e'],
+  ]), '#0b141b', 3);
+  // Taxiway lines on the apron.
+  ctx.strokeStyle = 'rgba(240, 196, 92, 0.7)';
+  ctx.lineWidth = 3;
+  ctx.setLineDash([12, 9]);
+  ctx.beginPath();
+  ctx.moveTo(w * 0.06, h * 0.15);
+  ctx.lineTo(w * 0.94, h * 0.15);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Hangar at the right of the apron.
+  const hx = w * 0.7;
+  const hy = h * 0.06;
+  const hw = w * 0.23;
+  const hh = h * 0.19;
+  steelBox(ctx, hx, hy, hw, hh, 8, lin(ctx, hx, hy, hx + hw, hy + hh, [
+    [0, '#768b9b'],
+    [0.4, '#405565'],
+    [1, '#19262f'],
+  ]), out, 3);
+  for (let i = 1; i < 4; i++) {
+    ctx.strokeStyle = 'rgba(8, 16, 22, 0.55)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(hx + (hw * i) / 4, hy + 4);
+    ctx.lineTo(hx + (hw * i) / 4, hy + hh - 4);
+    ctx.stroke();
+  }
+  hazardStrip(ctx, hx + 4, hy + hh - 9, hw - 8, 6, 8, '#ffb648', '#121a21', 2);
+  // Control tower beside the hangar.
+  circle(ctx, w * 0.655, h * 0.16, h * 0.058, '#16252f', out, 3);
+  circle(ctx, w * 0.655, h * 0.16, h * 0.038, radial(ctx, w * 0.655, h * 0.16, h * 0.04, [
+    [0, '#e9fbff'],
+    [0.45, '#6cd7f2'],
+    [1, '#1b5574'],
+  ]), '#071018', 2);
+  // Fuel tanks at the left of the apron.
+  for (let i = 0; i < 2; i++) {
+    const tx = w * (0.075 + i * 0.065);
+    const ty = h * 0.155;
+    circle(ctx, tx, ty, h * 0.048, radial(ctx, tx - h * 0.012, ty - h * 0.012, h * 0.058, [
+      [0, '#d9e6ee'],
+      [0.45, '#7d94a3'],
+      [1, '#233542'],
+    ]), out, 3);
+    circle(ctx, tx, ty, h * 0.018, '#1a2a35', '#8ca4b5', 2);
+  }
+
+  // Runway surface.
+  const rx = w * 0.035;
+  const ry = h * 0.295;
+  const rw = w * 0.93;
+  const rh = h * 0.615;
+  fillRR(ctx, rx, ry, rw, rh, 10, lin(ctx, 0, ry, 0, ry + rh, [
+    [0, '#18232d'],
+    [0.5, '#101920'],
+    [1, '#0b1319'],
+  ]), '#0a1218', 4);
+  // Scuffed tyre marks.
+  ctx.save();
+  rrPath(ctx, rx + 3, ry + 3, rw - 6, rh - 6, 9);
+  ctx.clip();
+  ctx.strokeStyle = 'rgba(210, 225, 235, 0.07)';
+  ctx.lineWidth = 5;
+  for (let i = 0; i < 4; i++) {
+    ctx.beginPath();
+    ctx.moveTo(rx + rw * 0.36 + i * 7, ry + rh * 0.32);
+    ctx.lineTo(rx + rw * 0.72 + i * 7, ry + rh * 0.38);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Centre line dashes.
+  const midY = ry + rh / 2;
+  ctx.fillStyle = 'rgba(242, 236, 214, 0.85)';
+  for (let i = 0; i < 12; i++) {
+    const segW = rw * 0.052;
+    const x = rx + rw * 0.11 + i * (rw * 0.068);
+    if (x + segW > rx + rw * 0.89) break;
+    ctx.fillRect(x, midY - 3, segW, 6);
+  }
+  // Threshold piano keys at both ends.
+  for (const side of [-1, 1]) {
+    const startX = side < 0 ? rx + rw * 0.035 : rx + rw * 0.965 - rw * 0.07;
+    for (let k = 0; k < 6; k++) {
+      const ky = ry + rh * (0.13 + k * 0.135);
+      ctx.fillStyle = 'rgba(244, 240, 222, 0.88)';
+      ctx.fillRect(startX, ky, rw * 0.058, rh * 0.062);
+    }
+  }
+  // Runway designators.
+  ctx.save();
+  ctx.fillStyle = 'rgba(246, 242, 224, 0.92)';
+  ctx.font = `700 ${Math.round(h * 0.15)}px "Avenir Next Condensed", "DIN Alternate", "Arial Narrow", sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('09', rx + rw * 0.165, midY);
+  ctx.fillText('27', rx + rw * 0.835, midY);
+  ctx.restore();
+  // Aiming point blocks.
+  for (const side of [-1, 1]) {
+    const bx = rx + rw * (side < 0 ? 0.33 : 0.61);
+    ctx.fillStyle = 'rgba(244, 240, 222, 0.82)';
+    for (const sy of [-1, 1]) ctx.fillRect(bx, midY + sy * rh * 0.17 - 3, rw * 0.06, 6);
+  }
+  // Edge lines.
+  ctx.strokeStyle = 'rgba(230, 238, 242, 0.52)';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(rx + 10, ry + 8);
+  ctx.lineTo(rx + rw - 10, ry + 8);
+  ctx.moveTo(rx + 10, ry + rh - 8);
+  ctx.lineTo(rx + rw - 10, ry + rh - 8);
+  ctx.stroke();
+  // Edge lights (alternating amber / cyan).
+  for (let i = 0; i <= 18; i++) {
+    const lx = rx + (rw * i) / 18;
+    glowDot(ctx, lx, ry + 8, h * 0.017, i % 2 === 0 ? '#ffb648' : '#7fecff', '#ffffff');
+    glowDot(ctx, lx, ry + rh - 8, h * 0.017, i % 2 === 0 ? '#7fecff' : '#ffb648', '#ffffff');
+  }
+  // Threshold bars at the runway ends.
+  for (const side of [-1, 1]) {
+    const ex = side < 0 ? rx + 6 : rx + rw - 10;
+    ctx.save();
+    ctx.shadowColor = '#9ff5e3';
+    ctx.shadowBlur = 10;
+    ctx.fillStyle = side < 0 ? '#9ff5e3' : '#ffd166';
+    ctx.fillRect(ex, midY - rh * 0.2, 4, rh * 0.16);
+    ctx.fillRect(ex, midY + rh * 0.04, 4, rh * 0.16);
+    ctx.restore();
+  }
+  // Corner chevrons.
+  for (const [cx, cy] of [[w * 0.985, h * 0.06], [w * 0.985, h * 0.955], [w * 0.015, h * 0.955]] as const) {
+    glowDot(ctx, cx, cy, h * 0.018, '#ffb648', '#fff3d6');
+  }
+  ctx.restore();
+}
+
+/** Player jet fighter pointing right (+X), rendered above the battlefield. */
+export function drawJetFighter(ctx: Ctx, s: number): void {
+  ctx.save();
+  ctx.translate(s / 2, s / 2);
+  ctx.shadowColor = 'rgba(0,0,0,0.55)';
+  ctx.shadowBlur = s * 0.05;
+  ctx.shadowOffsetY = s * 0.02;
+  // Under-wing missiles.
+  for (const side of [-1, 1]) {
+    fillRR(ctx, s * -0.1, side * s * 0.27 - s * 0.026, s * 0.26, s * 0.052, s * 0.02, '#5d7385', OUT, s * 0.018);
+    poly(ctx, [[s * 0.16, side * s * 0.27 - s * 0.026], [s * 0.23, side * s * 0.27], [s * 0.16, side * s * 0.27 + s * 0.026]], '#ffb648', OUT, s * 0.015);
+  }
+  // Swept main wings.
+  for (const side of [-1, 1]) {
+    poly(
+      ctx,
+      [
+        [s * 0.1, side * s * 0.07],
+        [s * -0.16, side * s * 0.4],
+        [s * -0.31, side * s * 0.4],
+        [s * -0.2, side * s * 0.07],
+      ],
+      lin(ctx, s * -0.2, side * s * 0.07, s * -0.16, side * s * 0.4, [
+        [0, '#a8c2d4'],
+        [0.4, '#5d7f97'],
+        [1, '#22394c'],
+      ]),
+      OUT,
+      s * 0.026,
+    );
+    // Wing stripe.
+    ctx.strokeStyle = 'rgba(126, 236, 255, 0.8)';
+    ctx.lineWidth = s * 0.018;
+    ctx.beginPath();
+    ctx.moveTo(s * 0.01, side * s * 0.14);
+    ctx.lineTo(s * -0.17, side * s * 0.36);
+    ctx.stroke();
+    // Tail stabiliser.
+    poly(
+      ctx,
+      [
+        [s * -0.27, side * s * 0.07],
+        [s * -0.44, side * s * 0.23],
+        [s * -0.36, side * s * 0.23],
+        [s * -0.18, side * s * 0.07],
+      ],
+      lin(ctx, s * -0.44, side * s * 0.1, s * -0.2, side * s * 0.22, [
+        [0, '#6f8ca1'],
+        [1, '#1f3344'],
+      ]),
+      OUT,
+      s * 0.022,
+    );
+  }
+  // Twin canted tail fins.
+  for (const side of [-1, 1]) {
+    poly(
+      ctx,
+      [
+        [s * -0.18, side * s * 0.055],
+        [s * -0.4, side * s * 0.19],
+        [s * -0.43, side * s * 0.14],
+        [s * -0.28, side * s * 0.05],
+      ],
+      lin(ctx, s * -0.4, side * s * 0.05, s * -0.25, side * s * 0.18, [
+        [0, '#88a6ba'],
+        [1, '#233a4c'],
+      ]),
+      OUT,
+      s * 0.022,
+    );
+  }
+  // Engine nozzles + afterburner glow.
+  for (const side of [-1, 1]) {
+    fillRR(ctx, s * -0.435, side * s * 0.03 - s * 0.032, s * 0.09, s * 0.064, s * 0.02, '#22313e', OUT, s * 0.02);
+    glowDot(ctx, s * -0.455, side * s * 0.03, s * 0.058, '#ff9a3c', '#fff3d6');
+  }
+  // Fuselage.
+  const body = lin(ctx, 0, s * -0.1, 0, s * 0.1, [
+    [0, '#d2e2ee'],
+    [0.3, '#89a8bf'],
+    [0.65, '#42617a'],
+    [1, '#142536'],
+  ]);
+  poly(
+    ctx,
+    [
+      [s * 0.47, 0],
+      [s * 0.2, s * -0.075],
+      [s * -0.06, s * -0.1],
+      [s * -0.4, s * -0.085],
+      [s * -0.43, 0],
+      [s * -0.4, s * 0.085],
+      [s * -0.06, s * 0.1],
+      [s * 0.2, s * 0.075],
+    ],
+    body,
+    OUT,
+    s * 0.03,
+  );
+  // Dorsal stripe and panel lines.
+  fillRR(ctx, s * -0.32, s * -0.02, s * 0.36, s * 0.04, s * 0.02, 'rgba(126, 236, 255, 0.55)');
+  ctx.strokeStyle = 'rgba(8, 18, 26, 0.55)';
+  ctx.lineWidth = s * 0.015;
+  for (const x of [-0.18, -0.02]) {
+    ctx.beginPath();
+    ctx.moveTo(s * x, s * -0.075);
+    ctx.lineTo(s * x, s * 0.075);
+    ctx.stroke();
+  }
+  // Cockpit canopy.
+  ctx.save();
+  ctx.shadowColor = '#7fecff';
+  ctx.shadowBlur = s * 0.05;
+  ellipse(ctx, s * 0.19, 0, s * 0.1, s * 0.052, 0, lin(ctx, 0, s * -0.06, 0, s * 0.06, [
+    [0, '#f2ffff'],
+    [0.35, '#8fe9ff'],
+    [0.72, '#2e8ab5'],
+    [1, '#123247'],
+  ]), '#061018', s * 0.022);
+  ctx.restore();
+  ellipse(ctx, s * 0.21, s * -0.016, s * 0.045, s * 0.014, 0, 'rgba(255,255,255,0.6)');
+  // Nose cone tip.
+  glowDot(ctx, s * 0.43, 0, s * 0.028, '#9fe8ff', '#ffffff');
+  ctx.restore();
+}
+
+// ---------------------------------------------------------------------------
+// Teleporter gate and receiver pads (1×1 drivable warp network)
+// ---------------------------------------------------------------------------
+
+/** Entry warp gate: violet/cyan circular pad with inward chevrons and a swirling core. */
+export function drawTeleporterPad(ctx: Ctx, w: number, h: number): void {
+  const c = Math.min(w, h) / 2;
+  ctx.save();
+  groundShadow(ctx, c, c + c * 0.035, c * 0.49, c * 0.47, 0.6);
+
+  // Outer steel ring.
+  circle(ctx, c, c, c * 0.47, radial(ctx, c - c * 0.12, c - c * 0.16, c * 0.55, [
+    [0, '#607d93'],
+    [0.36, '#314b60'],
+    [0.72, '#172936'],
+    [1, '#0b151d'],
+  ]), OUT, c * 0.055);
+  circle(ctx, c, c, c * 0.41, '#0d1922', OUT, c * 0.03);
+  // Rim bolts.
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * TAU + Math.PI / 8;
+    rivet(ctx, c + Math.cos(a) * c * 0.44, c + Math.sin(a) * c * 0.44, c * 0.022);
+  }
+  // Glowing field trough.
+  ctx.save();
+  ctx.shadowColor = '#b388ff';
+  ctx.shadowBlur = c * 0.18;
+  circle(ctx, c, c, c * 0.36, radial(ctx, c, c, c * 0.36, [
+    [0, 'rgba(226, 210, 255, 0.96)'],
+    [0.28, 'rgba(173, 120, 255, 0.92)'],
+    [0.62, 'rgba(92, 62, 190, 0.86)'],
+    [0.88, 'rgba(38, 28, 96, 0.9)'],
+    [1, 'rgba(10, 16, 36, 0.96)'],
+  ]), '#c7b2ff', c * 0.035);
+  ctx.restore();
+
+  // Swirling spiral arms in the energy field.
+  ctx.save();
+  ctx.globalAlpha = 0.82;
+  for (let arm = 0; arm < 3; arm++) {
+    const base = (arm / 3) * TAU;
+    ctx.beginPath();
+    for (let i = 0; i <= 16; i++) {
+      const t = i / 16;
+      const r = c * (0.06 + 0.25 * t);
+      const a = base + t * 2.5;
+      const x = c + Math.cos(a) * r;
+      const y = c + Math.sin(a) * r;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.strokeStyle = arm === 0 ? '#f4ecff' : '#bfa4ff';
+    ctx.lineWidth = c * 0.035;
+    ctx.lineCap = 'round';
+    ctx.stroke();
+  }
+  ctx.restore();
+  // Bright core lens.
+  ctx.save();
+  ctx.shadowColor = '#e6d6ff';
+  ctx.shadowBlur = c * 0.25;
+  circle(ctx, c, c, c * 0.075, radial(ctx, c, c, c * 0.075, [
+    [0, '#ffffff'],
+    [0.45, '#d8c4ff'],
+    [1, 'rgba(124, 82, 255, 0)'],
+  ]));
+  ctx.restore();
+
+  // Inward facing violet chevrons on four sides (suction cue).
+  ctx.save();
+  ctx.translate(c, c);
+  for (let k = 0; k < 4; k++) {
+    ctx.save();
+    ctx.rotate((k * Math.PI) / 2);
+    ctx.strokeStyle = '#d9c7ff';
+    ctx.lineWidth = c * 0.045;
+    ctx.lineJoin = 'round';
+    ctx.shadowColor = '#a678ff';
+    ctx.shadowBlur = c * 0.1;
+    ctx.beginPath();
+    ctx.moveTo(-c * 0.13, c * 0.57);
+    ctx.lineTo(0, c * 0.43);
+    ctx.lineTo(c * 0.13, c * 0.57);
+    ctx.stroke();
+    ctx.restore();
+  }
+  ctx.restore();
+
+  // Corner emitter studs.
+  for (let k = 0; k < 4; k++) {
+    const a = (k * Math.PI) / 2 + Math.PI / 4;
+    glowDot(ctx, c + Math.cos(a) * c * 0.465, c + Math.sin(a) * c * 0.465, c * 0.055, '#9f7bff', '#f4ecff');
+  }
+  ctx.restore();
+}
+
+/** Receiver pad: amber/cyan landing grid with outward chevrons and beacon lugs. */
+export function drawReceiverPad(ctx: Ctx, w: number, h: number): void {
+  const c = Math.min(w, h) / 2;
+  ctx.save();
+  groundShadow(ctx, c, c + c * 0.035, c * 0.49, c * 0.47, 0.6);
+
+  // Octagonal landing frame.
+  poly(ctx, regularPoly(c, c, c * 0.47, 8, Math.PI / 8), radial(ctx, c - c * 0.1, c - c * 0.14, c * 0.56, [
+    [0, '#7b909d'],
+    [0.4, '#364e5c'],
+    [0.78, '#172a34'],
+    [1, '#0a151c'],
+  ]), OUT, c * 0.052);
+
+  // Inner deck.
+  poly(ctx, regularPoly(c, c, c * 0.385, 8, Math.PI / 8), lin(ctx, 0, c * 0.12, 0, c * 0.88, [
+    [0, '#213946'],
+    [0.55, '#122631'],
+    [1, '#0a161e'],
+  ]), '#6c8796', c * 0.028);
+
+  // Amber landing rings.
+  ctx.save();
+  ctx.shadowColor = '#ffb648';
+  ctx.shadowBlur = c * 0.12;
+  ctx.strokeStyle = '#ffc45c';
+  ctx.lineWidth = c * 0.032;
+  ctx.beginPath();
+  ctx.arc(c, c, c * 0.31, 0, TAU);
+  ctx.stroke();
+  ctx.strokeStyle = 'rgba(127, 236, 255, 0.85)';
+  ctx.lineWidth = c * 0.022;
+  ctx.beginPath();
+  ctx.arc(c, c, c * 0.21, 0, TAU);
+  ctx.stroke();
+  ctx.restore();
+
+  // Crosshair landing guides.
+  ctx.save();
+  ctx.strokeStyle = 'rgba(214, 238, 247, 0.66)';
+  ctx.lineWidth = c * 0.026;
+  for (let k = 0; k < 4; k++) {
+    const a = (k * Math.PI) / 2 + Math.PI / 4;
+    ctx.beginPath();
+    ctx.moveTo(c + Math.cos(a) * c * 0.08, c + Math.sin(a) * c * 0.08);
+    ctx.lineTo(c + Math.cos(a) * c * 0.34, c + Math.sin(a) * c * 0.34);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Outward chevrons (arrival cue).
+  ctx.save();
+  ctx.translate(c, c);
+  for (let k = 0; k < 4; k++) {
+    ctx.save();
+    ctx.rotate((k * Math.PI) / 2);
+    ctx.strokeStyle = '#ffd27d';
+    ctx.lineWidth = c * 0.048;
+    ctx.lineJoin = 'round';
+    ctx.shadowColor = '#ff9f43';
+    ctx.shadowBlur = c * 0.12;
+    ctx.beginPath();
+    ctx.moveTo(-c * 0.125, c * 0.49);
+    ctx.lineTo(0, c * 0.63);
+    ctx.lineTo(c * 0.125, c * 0.49);
+    ctx.stroke();
+    ctx.restore();
+  }
+  ctx.restore();
+
+  // Center beacon.
+  ctx.save();
+  ctx.shadowColor = '#ffb648';
+  ctx.shadowBlur = c * 0.22;
+  circle(ctx, c, c, c * 0.085, radial(ctx, c, c, c * 0.085, [
+    [0, '#ffffff'],
+    [0.4, '#ffe0a1'],
+    [0.8, '#ff9a3c'],
+    [1, 'rgba(120, 60, 12, 0)'],
+  ]), '#fff2cc', c * 0.012);
+  ctx.restore();
+
+  // Corner beacon lugs.
+  for (let k = 0; k < 4; k++) {
+    const a = (k * Math.PI) / 2 + Math.PI / 4;
+    const bx = c + Math.cos(a) * c * 0.42;
+    const by = c + Math.sin(a) * c * 0.42;
+    circle(ctx, bx, by, c * 0.055, '#13232d', OUT, c * 0.022);
+    glowDot(ctx, bx, by, c * 0.045, k % 2 === 0 ? '#7fecff' : '#ffb648', '#ffffff');
+  }
+  ctx.restore();
+}
+
+// ---------------------------------------------------------------------------
+// Resource Miner: drill rig built on a resource deposit
+// ---------------------------------------------------------------------------
+
+/** Top-down mining rig: bolted deck, ore hopper, conveyor chute, hazard trim and drill housing. */
+export function drawMiner(ctx: Ctx, w: number, h: number): void {
+  const c = Math.min(w, h) / 2;
+  ctx.save();
+  groundShadow(ctx, c, c + c * 0.035, c * 0.48, c * 0.46, 0.6);
+
+  // Octagonal heavy deck.
+  poly(ctx, regularPoly(c, c, c * 0.47, 8, Math.PI / 8), radial(ctx, c - c * 0.12, c - c * 0.16, c * 0.57, [
+    [0, '#7d8f9c'],
+    [0.36, '#465966'],
+    [0.72, '#22333f'],
+    [1, '#0e1a22'],
+  ]), OUT, c * 0.052);
+  poly(ctx, regularPoly(c, c, c * 0.405, 8, Math.PI / 8), lin(ctx, 0, c * 0.12, 0, c * 0.9, [
+    [0, '#2f4350'],
+    [0.5, '#1a2b36'],
+    [1, '#0d1a22'],
+  ]), '#7d95a4', c * 0.026);
+
+  // Deck panel seams.
+  ctx.save();
+  ctx.strokeStyle = 'rgba(8, 18, 26, 0.55)';
+  ctx.lineWidth = c * 0.028;
+  for (let k = 0; k < 4; k++) {
+    const a = (k * Math.PI) / 2 + Math.PI / 4;
+    ctx.beginPath();
+    ctx.moveTo(c + Math.cos(a) * c * 0.2, c + Math.sin(a) * c * 0.2);
+    ctx.lineTo(c + Math.cos(a) * c * 0.4, c + Math.sin(a) * c * 0.4);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Hazard trim along the lower edge and amber corner lamps.
+  hazardStrip(ctx, c * 0.56, c * 1.38, c * 0.88, c * 0.105, c * 0.085, '#ffb648', '#131c22', 2);
+  for (const [ang, col] of [[Math.PI * 0.75, '#ffb648'], [Math.PI * 0.25, '#7fecff'], [Math.PI * 1.25, '#ffb648'], [Math.PI * 1.75, '#7fecff']] as const) {
+    glowDot(ctx, c + Math.cos(ang) * c * 0.43, c + Math.sin(ang) * c * 0.43, c * 0.05, col, '#ffffff');
+  }
+  for (let k = 0; k < 8; k++) {
+    const a = (k / 8) * TAU + Math.PI / 8;
+    rivet(ctx, c + Math.cos(a) * c * 0.455, c + Math.sin(a) * c * 0.455, c * 0.02);
+  }
+
+  // Ore hopper bins on the left and right flanks (crystalline chunks).
+  for (const side of [-1, 1]) {
+    const hx = c + side * c * 0.335 - c * 0.105;
+    const hy = c - c * 0.26;
+    fillRR(ctx, hx, hy, c * 0.21, c * 0.46, c * 0.045, lin(ctx, hx, hy, hx, hy + c * 0.46, [
+      [0, '#3a4f5d'],
+      [1, '#162531'],
+    ]), '#8ba2b1', c * 0.024);
+    // glowing ore chunks inside
+    const oreCols = side < 0 ? ['#7fe8ff', '#b7f6ff', '#4fc9f0'] : ['#ffc45c', '#ffe3a1', '#ff9f43'];
+    for (let i = 0; i < 3; i++) {
+      const ox = hx + c * (0.055 + i * 0.05);
+      const oy = hy + c * (0.13 + (i % 2) * 0.16);
+      poly(ctx, [[ox, oy - c * 0.05], [ox + c * 0.045, oy - c * 0.005], [ox + c * 0.02, oy + c * 0.055], [ox - c * 0.04, oy + c * 0.025]], oreCols[i], '#0a151c', c * 0.018);
+    }
+  }
+
+  // Drill housing turntable ring.
+  ctx.save();
+  ctx.shadowColor = '#ffb648';
+  ctx.shadowBlur = c * 0.14;
+  circle(ctx, c, c, c * 0.25, radial(ctx, c - c * 0.04, c - c * 0.06, c * 0.3, [
+    [0, '#d7e2ea'],
+    [0.35, '#8096a6'],
+    [0.72, '#314655'],
+    [1, '#101e28'],
+  ]), '#08131b', c * 0.04);
+  ctx.restore();
+  circle(ctx, c, c, c * 0.17, radial(ctx, c, c, c * 0.17, [
+    [0, '#ffdf9e'],
+    [0.4, '#c47a2c'],
+    [0.8, '#3f2a14'],
+    [1, '#17110b'],
+  ]), '#ffb648', c * 0.028);
+  // Gear teeth around the turntable.
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * TAU;
+    const tx = c + Math.cos(a) * c * 0.315;
+    const ty = c + Math.sin(a) * c * 0.315;
+    ctx.save();
+    ctx.translate(tx, ty);
+    ctx.rotate(a);
+    ctx.fillStyle = i % 2 === 0 ? '#9eb3c1' : '#637b8b';
+    ctx.strokeStyle = OUT;
+    ctx.lineWidth = c * 0.018;
+    ctx.beginPath();
+    ctx.rect(-c * 0.05, -c * 0.03, c * 0.09, c * 0.06);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Discharge chute / conveyor leading south off the deck.
+  const chuteX = c - c * 0.11;
+  const chuteY = c + c * 0.34;
+  fillRR(ctx, chuteX, chuteY, c * 0.22, c * 0.5, c * 0.04, lin(ctx, chuteX, chuteY, chuteX + c * 0.22, chuteY, [
+    [0, '#1a2a35'],
+    [0.5, '#3d5362'],
+    [1, '#162530'],
+  ]), '#8da3b2', c * 0.026);
+  // Conveyor rollers.
+  for (let i = 0; i < 4; i++) {
+    const ry = chuteY + c * (0.075 + i * 0.1);
+    fillRR(ctx, chuteX + c * 0.03, ry, c * 0.16, c * 0.045, c * 0.02, i % 2 === 0 ? '#ffb648' : '#243642', '#0a151c', c * 0.016);
+  }
+  // Loose ore nuggets on the belt.
+  for (let i = 0; i < 3; i++) {
+    circle(ctx, chuteX + c * (0.08 + (i % 2) * 0.07), chuteY + c * (0.1 + i * 0.115), c * 0.028, i % 2 === 0 ? '#9fe8ff' : '#ffcf7a', '#15242e', c * 0.014);
+  }
+  ctx.restore();
+}
+
+/** Transparent rotating drill / auger overlay for the miner. */
+export function drawMinerDrill(ctx: Ctx, w: number, h: number): void {
+  const c = Math.min(w, h) / 2;
+  ctx.save();
+  ctx.translate(c, c);
+  ctx.lineCap = 'round';
+  // Three hardened auger arms with cutting tips.
+  for (let k = 0; k < 3; k++) {
+    ctx.save();
+    ctx.rotate((k * TAU) / 3);
+    ctx.shadowColor = '#ffb648';
+    ctx.shadowBlur = c * 0.08;
+    ctx.strokeStyle = '#e7eef3';
+    ctx.lineWidth = c * 0.075;
+    ctx.beginPath();
+    ctx.moveTo(c * 0.05, 0);
+    ctx.lineTo(c * 0.32, 0);
+    ctx.stroke();
+    ctx.strokeStyle = '#8ea6b6';
+    ctx.lineWidth = c * 0.045;
+    ctx.beginPath();
+    ctx.moveTo(c * 0.12, 0);
+    ctx.lineTo(c * 0.29, c * 0.07);
+    ctx.stroke();
+    // Cutting tip
+    poly(ctx, [[c * 0.3, -c * 0.055], [c * 0.4, 0], [c * 0.3, c * 0.055]], '#ffd166', '#0a151c', c * 0.022);
+    ctx.restore();
+  }
+  // Central hub cap.
+  circle(ctx, 0, 0, c * 0.085, radial(ctx, -c * 0.02, -c * 0.02, c * 0.1, [
+    [0, '#ffffff'],
+    [0.45, '#ffd166'],
+    [1, '#8a4a16'],
+  ]), '#0a151c', c * 0.024);
+  circle(ctx, 0, 0, c * 0.028, '#1a2730', '#c7d6e0', c * 0.016);
   ctx.restore();
 }

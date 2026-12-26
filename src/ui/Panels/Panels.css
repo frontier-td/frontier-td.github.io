@@ -643,3 +643,46 @@
 .upgrade-name:has(.upgrade-desc) > b { white-space: normal; }
 .upgrade-btn { white-space: nowrap; }
 .upgrade-row .upgrade-desc { white-space: normal; max-width: 100%; }
+
+/* Teleport network configuration */
+.teleport-config { display: flex; flex-direction: column; gap: 8px; margin: 8px 0 4px; }
+.teleport-config label,
+.teleport-rule {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+  color: #c5d6e2;
+}
+.teleport-config select,
+.teleport-rule select {
+  flex: 0 1 58%;
+  min-width: 0;
+  max-width: 100%;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid rgba(111, 231, 255, 0.28);
+  background: rgba(8, 18, 26, 0.92);
+  color: #e6f4fb;
+  font: inherit;
+  font-size: 12px;
+}
+.teleport-rule select { border-color: rgba(180, 140, 255, 0.32); }
+.teleport-config select:focus-visible,
+.teleport-rule select:focus-visible { outline: 2px solid #9f7bff; outline-offset: 1px; }
+.teleport-config select:disabled,
+.teleport-rule select:disabled { opacity: 0.55; }
+.teleport-rules { display: flex; flex-direction: column; gap: 7px; margin-top: 6px; }
+.build-item.teleporter .build-item-icon { color: #c7a6ff; border-color: rgba(167, 123, 255, 0.42); }
+.build-item.receiver .build-item-icon { color: #ffcf7a; border-color: rgba(255, 190, 92, 0.42); }
+.build-item.locked { opacity: 0.55; cursor: not-allowed; }
+@media (max-width: 600px) {
+  .teleport-config label,
+  .teleport-rule { flex-wrap: wrap; }
+  .teleport-config select,
+  .teleport-rule select { flex: 1 1 100%; }
+}
+.build-item.miner .build-item-icon { color: #ffd166; border-color: rgba(255, 196, 92, 0.42); }
+.info-box.miner-threat { border-color: rgba(255, 170, 80, 0.5); background: rgba(44, 27, 10, 0.72); }
+.info-box.miner-threat .section-label { color: #ffd08a; }

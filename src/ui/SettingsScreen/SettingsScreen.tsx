@@ -415,6 +415,13 @@ export function SettingsScreen() {
             {category === 'interface' && (
               <>
                 <SettingRow
+                  title="Screen shake"
+                  description="Camera shake from heavy impacts, explosions and boss kills. Turn off for a steadier view; reduced-motion mode also disables it."
+                  hint="Shake is purely visual — it never changes aiming or simulation results."
+                >
+                  <Toggle label="Screen shake" checked={settings.screenShake} onChange={(screenShake) => patch({ screenShake })} />
+                </SettingRow>
+                <SettingRow
                   title="Damage numbers"
                   description="Floating numbers over enemies hit by your turrets. Turning this off reduces DOM updates during large fights without hiding health bars."
                   hint="Combat reports and tower telemetry are unaffected."

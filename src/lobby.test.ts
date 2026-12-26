@@ -5,6 +5,7 @@ import {
   DEFAULT_PLAYER_IDENTITY,
   arcadeType,
   buildArcadeRules,
+  buildMultiplayerRules,
   dailySeed,
   lobbyScene,
   lobbySelectionSummary,
@@ -72,6 +73,17 @@ describe('lobby state', () => {
 
     const endless = buildArcadeRules('endless', 1);
     expect(endless.totalWaves).toBe(0);
+  });
+
+  it('builds shared-command rulesets for multiplayer rooms', () => {
+    const rules = buildMultiplayerRules('team-survival', 4242);
+    expect(rules.seed).toBe(4242);
+    expect(rules.presetId).toBe('multiplayer-team-survival');
+    expect(rules.presetName).toContain('Multiplayer');
+    expect(rules.totalWaves).toBeGreaterThanOrEqual(10);
+    expect(rules.aircraftEnabled).toBe(false);
+    const pvp = buildMultiplayerRules('pvp', 7);
+    expect(pvp.presetId).toBe('multiplayer-pvp');
   });
 
   it('builds a stable, day-specific seed for the Daily Challenge', () => {

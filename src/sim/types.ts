@@ -224,7 +224,7 @@ export interface TowerWarning {
 // Structures
 // ---------------------------------------------------------------------------
 
-export type StructureKind = 'base' | 'wall' | 'turret' | 'airbase' | 'roadway' | 'defense';
+export type StructureKind = 'base' | 'wall' | 'turret' | 'airbase' | 'roadway' | 'defense' | 'runway' | 'teleporter' | 'receiver' | 'miner';
 
 /** Drivable trap variants laid with Build → Traps (core ids and registered mod traps). */
 export type TrapKind = string;
@@ -283,6 +283,48 @@ export interface AirbaseStructure extends StructureCommon {
   totalCost: number;
 }
 
+/** Player-built airfield strip (4×2). Always available, stackable, launches two jets on completion. */
+export interface RunwayStructure extends StructureCommon {
+  kind: 'runway';
+  totalCost: number;
+}
+
+/** Drivable warp gate (1×1). Ground vehicles crossing it are teleported to its linked receiver. */
+export interface TeleporterStructure extends StructureCommon {
+  kind: 'teleporter';
+  totalCost: number;
+  /** Default destination receiver; null when unlinked. */
+  receiverId: number | null;
+  /** Expensive Smart Routing upgrade: per-vehicle-type destination overrides (enemy type -> receiver id). */
+  smartRouting?: boolean;
+  rules?: Record<EnemyType, number>;
+  /** Vehicles teleported through this gate. */
+  teleports?: number;
+}
+
+/** Exit pad (1×1) for teleporters. Must always keep an open route to the command base. */
+export interface ReceiverStructure extends StructureCommon {
+  kind: 'receiver';
+  totalCost: number;
+}
+
+/**
+ * Resource Miner built on a resource deposit cell. Extracts credits into the player's bank
+ * over time (upgradable yield) and is targeted by enemies that come within 5 grid squares.
+ */
+export interface MinerStructure extends StructureCommon {
+  kind: 'miner';
+  totalCost: number;
+  /** Upgrade level 0..MINER_MAX_LEVEL; each level raises extraction rate. */
+  level: number;
+  /** World deposit id under this miner. */
+  depositId: string;
+  /** Fractional credit remainder carried between ticks. */
+  buffer?: number;
+  /** Lifetime credits extracted by this miner. */
+  extracted?: number;
+}
+
 /** Disguised road trap: vehicles drive over it; every Nth vehicle is snapped away. */
 export interface RoadwayStructure extends StructureCommon {
   kind: 'roadway';
@@ -314,7 +356,7 @@ export interface DefenseStructure extends StructureCommon {
   lastTargetId?: number | null;
 }
 
-export type Structure = BaseStructure | WallStructure | TurretStructure | AirbaseStructure | RoadwayStructure | DefenseStructure;
+export type Structure = BaseStructure | WallStructure | TurretStructure | AirbaseStructure | RunwayStructure | TeleporterStructure | ReceiverStructure | MinerStructure | RoadwayStructure | DefenseStructure;
 
 // ---------------------------------------------------------------------------
 // Enemies
@@ -439,6 +481,12 @@ export interface Enemy {
   lastDamageSource?: string;
   /** Cooldown timestamp for repeated singularity core bursts. */
   nextGravityBurst?: number;
+  /** Cannot be teleported again before this simulation time (prevents endless pad loops). */
+  teleportReadyAt?: number;
+  /** Stacked knockback resistance from repeated wind pushes (diminishing returns); decays over time. */
+  knockbackResist?: number;
+  /** Simulation time of the last wind push, used to decay knockbackResist. */
+  knockbackLastAt?: number;
 }
 
 export interface PlayerAircraft {
@@ -449,7 +497,10 @@ export interface PlayerAircraft {
   cooldown: number;
   targetId: number | null;
   orbitAngle: number;
+  /** Source hangar structure id (Airbase for interceptors, Runway for jets). */
   airbaseId: number;
+  /** Interceptors orbit the base; jets patrol their runway and hunt across a wider radius. */
+  kind?: 'interceptor' | 'jet';
 }
 
 // ---------------------------------------------------------------------------
@@ -515,6 +566,7 @@ export type SimEvent =
   | { type: 'structureDestroyed'; id: number; kind: StructureKind; x: number; y: number; by: 'saboteur'; name: string }
   | { type: 'roadwaySnap'; x: number; y: number; enemyType: EnemyType; boss: boolean; chained: number; threshold: number }
   | { type: 'trapTrigger'; x: number; y: number; trapType: TrapKind; enemyType: EnemyType | null }
+  | { type: 'teleport'; enemyId: number; enemyType: EnemyType; teleporterId: number; receiverId: number; fromX: number; fromY: number; toX: number; toY: number }
   | { type: 'obstacleHit'; x: number; y: number; by: 'siege' | 'colossus' }
   | { type: 'obstacleDestroyed'; id: string; x: number; y: number; name: string }
   | { type: 'pulse'; x: number; y: number; radius: number; kind: 'radiation' | 'push' | 'blackhole' | 'void' | 'frost' | 'fracture' | 'singularity' | 'blades' | 'gate' | 'annihilation'; color?: string }

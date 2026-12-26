@@ -16,7 +16,7 @@
   "canHitAir": false,
   "requiresLos": false,
   "homing": false,
-  "description": "Summons a whirlwind that lifts nearby ground vehicles (not the Colossus) and carries them back away from the base. Damage upgrades strengthen the winds and push further.",
+  "description": "Summons a whirlwind that lifts nearby ground vehicles (not the Colossus) and pushes them back away from the base. Repeated pushes on the same vehicle have diminishing returns, so enemies can still close in. Damage upgrades strengthen the winds and push further.",
   "color": "#9ff5e3",
   "projectileRef": "core:cyclone",
   "abilityRefs": [

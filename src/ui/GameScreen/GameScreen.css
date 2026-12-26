@@ -74,6 +74,72 @@
   letter-spacing: 0.07em;
   color: var(--text);
 }
+.net-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid rgba(135, 157, 85, 0.32);
+  border-radius: 999px;
+  background: rgba(17, 28, 17, 0.72);
+  color: #cfe3ad;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+}
+.net-pill i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #9ed36a;
+  box-shadow: 0 0 8px rgba(158, 211, 106, 0.8);
+  animation: netPillPulse 2.2s ease-in-out infinite;
+}
+.net-pill em {
+  font-style: normal;
+  color: var(--text-2);
+  font-size: 9px;
+}
+.net-pill.status-connecting {
+  border-color: rgba(196, 168, 95, 0.35);
+  color: #e2cd93;
+}
+.net-pill.status-connecting i {
+  background: #e2cd93;
+  box-shadow: 0 0 8px rgba(226, 205, 147, 0.7);
+}
+.net-pill.status-error,
+.net-pill.status-disconnected {
+  border-color: rgba(207, 108, 99, 0.45);
+  color: #ffb3ad;
+}
+.net-pill.status-error i,
+.net-pill.status-disconnected i {
+  background: #ff7b70;
+  box-shadow: 0 0 8px rgba(255, 123, 112, 0.7);
+  animation: none;
+}
+@keyframes netPillPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+@media (max-width: 720px) {
+  .net-pill {
+    height: 26px;
+    padding: 0 7px;
+    font-size: 8.5px;
+  }
+  .net-pill em {
+    display: none;
+  }
+}
+.net-pill + .credits-button {
+  margin-left: 0;
+}
 .credits-button {
   display: inline-flex;
   align-items: center;

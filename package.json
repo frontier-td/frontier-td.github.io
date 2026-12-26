@@ -3,14 +3,16 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "FRONTIER — 2D top-down sci-fi tower defence and battlefield engineering.",
+  "description": "FRONTIER \u2014 2D top-down sci-fi tower defence and battlefield engineering.",
   "homepage": "https://frontier-td.github.io/",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "server:build": "node scripts/build-server.mjs",
+    "server": "node scripts/build-server.mjs && node server/dist/server.mjs"
   },
   "dependencies": {
     "react": "^19.3.1",

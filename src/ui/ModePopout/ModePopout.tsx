@@ -77,7 +77,7 @@ export function ModePopout({ state, hasSave, saveLoading, onChange, onClose }: M
               </span>
               <span className="mp-cat-copy">
                 <b>Multiplayer</b>
-                <em>Community servers and official matchmaking — coming in a future update.</em>
+                <em>Host or join a shared-command room on a community server. Official matchmaking is still in development.</em>
               </span>
               <RadioMark selected={state.mode === 'multiplayer'} />
             </button>

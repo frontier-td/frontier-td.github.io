@@ -227,6 +227,10 @@ interface StructurePanelProps {
   onMountWall: (id: number, weaponId: string) => void;
   onUnmountWall: (id: number) => void;
   onUpgradeTrap: (id: number) => void;
+  onUpgradeTeleporter: (id: number) => void;
+  onUpgradeMiner: (id: number) => void;
+  onSetTeleportReceiver: (id: number, receiverId: number | null) => void;
+  onSetTeleportRule: (id: number, enemyType: string, receiverId: number | null) => void;
   onSell: (id: number) => void;
   onRepair: (id: number) => void;
   onBuildAircraft: () => void;
@@ -535,6 +539,10 @@ export function StructurePanel({
   onMountWall,
   onUnmountWall,
   onUpgradeTrap,
+  onUpgradeTeleporter,
+  onUpgradeMiner,
+  onSetTeleportReceiver,
+  onSetTeleportRule,
   onSell,
   onRepair,
   onBuildAircraft,
@@ -558,6 +566,19 @@ export function StructurePanel({
     kicker = 'Support';
     title = 'Airbase';
     infoTopic = 'aircraft';
+  } else if (info.kind === 'runway') {
+    kicker = 'Air support';
+    title = 'Runway';
+    infoTopic = 'aircraft';
+  } else if (info.kind === 'teleporter') {
+    kicker = 'Teleport network';
+    title = 'Teleporter Gate';
+  } else if (info.kind === 'receiver') {
+    kicker = 'Teleport network';
+    title = 'Receiver';
+  } else if (info.kind === 'miner') {
+    kicker = 'Economy';
+    title = 'Resource Miner';
   } else if (info.kind === 'roadway') {
     const trap = TRAP_DEFS[roadway?.trapType ?? 'roadway'];
     kicker = trap.id === 'roadway' ? 'Trap · Upgradable' : 'Trap';
@@ -669,6 +690,191 @@ export function StructurePanel({
           onOpenWorkshop={onOpenWorkshop}
         />
       )}
+
+      {info.kind === 'teleporter' && info.teleporter && (() => {
+        const tp = info.teleporter;
+        return (
+          <>
+            <div className="stat-row three">
+              <div><span>Warped</span><b>{tp.teleports}</b></div>
+              <div><span>Routing</span><b className={tp.smartRouting ? 'on' : ''}>{tp.smartRouting ? 'Smart' : 'Basic'}</b></div>
+              <div><span>Receivers</span><b>{tp.receivers.length}</b></div>
+            </div>
+            <p className="field-help">
+              Any ground vehicle that travels over this pad is instantly warped to its destination receiver. Receivers must keep an open route to the base; construction that would cut one off is blocked. Aircraft fly over untouched.
+            </p>
+            <div className="teleport-config">
+              <label>
+                <span>Default receiver</span>
+                <select
+                  value={tp.receiverId !== null && tp.receivers.some((r) => r.id === tp.receiverId) ? tp.receiverId : ''}
+                  disabled={tp.receivers.length === 0}
+                  onChange={(e) => onSetTeleportReceiver(info.id, e.target.value === '' ? null : Number(e.target.value))}
+                  aria-label="Default receiver"
+                >
+                  <option value="">{tp.receivers.length === 0 ? 'No receiver built' : 'Not linked'}</option>
+                  {tp.receivers.map((r) => (
+                    <option key={r.id} value={r.id}>{r.label}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <section className="upgrade-section" aria-label="Smart Routing">
+              <div className="section-line">
+                <h3>Smart Routing</h3>
+                <span className="helper">{tp.smartRouting ? 'Installed' : 'Per-vehicle rules'}</span>
+              </div>
+              {tp.smartRouting ? (
+                <>
+                  <p className="field-help">Send each vehicle type to its own receiver. Unassigned types use the default receiver.</p>
+                  <div className="teleport-rules">
+                    {tp.enemyTypes.map((et) => {
+                      const raw = tp.rules[et.type];
+                      const current = typeof raw === 'number' && tp.receivers.some((r) => r.id === raw) ? raw : '';
+                      return (
+                        <label className="teleport-rule" key={et.type}>
+                          <span>{et.name}</span>
+                          <select
+                            value={current}
+                            disabled={tp.receivers.length === 0}
+                            onChange={(e) => onSetTeleportRule(info.id, et.type, e.target.value === '' ? null : Number(e.target.value))}
+                            aria-label={`Receiver for ${et.name}`}
+                          >
+                            <option value="">
+                              {tp.receivers.length === 0 ? 'No receiver built' : tp.receiverId !== null && tp.receivers.some((r) => r.id === tp.receiverId) ? `Default · Receiver #${tp.receiverId}` : 'Default (unlinked)'}
+                            </option>
+                            {tp.receivers.map((r) => (
+                              <option key={r.id} value={r.id}>{r.label}</option>
+                            ))}
+                          </select>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </>
+              ) : (
+                <>
+                  <p className="field-help">
+                    A very expensive permanent upgrade for this gate: route different vehicle types to different receivers. Ground vehicles only; aircraft fly over pads untouched.
+                  </p>
+                  <div className="upgrade-row">
+                    <div className="upgrade-name">
+                      <b>Smart Routing <em className="upgrade-level">one-time</em></b>
+                      <span className="upgrade-desc">Choose a destination receiver for every vehicle type.</span>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn secondary small upgrade-btn"
+                      disabled={credits < tp.smartCost}
+                      title={credits < tp.smartCost ? `Need ${formatCredits(tp.smartCost - credits)} more` : 'Install Smart Routing on this gate'}
+                      onClick={() => onUpgradeTeleporter(info.id)}
+                    >
+                      Install · {formatCredits(tp.smartCost)}
+                    </button>
+                  </div>
+                </>
+              )}
+            </section>
+            {tp.receivers.length === 0 && (
+              <p className="field-help">Build a Receiver to give this gate a destination. New receivers link unlinked gates automatically.</p>
+            )}
+            <div className="panel-actions">
+              {info.repairCost > 0 && (
+                <button type="button" className="btn secondary small" onClick={() => onRepair(info.id)} disabled={credits < info.repairCost}>
+                  Repair · {formatCredits(info.repairCost)}
+                </button>
+              )}
+              <button type="button" className="btn danger small" onClick={() => onSell(info.id)}>
+                Remove teleporter · +{formatCredits(info.sellValue)}
+              </button>
+            </div>
+          </>
+        );
+      })()}
+
+      {info.kind === 'receiver' && info.receiver && (
+        <>
+          <div className="stat-row three">
+            <div><span>Gates delivering</span><b>{info.receiver.linkedTeleporters}</b></div>
+            <div><span>Smart rules</span><b>{info.receiver.smartLinks}</b></div>
+            <div><span>Base route</span><b className={info.receiver.accessible ? 'on' : 'off'}>{info.receiver.accessible ? 'Open' : 'Blocked'}</b></div>
+          </div>
+          <p className="field-help">
+            Teleported ground vehicles emerge on this pad and resume their assault from here. A receiver must always be able to access the base along an open route — walls and hazards that would cut it off are rejected.
+          </p>
+          <div className="panel-actions">
+            {info.repairCost > 0 && (
+              <button type="button" className="btn secondary small" onClick={() => onRepair(info.id)} disabled={credits < info.repairCost}>
+                Repair · {formatCredits(info.repairCost)}
+              </button>
+            )}
+            <button type="button" className="btn danger small" onClick={() => onSell(info.id)}>
+              Remove receiver · +{formatCredits(info.sellValue)}
+            </button>
+          </div>
+          <p className="field-help">Removing a receiver re-links its gates to another receiver when one exists; smart rules pointing here are cleared.</p>
+        </>
+      )}
+
+      {info.kind === 'miner' && info.miner && (() => {
+        const m = info.miner;
+        return (
+          <>
+            <div className="stat-row three">
+              <div><span>Income</span><b className="credit">{formatCredits(m.rate)}/s</b></div>
+              <div><span>Level</span><b>{m.level} / {m.maxLevel}</b></div>
+              <div><span>Extracted</span><b>{formatCredits(m.extracted)}</b></div>
+            </div>
+            <p className="field-help">
+              {m.depositName} deposit · Income is banked continuously while the mission runs. Enemies within {m.aggroRange} grid squares divert from the base to attack this miner.
+            </p>
+            {m.threatsNear > 0 && (
+              <div className="info-box miner-threat" role="status">
+                <span className="section-label">Under threat</span>
+                <p>
+                  {m.threatsNear === 1 ? '1 enemy is' : `${m.threatsNear} enemies are`} within {m.aggroRange} cells. Intercept them or wall off the approach to keep this miner extracting.
+                </p>
+              </div>
+            )}
+            <section className="upgrade-section" aria-label="Miner upgrades">
+              <div className="section-line">
+                <h3>Extraction upgrade</h3>
+                <span className="helper">Level {m.level} / {m.maxLevel}</span>
+              </div>
+              {m.upgradeCost !== null && m.nextRate !== null ? (
+                <div className="upgrade-row">
+                  <div className="upgrade-name">
+                    <b>Deeper Bore → Lv {m.level + 1}</b>
+                    <span className="upgrade-desc">Next: {formatCredits(m.nextRate)}/s (currently {formatCredits(m.rate)}/s) · +10% health</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn secondary small upgrade-btn"
+                    disabled={credits < m.upgradeCost}
+                    title={credits < m.upgradeCost ? `Need ${formatCredits(m.upgradeCost - credits)} more` : 'Upgrade miner extraction rate'}
+                    onClick={() => onUpgradeMiner(info.id)}
+                  >
+                    Upgrade · {formatCredits(m.upgradeCost)}
+                  </button>
+                </div>
+              ) : (
+                <p className="field-help">Maximum extraction level reached.</p>
+              )}
+            </section>
+            <div className="panel-actions">
+              {info.repairCost > 0 && (
+                <button type="button" className="btn secondary small" onClick={() => onRepair(info.id)} disabled={credits < info.repairCost}>
+                  Repair · {formatCredits(info.repairCost)}
+                </button>
+              )}
+              <button type="button" className="btn danger small" onClick={() => onSell(info.id)}>
+                Remove miner · +{formatCredits(info.sellValue)}
+              </button>
+            </div>
+            <p className="field-help">Removing the miner leaves the deposit in place so a new miner can be built on this cell later.</p>
+          </>
+        );
+      })()}
 
       {info.kind === 'base' && (
         <>
@@ -795,6 +1001,30 @@ export function StructurePanel({
               Sell structure · +{formatCredits(info.sellValue)}
             </button>
           </div>
+        </>
+      )}
+
+      {info.kind === 'runway' && info.runway && (
+        <>
+          <div className="stat-row three">
+            <div><span>Jets airborne</span><b>{info.runway.jets}</b></div>
+            <div><span>Role</span><b>Air superiority</b></div>
+            <div><span>Stackable</span><b>Yes</b></div>
+          </div>
+          <p className="field-help">
+            Runway jets patrol their strip and hunt ground and air targets across a wide radius. Each runway launches two jets and works even when the optional aircraft rule is off.
+          </p>
+          <div className="panel-actions">
+            {info.repairCost > 0 && (
+              <button type="button" className="btn secondary small" onClick={() => onRepair(info.id)} disabled={credits < info.repairCost}>
+                Repair · {formatCredits(info.repairCost)}
+              </button>
+            )}
+            <button type="button" className="btn danger small" onClick={() => onSell(info.id)}>
+              Decommission · +{formatCredits(info.sellValue)}
+            </button>
+          </div>
+          <p className="field-help">Decommissioning the runway removes its jets. Build additional runways to stack more jets.</p>
         </>
       )}
 

@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useState } from 'react';
 import type { GameRules, SaveGame } from '../../sim/types';
+import type { NetworkOptions } from '../../multiplayer/protocol';
 import {
   DEFAULT_LOBBY_STATE,
   DEFAULT_PLAYER_IDENTITY,
@@ -34,6 +35,7 @@ interface MainMenuProps {
   save: SaveGame | null;
   saveLoading: boolean;
   onDeploy: (rules: GameRules) => void;
+  onConnectMultiplayer: (rules: GameRules, network: NetworkOptions) => void;
   onContinue: (save: SaveGame) => void;
   onDiscardSave: () => void;
 }
@@ -65,7 +67,7 @@ function PlayerAvatar({ identity }: { identity: PlayerIdentity }) {
   return <img src={identity.avatar} alt="" />;
 }
 
-export function MainMenu({ save, saveLoading, onDeploy, onContinue, onDiscardSave }: MainMenuProps) {
+export function MainMenu({ save, saveLoading, onDeploy, onConnectMultiplayer, onContinue, onDiscardSave }: MainMenuProps) {
   const settings = useSettings();
   const progression = useProgression();
   const [lobby, setLobby] = useState<LobbyState>({ ...DEFAULT_LOBBY_STATE });
@@ -176,6 +178,7 @@ export function MainMenu({ save, saveLoading, onDeploy, onContinue, onDiscardSav
                 onContinue={onContinue}
                 onDiscardSave={onDiscardSave}
                 onDeployArcade={deployArcade}
+                onConnectMultiplayer={onConnectMultiplayer}
                 onOpenResearch={() => go('research')}
               />
             )}
