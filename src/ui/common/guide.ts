@@ -25,7 +25,7 @@ export const GUIDE_TOPICS: GuideTopic[] = [
       'Open Build (B) and place an Autocannon near the base. It covers one approach lane.',
       'Add two or three more turrets so every side of the base is covered, and use Walls (Q) to steer enemies into kill zones.',
       'Press Start Wave (Enter) when ready. Starting waves is always free.',
-      'Destroy enemies for bounties, then upgrade turrets or expand with Explore.',
+      'Destroy enemies for bounties, then upgrade turrets or purchase a survey ring with Explore surroundings.',
     ],
     tips: ['Bosses arrive every fifth wave and have targetable components.', 'Terrain matters: swamps slow tanks, ice reduces traction, lava is impassable.'],
   },
@@ -53,8 +53,8 @@ export const GUIDE_TOPICS: GuideTopic[] = [
     why: 'There are no wave fees or mandatory upkeep charges. Your income is entirely driven by how well your defences perform.',
     how: [
       'Start Wave is always free — launch the next assault whenever you are ready.',
-      'Each cleared wave expands the explored territory automatically by a small ring.',
-      'Use the Explore button in Build → Infrastructure to reveal a larger ring for free, in every direction.',
+      'Clearing a wave pays a bonus but does not expand territory automatically.',
+      'Purchase survey rings from Build → Infrastructure (Explore surroundings) to reveal territory in every direction. The first ring costs £120 and each further ring costs 60% more.',
       'Open the wave panel by clicking the wave indicator in the HUD to inspect the next roster before launching.',
     ],
     tips: ['Bosses lead every fifth wave. The Siege Colossus has four destructible components.', 'Cleared waves autosave your installation.'],
@@ -250,7 +250,7 @@ export const GUIDE_TOPICS: GuideTopic[] = [
     how: [
       'Select any glowing deposit to see its resource, quantity, biome and size.',
       'Deposits block construction and ground movement, so plan walls and approach lanes around them.',
-      'Deposits outside the explored area are hidden by fog until you Explore further.',
+      'Deposits outside the explored area are hidden by fog until you purchase Explore surroundings.',
     ],
     tips: ['Mining facilities, resource extraction and transport logistics are not implemented in this build. Deposits are surveyable expansion sites for now.'],
   },

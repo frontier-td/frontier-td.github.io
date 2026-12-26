@@ -2,12 +2,12 @@
   "id": "core:range",
   "kind": "tech",
   "name": "Range",
-  "description": "Improved optics and stabilisers. Each level increases turret range by 6%.",
+  "description": "Improved optics and stabilisers. Each level increases turret range by 5.5%.",
   "maxLevel": 3,
   "effect": {
     "stat": "range",
-    "perLevel": 0.06,
-    "label": "+6% range per level"
+    "perLevel": 0.055,
+    "label": "+5.5% range per level"
   },
   "tier": 1,
   "prerequisites": [

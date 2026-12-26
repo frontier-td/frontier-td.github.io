@@ -227,9 +227,9 @@ export interface UpgradeInfo {
 
 function buildUpgradeInfo(): Record<'damage' | 'rate' | 'range', UpgradeInfo> {
   const fallback: Record<'damage' | 'rate' | 'range', UpgradeInfo> = {
-    damage: { name: 'Damage', effect: '+18% damage per level', perLevel: 0.18 },
-    rate: { name: 'Fire Rate', effect: '+9% fire rate per level', perLevel: 0.09 },
-    range: { name: 'Range', effect: '+6% range per level', perLevel: 0.06 },
+    damage: { name: 'Damage', effect: '+16% damage per level', perLevel: 0.16 },
+    rate: { name: 'Fire Rate', effect: '+8% fire rate per level', perLevel: 0.08 },
+    range: { name: 'Range', effect: '+5.5% range per level', perLevel: 0.055 },
   };
   const out = { ...fallback };
   for (const tech of registry.research.techs()) {
@@ -265,7 +265,7 @@ export function upgradeDisplayName(weaponId: WeaponId, key: UpgradeStat, current
 
 export function upgradeDisplayEffect(weaponId: WeaponId, key: UpgradeStat, currentLevel: number): string {
   if (localId(weaponId) === 'saw_blades' && key === 'damage' && currentLevel === 0) {
-    return `+18% damage: fit ${sawBladeTiers(weaponId)[0].toLowerCase()} (+10% armour penetration)`;
+    return `+16% damage: fit ${sawBladeTiers(weaponId)[0].toLowerCase()} (+10% armour penetration)`;
   }
   const def = UPGRADE_DEFS[key];
   return `Next level: ${def.effectLabel(currentLevel + 1)} · ${def.description}`;
@@ -476,11 +476,13 @@ export function refreshContentFacades(): void {
  * `reward` rises faster so later waves fund the heavier defences they demand.
  */
 export function waveScaling(wave: number, rules: GameRules): { hp: number; bossHp: number; damage: number; reward: number } {
+  const w = Math.max(1, Math.floor(Number.isFinite(wave) ? wave : 1));
   return {
-    hp: (1 + 0.1 * (wave - 1)) * rules.enemyScaling,
-    bossHp: (1 + 0.075 * (wave - 1)) * rules.enemyScaling,
-    damage: (1 + 0.045 * (wave - 1)) * rules.enemyScaling,
-    reward: 1 + 0.05 * (wave - 1),
+    // Compounding late-wave toughness keeps pace with unlimited tower upgrades and stacked abilities.
+    hp: Math.pow(1.08, w - 1) * rules.enemyScaling,
+    bossHp: Math.pow(1.07, w - 1) * rules.enemyScaling,
+    damage: Math.pow(1.055, w - 1) * rules.enemyScaling,
+    reward: 1 + 0.04 * (w - 1),
   };
 }
 
@@ -563,7 +565,7 @@ export function buildSpawnQueue(wave: number, rules: GameRules): SpawnEntry[] {
 
 /** Bonus credits paid for clearing a wave. Generous enough to rebuild and upgrade before the next push. */
 export function waveBonus(wave: number): number {
-  return 70 + wave * 18;
+  return 60 + wave * 16;
 }
 
 /** Total number of enemies in a wave, for HUD counters. */

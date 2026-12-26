@@ -75,6 +75,8 @@ export interface AmmoDef {
   pullDuration?: number;
   captureRadius?: number;
   executeThreshold?: number;
+  /** Maximum enemies one gravity well can swallow (optional; default unlimited when >0 captureRadius). */
+  captureCount?: number;
   lightArmorBonus?: number;
   penetrateCount?: number;
   penetrateChance?: number;
@@ -113,17 +115,17 @@ export const AMMUNITION_LIST: AmmoDef[] = [
   ammo({ id: 'emp_rounds', name: 'EMP Rounds', category: 'experimental', effect: 'emp', description: 'Disables enemy electronics for a short window, interrupting attacks and abilities.', damageMult: 0.8, empDuration: 2.6, unlockCost: 140, color: '#7fd8ff', glow: true }),
   ammo({ id: 'shock_rounds', name: 'Shock Rounds', category: 'experimental', effect: 'shock', description: 'Electrical rounds arc to nearby enemies on impact.', damageMult: 1.05, chainCount: 3, chainRange: 2.2, chainFalloff: 0.7, unlockCost: 150, color: '#8fe3ff', trailColor: '#d6f4ff', glow: true }),
   ammo({ id: 'thermobaric_rounds', name: 'Thermobaric Rounds', category: 'experimental', effect: 'thermobaric', description: 'Fuel-air warheads produce a huge burning blast, devastating clustered targets.', damageMult: 1.2, splashMult: 1.9, splashAdd: 1.0, burnDps: 8, burnDuration: 3, projectileSpeedMult: 0.9, unlockCost: 160, color: '#ff8a3c', glow: true }),
-  ammo({ id: 'magnetic_rounds', name: 'Magnetic Rounds', category: 'experimental', effect: 'magnetic', description: 'Magnetic pulses drag nearby vehicles toward the impact and slow heavy armour.', damageMult: 0.9, pullStrength: 0.7, pullRadius: 2.3, pullDuration: 0.2, slowOnHit: true, slowFactor: 0.6, slowDuration: 2, unlockCost: 135, color: '#8fb8ff', glow: true }),
+  ammo({ id: 'magnetic_rounds', name: 'Magnetic Rounds', category: 'experimental', effect: 'magnetic', description: 'Magnetic pulses drag nearby vehicles toward the impact and slow heavy armour.', damageMult: 0.9, pullStrength: 0.7, pullRadius: 2.1, pullDuration: 0.2, slowOnHit: true, slowFactor: 0.6, slowDuration: 2, unlockCost: 150, color: '#8fb8ff', glow: true }),
 
   // Fantasy
-  ammo({ id: 'plasma', name: 'Plasma Rounds', category: 'fantasy', effect: 'plasma', description: 'High-energy bolts burst into searing plasma and ignite survivors.', damageMult: 1.4, splashMult: 1.25, splashAdd: 1.0, burnDps: 12, burnDuration: 3, unlockCost: 220, color: '#a66bff', trailColor: '#56b8ff', glow: true }),
-  ammo({ id: 'void', name: 'Void Rounds', category: 'fantasy', effect: 'void', description: 'Impact tears a temporary gravitational distortion that pulls enemies inward.', damageMult: 1.2, pullStrength: 1.2, pullRadius: 2.6, pullDuration: 1.8, unlockCost: 260, color: '#4b2c7a', trailColor: '#b388ff', glow: true }),
-  ammo({ id: 'quantum', name: 'Quantum Rounds', category: 'fantasy', effect: 'quantum', description: 'Phased projectiles have a chance to pass through several targets in a line.', damageMult: 1.3, projectileSpeedMult: 1.25, penetrateCount: 4, penetrateChance: 0.75, unlockCost: 300, color: '#6ff2ff', trailColor: '#d9ffff', glow: true }),
-  ammo({ id: 'singularity', name: 'Singularity Rounds', category: 'fantasy', effect: 'singularity', description: 'Implodes into a small singularity. Enemies reaching its core are swallowed.', damageMult: 1.25, pullStrength: 1.6, pullRadius: 2.8, pullDuration: 2.4, captureRadius: 0.8, executeThreshold: 1, unlockCost: 380, color: '#211133', trailColor: '#b06bff', glow: true }),
-  ammo({ id: 'chain_lightning', name: 'Chain Lightning', category: 'fantasy', effect: 'chain_lightning', description: 'Blue-white lightning leaps between many nearby enemies with high retention.', damageMult: 1.15, chainCount: 6, chainRange: 3, chainFalloff: 0.85, unlockCost: 280, color: '#b7e8ff', trailColor: '#f2fbff', glow: true }),
-  ammo({ id: 'frost_nova', name: 'Frost Nova', category: 'fantasy', effect: 'frost_nova', description: 'Impact expands into an icy field that heavily chills or freezes enemies in radius.', damageMult: 1.0, pullRadius: 2.5, slowFactor: 0.25, slowDuration: 3.2, freezeChance: 0.5, unlockCost: 290, color: '#c6f5ff', trailColor: '#8fd8ff', glow: true }),
-  ammo({ id: 'reality_fracture', name: 'Reality Fracture', category: 'fantasy', effect: 'reality_fracture', description: 'A distortion field disrupts enemies: slows movement and disables attacks while inside.', damageMult: 1.1, pullRadius: 2.7, empDuration: 2.2, slowFactor: 0.55, slowDuration: 2.2, unlockCost: 340, color: '#d07bff', trailColor: '#ff9ff3', glow: true }),
-  ammo({ id: 'annihilation', name: 'Annihilation Rounds', category: 'fantasy', effect: 'annihilation', description: 'Extremely expensive unstable rounds with devastating area damage and spectacular detonations.', damageMult: 2.8, armorPenBonus: 0.4, splashMult: 2.0, splashAdd: 1.3, burnDps: 18, burnDuration: 3, critChanceBonus: 0.1, unlockCost: 600, color: '#fff4c2', trailColor: '#ffb347', glow: true }),
+  ammo({ id: 'plasma', name: 'Plasma Rounds', category: 'fantasy', effect: 'plasma', description: 'High-energy bolts burst into searing plasma and ignite survivors.', damageMult: 1.3, splashMult: 1.25, splashAdd: 0.9, burnDps: 9, burnDuration: 3, unlockCost: 240, color: '#a66bff', trailColor: '#56b8ff', glow: true }),
+  ammo({ id: 'void', name: 'Void Rounds', category: 'fantasy', effect: 'void', description: 'Impact tears a temporary gravitational distortion that pulls enemies inward. Overlapping wells share their pull.', damageMult: 1.1, pullStrength: 0.9, pullRadius: 2.1, pullDuration: 1.4, unlockCost: 300, color: '#4b2c7a', trailColor: '#b388ff', glow: true }),
+  ammo({ id: 'quantum', name: 'Quantum Rounds', category: 'fantasy', effect: 'quantum', description: 'Phased projectiles have a chance to pass through several targets in a line.', damageMult: 1.18, projectileSpeedMult: 1.25, penetrateCount: 4, penetrateChance: 0.75, unlockCost: 340, color: '#6ff2ff', trailColor: '#d9ffff', glow: true }),
+  ammo({ id: 'singularity', name: 'Singularity Rounds', category: 'fantasy', effect: 'singularity', description: "Implodes into a short-lived singularity. It swallows up to 2 non-boss enemies below 45% health that reach its core; sturdier targets take void damage and are shoved clear.", damageMult: 1.05, pullStrength: 0.8, pullRadius: 1.8, pullDuration: 1.4, captureRadius: 0.5, executeThreshold: 0.45, captureCount: 2, unlockCost: 560, color: '#211133', trailColor: '#b06bff', glow: true }),
+  ammo({ id: 'chain_lightning', name: 'Chain Lightning', category: 'fantasy', effect: 'chain_lightning', description: 'Blue-white lightning leaps between nearby enemies with high retention.', damageMult: 1.1, chainCount: 4, chainRange: 2.6, chainFalloff: 0.8, unlockCost: 340, color: '#b7e8ff', trailColor: '#f2fbff', glow: true }),
+  ammo({ id: 'frost_nova', name: 'Frost Nova', category: 'fantasy', effect: 'frost_nova', description: 'Impact expands into an icy field that heavily chills or freezes enemies in radius.', damageMult: 1.0, pullRadius: 2.3, slowFactor: 0.3, slowDuration: 2.8, freezeChance: 0.4, unlockCost: 340, color: '#c6f5ff', trailColor: '#8fd8ff', glow: true }),
+  ammo({ id: 'reality_fracture', name: 'Reality Fracture', category: 'fantasy', effect: 'reality_fracture', description: 'A distortion field disrupts enemies: slows movement and disables attacks while inside.', damageMult: 1.05, pullRadius: 2.4, empDuration: 1.8, slowFactor: 0.6, slowDuration: 1.8, unlockCost: 380, color: '#d07bff', trailColor: '#ff9ff3', glow: true }),
+  ammo({ id: 'annihilation', name: 'Annihilation Rounds', category: 'fantasy', effect: 'annihilation', description: 'Extremely expensive unstable rounds with devastating area damage and spectacular detonations.', damageMult: 2.4, armorPenBonus: 0.35, splashMult: 1.7, splashAdd: 1.0, burnDps: 12, burnDuration: 3, critChanceBonus: 0.08, unlockCost: 800, color: '#fff4c2', trailColor: '#ffb347', glow: true }),
 ];
 
 export const AMMUNITION: Record<string, AmmoDef> = Object.fromEntries(AMMUNITION_LIST.map((a) => [a.id, a]));
@@ -164,6 +166,63 @@ export function compatibleAmmoFor(weaponId: string, family: WeaponFamily): strin
 export function ammoUnlockedFor(turret: { ammoUnlocked?: string[]; config: { ammoId?: string } }): string[] {
   const list = turret.ammoUnlocked ?? ['standard'];
   return list.includes('standard') ? list : ['standard', ...list];
+}
+
+/**
+ * Sequential unlock chain for a weapon: standard first, then every compatible
+ * round ordered from cheapest to most advanced. There is no wave gate — every
+ * tier is available from wave 1 once its predecessor is unlocked.
+ */
+export function ammoUnlockChain(weaponId: string, family: WeaponFamily): string[] {
+  const base = compatibleAmmoFor(weaponId, family).filter((id) => Boolean(AMMUNITION[id]));
+  const pos = new Map(base.map((id, i) => [id, i]));
+  return [...base].sort((a, b) => {
+    if (a === 'standard') return -1;
+    if (b === 'standard') return 1;
+    const ca = AMMUNITION[a]?.unlockCost ?? 0;
+    const cb = AMMUNITION[b]?.unlockCost ?? 0;
+    return ca - cb || (pos.get(a) ?? 0) - (pos.get(b) ?? 0);
+  });
+}
+
+/** Previous ammunition in the chain that must already be unlocked before `ammoId`; null for standard. */
+export function ammoPrerequisite(weaponId: string, family: WeaponFamily, ammoId: string): string | null {
+  const chain = ammoUnlockChain(weaponId, family);
+  const idx = chain.indexOf(ammoId);
+  return idx > 0 ? chain[idx - 1] : null;
+}
+
+/** Map of ammoId -> prerequisite ammoId (null = standard / no prerequisite) for UI and validation. */
+export function ammoPrerequisites(weaponId: string, family: WeaponFamily): Record<string, string | null> {
+  const chain = ammoUnlockChain(weaponId, family);
+  const out: Record<string, string | null> = {};
+  chain.forEach((id, i) => {
+    out[id] = i > 0 ? chain[i - 1] : null;
+  });
+  return out;
+}
+
+/** Validates whether `ammoId` may be unlocked now (already-unlocked rounds always pass). */
+export function ammoUnlockState(
+  weaponId: string,
+  family: WeaponFamily,
+  unlocked: readonly string[],
+  ammoId: string,
+): { ok: boolean; prerequisite: string | null; reason?: string } {
+  const chain = ammoUnlockChain(weaponId, family);
+  const idx = chain.indexOf(ammoId);
+  if (idx < 0) return { ok: false, prerequisite: null, reason: 'Incompatible ammunition' };
+  if (idx === 0 || unlocked.includes(ammoId)) return { ok: true, prerequisite: null };
+  const prev = chain[idx - 1];
+  if (!unlocked.includes(prev)) {
+    const prevDef = AMMUNITION[prev];
+    return {
+      ok: false,
+      prerequisite: prev,
+      reason: `Unlock ${prevDef?.name ?? prev} first — ammunition unlocks in sequence`,
+    };
+  }
+  return { ok: true, prerequisite: prev };
 }
 
 /** Potency multiplier for ammunition-specific special effects (not base damage). */
@@ -214,49 +273,49 @@ export const UPGRADE_ORDER: UpgradeStat[] = ['damage', 'rate', 'range', 'velocit
 
 export const UPGRADE_DEFS: Record<UpgradeStat, UpgradeDef> = {
   damage: {
-    id: 'damage', name: 'Damage', description: 'Increases damage of every projectile or beam by 18% of base damage per level.',
-    baseFactor: 0.35, growth: 1.55, perLevel: 0.18, unit: 'percent', applies: ALL_WEAPONS,
-    effectLabel: (l) => `+${Math.round(l * 18)}% base damage (${(1 + 0.18 * l).toFixed(2)}×)`,
+    id: 'damage', name: 'Damage', description: 'Increases damage of every projectile or beam by 16% of base damage per level.',
+    baseFactor: 0.4, growth: 1.62, perLevel: 0.16, unit: 'percent', applies: ALL_WEAPONS,
+    effectLabel: (l) => `+${Math.round(l * 16)}% base damage (${(1 + 0.16 * l).toFixed(2)}×)`,
   },
   rate: {
-    id: 'rate', name: 'Fire Rate', description: 'Fire 9% faster per level relative to base fire rate.',
-    baseFactor: 0.4, growth: 1.6, perLevel: 0.09, unit: 'percent', applies: ALL_WEAPONS,
-    effectLabel: (l) => `+${(l * 9).toFixed(0)}% fire rate (${(1 + 0.09 * l).toFixed(2)}×)`,
+    id: 'rate', name: 'Fire Rate', description: 'Fire 8% faster per level relative to base fire rate.',
+    baseFactor: 0.45, growth: 1.68, perLevel: 0.08, unit: 'percent', applies: ALL_WEAPONS,
+    effectLabel: (l) => `+${(l * 8).toFixed(0)}% fire rate (${(1 + 0.08 * l).toFixed(2)}×)`,
   },
   range: {
-    id: 'range', name: 'Range', description: 'Extends effective engagement range by 6% per level.',
-    baseFactor: 0.3, growth: 1.5, perLevel: 0.06, unit: 'percent', applies: ALL_WEAPONS,
-    effectLabel: (l) => `+${(l * 6).toFixed(0)}% range (${(1 + 0.06 * l).toFixed(2)}×)`,
+    id: 'range', name: 'Range', description: 'Extends effective engagement range by 5.5% per level.',
+    baseFactor: 0.34, growth: 1.58, perLevel: 0.055, unit: 'percent', applies: ALL_WEAPONS,
+    effectLabel: (l) => `+${(l * 5.5).toFixed(1)}% range (${(1 + 0.055 * l).toFixed(2)}×)`,
   },
   velocity: {
     id: 'velocity', name: 'Projectile Velocity', description: 'Increases projectile speed by 10% per level, reducing lead time and travel delay.',
-    baseFactor: 0.22, growth: 1.45, perLevel: 0.1, unit: 'percent', applies: ALL_WEAPONS,
+    baseFactor: 0.25, growth: 1.5, perLevel: 0.1, unit: 'percent', applies: ALL_WEAPONS,
     effectLabel: (l) => `+${(l * 10).toFixed(0)}% projectile velocity`,
   },
   accuracy: {
-    id: 'accuracy', name: 'Accuracy', description: 'Stabilised targeting: +4% critical chance and +4% turret turn rate per level.',
-    baseFactor: 0.28, growth: 1.5, perLevel: 0.04, unit: 'percent', applies: ALL_WEAPONS,
-    effectLabel: (l) => `+${(l * 4).toFixed(0)}% critical chance, +${(l * 4).toFixed(0)}% turn rate`,
+    id: 'accuracy', name: 'Accuracy', description: 'Stabilised targeting: +3.5% critical chance and +3.5% turret turn rate per level.',
+    baseFactor: 0.32, growth: 1.58, perLevel: 0.035, unit: 'percent', applies: ALL_WEAPONS,
+    effectLabel: (l) => `+${(l * 3.5).toFixed(1)}% critical chance, +${(l * 3.5).toFixed(1)}% turn rate`,
   },
   reload: {
     id: 'reload', name: 'Reload Speed', description: 'Cuts magazine reload time by 8% per level (multiplicative, always improving).',
-    baseFactor: 0.25, growth: 1.45, perLevel: 0.08, unit: 'percent', applies: (id) => Boolean(weaponMagazineProfile(id)),
+    baseFactor: 0.28, growth: 1.5, perLevel: 0.08, unit: 'percent', applies: (id) => Boolean(weaponMagazineProfile(id)),
     effectLabel: (l) => `-${Math.round((1 - Math.pow(0.92, l)) * 100)}% reload time`,
   },
   magazine: {
-    id: 'magazine', name: 'Magazine Capacity', description: 'Adds 15% more rounds per magazine per level.',
-    baseFactor: 0.3, growth: 1.5, perLevel: 0.15, unit: 'percent', applies: (id) => Boolean(weaponMagazineProfile(id)),
-    effectLabel: (l) => `+${(l * 15).toFixed(0)}% magazine capacity`,
+    id: 'magazine', name: 'Magazine Capacity', description: 'Adds 12% more rounds per magazine per level.',
+    baseFactor: 0.34, growth: 1.56, perLevel: 0.12, unit: 'percent', applies: (id) => Boolean(weaponMagazineProfile(id)),
+    effectLabel: (l) => `+${(l * 12).toFixed(0)}% magazine capacity`,
   },
   crit: {
-    id: 'crit', name: 'Critical Hit', description: 'Increases critical hit probability by 4 percentage points per level.',
-    baseFactor: 0.4, growth: 1.65, perLevel: 0.04, unit: 'flat', applies: ALL_WEAPONS,
-    effectLabel: (l) => `+${(l * 4).toFixed(0)}% critical chance`,
+    id: 'crit', name: 'Critical Hit', description: 'Increases critical hit probability by 3.5 percentage points per level.',
+    baseFactor: 0.45, growth: 1.72, perLevel: 0.035, unit: 'flat', applies: ALL_WEAPONS,
+    effectLabel: (l) => `+${(l * 3.5).toFixed(1)}% critical chance`,
   },
   ammoPotency: {
-    id: 'ammoPotency', name: 'Ammunition Potency', description: 'Improves all special ammunition effects (status damage, blast, pull, duration) by 8% per level.',
-    baseFactor: 0.32, growth: 1.55, perLevel: 0.08, unit: 'percent', applies: ALL_WEAPONS,
-    effectLabel: (l) => `+${(l * 8).toFixed(0)}% special ammunition effect strength`,
+    id: 'ammoPotency', name: 'Ammunition Potency', description: 'Improves all special ammunition effects (status damage, blast, pull, duration) by 6% per level.',
+    baseFactor: 0.38, growth: 1.62, perLevel: 0.06, unit: 'percent', applies: ALL_WEAPONS,
+    effectLabel: (l) => `+${(l * 6).toFixed(0)}% special ammunition effect strength`,
   },
 };
 
@@ -320,14 +379,14 @@ export const DEFENSE_ORDER: DefenseType[] = ['radiation', 'blades', 'push', 'gat
 
 export const DEFENSE_DEFS: Record<DefenseType, DefenseDef> = {
   radiation: {
-    id: 'radiation', name: 'Radiation Tower', category: 'Static Defence', cost: 130, hp: 240, blocksRouting: true,
-    baseRadius: 2.8, baseDamage: 14, baseInterval: 0.5, tags: ['Area denial', 'Persistent field'],
-    description: 'Emits a persistent radiation field that continuously damages every enemy inside its radius. Reliable area denial that does not need projectiles.',
+    id: 'radiation', name: 'Radiation Tower', category: 'Static Defence', cost: 150, hp: 260, blocksRouting: true,
+    baseRadius: 2.5, baseDamage: 10, baseInterval: 0.6, tags: ['Area denial', 'Persistent field', 'Field saturation'],
+    description: 'Emits a persistent radiation field that damages enemies inside its radius. Overlapping fields do not stack: the strongest field deals full damage and each additional overlapping tower deals only 30%.',
     upgrades: {
-      damage: { name: 'Radiation Intensity', baseCost: 45, growth: 1.5, effect: 0.2, description: '+20% radiation damage per level' },
-      range: { name: 'Field Radius', baseCost: 40, growth: 1.5, effect: 0.18, description: '+0.18 cells radius per level' },
-      frequency: { name: 'Emission Cycle', baseCost: 55, growth: 1.55, effect: 0.08, description: '+8% damage tick frequency per level' },
-      efficiency: { name: 'Containment', baseCost: 60, growth: 1.6, effect: 0.05, description: '+5% radiation penetration per level' },
+      damage: { name: 'Radiation Intensity', baseCost: 50, growth: 1.62, effect: 0.2, description: '+20% radiation damage per level' },
+      range: { name: 'Field Radius', baseCost: 52, growth: 1.62, effect: 0.16, description: '+0.16 cells radius per level' },
+      frequency: { name: 'Emission Cycle', baseCost: 62, growth: 1.66, effect: 0.07, description: '+7% damage tick frequency per level' },
+      efficiency: { name: 'Containment', baseCost: 66, growth: 1.66, effect: 0.05, description: '+5% radiation penetration per level' },
     },
   },
   blades: {
@@ -335,43 +394,43 @@ export const DEFENSE_DEFS: Record<DefenseType, DefenseDef> = {
     baseRadius: 1.75, baseDamage: 24, baseInterval: 0.38, tags: ['Melee sweep', 'Collision damage'],
     description: 'A continuously rotating assembly of blades. Enemies are damaged only when a physical blade actually sweeps through them, with a short per-target collision interval.',
     upgrades: {
-      damage: { name: 'Sharpened Edges', baseCost: 50, growth: 1.52, effect: 0.25, description: '+25% damage per collision' },
-      range: { name: 'Blade Span', baseCost: 48, growth: 1.55, effect: 0.2, description: '+0.2 cells blade coverage per level' },
-      frequency: { name: 'Drive Speed', baseCost: 45, growth: 1.5, effect: 0.14, description: '+14% rotation speed per level' },
-      efficiency: { name: 'Blade Count', baseCost: 90, growth: 1.9, effect: 1, description: '+1 blade every level (max 8)' },
+      damage: { name: 'Sharpened Edges', baseCost: 52, growth: 1.58, effect: 0.25, description: '+25% damage per collision' },
+      range: { name: 'Blade Span', baseCost: 50, growth: 1.6, effect: 0.2, description: '+0.2 cells blade coverage per level' },
+      frequency: { name: 'Drive Speed', baseCost: 48, growth: 1.56, effect: 0.14, description: '+14% rotation speed per level' },
+      efficiency: { name: 'Blade Count', baseCost: 95, growth: 1.95, effect: 1, description: '+1 blade every level (max 8)' },
     },
   },
   push: {
-    id: 'push', name: 'Push Tower', category: 'Static Defence', cost: 140, hp: 260, blocksRouting: true,
-    baseRadius: 3.2, baseDamage: 1.7, baseInterval: 2.4, tags: ['Force pulse', 'Hazard combo'],
+    id: 'push', name: 'Push Tower', category: 'Static Defence', cost: 160, hp: 260, blocksRouting: true,
+    baseRadius: 3.0, baseDamage: 1.45, baseInterval: 2.4, tags: ['Force pulse', 'Hazard combo'],
     description: 'Pulses directional force that displaces enemies away from the tower. Light units fly far, heavy armour resists. Pushing enemies into water or lava destroys them.',
     upgrades: {
-      damage: { name: 'Pulse Strength', baseCost: 48, growth: 1.55, effect: 0.22, description: '+22% push strength per level' },
-      range: { name: 'Force Radius', baseCost: 42, growth: 1.5, effect: 0.22, description: '+0.22 cells effective radius per level' },
-      frequency: { name: 'Activation Rate', baseCost: 55, growth: 1.6, effect: 0.08, description: '+8% pulse frequency per level' },
-      efficiency: { name: 'Focus Coils', baseCost: 70, growth: 1.65, effect: 0.06, description: '+6% displacement against heavy units per level' },
+      damage: { name: 'Pulse Strength', baseCost: 55, growth: 1.6, effect: 0.22, description: '+22% push strength per level' },
+      range: { name: 'Force Radius', baseCost: 48, growth: 1.6, effect: 0.2, description: '+0.2 cells effective radius per level' },
+      frequency: { name: 'Activation Rate', baseCost: 62, growth: 1.65, effect: 0.08, description: '+8% pulse frequency per level' },
+      efficiency: { name: 'Focus Coils', baseCost: 82, growth: 1.68, effect: 0.06, description: '+6% displacement against heavy units per level' },
     },
   },
   gate: {
-    id: 'gate', name: 'Electrical Gate', category: 'Static Defence', cost: 90, hp: 220, blocksRouting: false,
-    baseRadius: 0.95, baseDamage: 7, baseInterval: 0.35, tags: ['Pass-through', 'Repeated shock'],
+    id: 'gate', name: 'Electrical Gate', category: 'Static Defence', cost: 100, hp: 220, blocksRouting: false,
+    baseRadius: 0.95, baseDamage: 6, baseInterval: 0.4, tags: ['Pass-through', 'Repeated shock'],
     description: 'Enemies walk straight through this electrified frame, taking repeated small shocks while in contact. Combine with walls and turrets for a kill zone.',
     upgrades: {
-      damage: { name: 'Electrical Intensity', baseCost: 32, growth: 1.5, effect: 0.22, description: '+22% shock damage per level' },
-      range: { name: 'Field Coverage', baseCost: 34, growth: 1.52, effect: 0.12, description: '+0.12 cells field reach per level' },
-      frequency: { name: 'Arc Frequency', baseCost: 38, growth: 1.55, effect: 0.09, description: '+9% shock frequency per level' },
-      efficiency: { name: 'Arc Penetration', baseCost: 44, growth: 1.6, effect: 0.05, description: '+5% electrical armour penetration per level' },
+      damage: { name: 'Electrical Intensity', baseCost: 36, growth: 1.58, effect: 0.22, description: '+22% shock damage per level' },
+      range: { name: 'Field Coverage', baseCost: 38, growth: 1.6, effect: 0.12, description: '+0.12 cells field reach per level' },
+      frequency: { name: 'Arc Frequency', baseCost: 45, growth: 1.62, effect: 0.09, description: '+9% shock frequency per level' },
+      efficiency: { name: 'Arc Penetration', baseCost: 52, growth: 1.65, effect: 0.05, description: '+5% electrical armour penetration per level' },
     },
   },
   blackhole: {
-    id: 'blackhole', name: 'Black Hole Tower', category: 'Gravitational', cost: 620, hp: 520, blocksRouting: true,
-    baseRadius: 4.4, baseDamage: 0.95, baseInterval: 2.0, tags: ['Gravity pulse', 'Capture', 'Interference'],
+    id: 'blackhole', name: 'Black Hole Tower', category: 'Gravitational', cost: 680, hp: 520, blocksRouting: true,
+    baseRadius: 3.7, baseDamage: 0.8, baseInterval: 2.2, tags: ['Gravity pulse', 'Capture', 'Interference'],
     description: 'Creates a gravitational well that periodically drags enemies toward its core. Enemies reaching the capture radius are swallowed. Its field also interferes with nearby towers (their range and fire rate drop by 15%).',
     upgrades: {
-      damage: { name: 'Gravitational Strength', baseCost: 120, growth: 1.7, effect: 0.25, description: '+25% pull strength per level' },
-      range: { name: 'Event Horizon', baseCost: 135, growth: 1.72, effect: 0.35, description: '+0.35 cells gravitational radius per level' },
-      frequency: { name: 'Compression Cycle', baseCost: 140, growth: 1.7, effect: 0.07, description: '+7% pull pulse frequency per level' },
-      efficiency: { name: 'Core Density', baseCost: 160, growth: 1.78, effect: 0.03, description: '+0.03 cells capture radius per level' },
+      damage: { name: 'Gravitational Strength', baseCost: 135, growth: 1.75, effect: 0.25, description: '+25% pull strength per level' },
+      range: { name: 'Event Horizon', baseCost: 155, growth: 1.78, effect: 0.28, description: '+0.28 cells gravitational radius per level' },
+      frequency: { name: 'Compression Cycle', baseCost: 155, growth: 1.74, effect: 0.07, description: '+7% pull pulse frequency per level' },
+      efficiency: { name: 'Core Density', baseCost: 175, growth: 1.8, effect: 0.03, description: '+0.03 cells capture radius per level' },
     },
   },
 };

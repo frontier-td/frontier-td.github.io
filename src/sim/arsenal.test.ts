@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { Simulation, FIXED_DT } from './simulation';
 import {
   AMMUNITION, AMMUNITION_LIST, DEFENSE_DEFS, TERRAIN_DEFS, UPGRADE_DEFS, UPGRADE_ORDER, WEAPON_AMMO,
-  compatibleAmmoFor, upgradeCostFor, defenseStats, wallUpgradeQuote,
+  ammoPrerequisites, ammoUnlockChain, ammoUnlockState, compatibleAmmoFor, upgradeCostFor, defenseStats, wallUpgradeQuote,
 } from './arsenal';
 import { WEAPONS, computeTurretStats, emptyUpgrades } from './content';
 import type { DefenseStructure, GameRules, SimEvent, TurretConfig, TurretStructure, WallStructure } from './types';
@@ -32,6 +32,17 @@ function step(s: Simulation, seconds: number): SimEvent[] {
   }
   return out;
 }
+function unlockAmmoChain(sim: Simulation, turretId: number, weaponId: string, ammoId: string): void {
+  const weapon = WEAPONS[weaponId];
+  const chain = ammoUnlockChain(weapon.id, weapon.family);
+  const idx = chain.indexOf(ammoId);
+  expect(idx).toBeGreaterThan(0);
+  for (const id of chain.slice(1, idx + 1)) {
+    const res = sim.setTurretAmmo(turretId, id);
+    expect(res.ok, res.reason).toBe(true);
+  }
+}
+
 function collectDamage(events: SimEvent[], targetId?: number) {
   return events.filter((e): e is Extract<SimEvent, { type: 'damage' }> => e.type === 'damage' && (targetId === undefined || e.targetId === targetId));
 }
@@ -125,31 +136,57 @@ describe('advanced arsenal data', () => {
 });
 
 describe('ammunition gameplay in simulation', () => {
-  it('charges one-time unlock costs, enforces compatibility, and switches ammo without per-shot fees', () => {
+  it('charges one-time unlock costs sequentially, enforces compatibility, and switches ammo without per-shot fees', () => {
     const s = sim();
     const t = placeTurret(s, 2, 0, 'autocannon');
+    const weapon = WEAPONS.autocannon;
+    const chain = ammoUnlockChain(weapon.id, weapon.family);
+    expect(chain[0]).toBe('standard');
+    const incendiaryIdx = chain.indexOf('incendiary');
+    expect(incendiaryIdx).toBeGreaterThan(1);
+    // Every tier has a prerequisite chain and is available from wave 1 (no wave gate).
+    const prereqs = ammoPrerequisites(weapon.id, weapon.family);
+    expect(prereqs[chain[1]]).toBe('standard');
+    expect(prereqs[chain[2]]).toBe(chain[1]);
+    expect(ammoUnlockState(weapon.id, weapon.family, ['standard'], chain[1]).ok).toBe(true);
+    expect(ammoUnlockState(weapon.id, weapon.family, ['standard'], chain[2]).ok).toBe(false);
     const credits = s.credits;
     // Standard is equipped by default and free.
     expect(s.getTurretAmmoInfo(t.id)?.equipped).toBe('standard');
+    expect(s.getTurretAmmoInfo(t.id)?.prerequisites['incendiary']).toBe(chain[incendiaryIdx - 1]);
     // Incompatible ammunition fails without charging.
-    const bad = s.setTurretAmmo(t.id, 'frost_nova'); // autocannon is compatible with frost_nova? not listed -> check infantry compatibility
-    const allowed = (compatibleAmmoFor('autocannon', 'kinetic')).includes('frost_nova');
-    if (!allowed) {
-      expect(bad.ok).toBe(false);
-      expect(s.credits).toBe(credits);
+    const bad = s.setTurretAmmo(t.id, 'frost_nova');
+    expect(bad.ok).toBe(false);
+    expect(s.credits).toBe(credits);
+    // Skipping ahead in the chain is refused without charging anything.
+    const skip = s.setTurretAmmo(t.id, 'incendiary');
+    expect(skip.ok).toBe(false);
+    expect(skip.reason).toMatch(/sequence|first/i);
+    expect(s.credits).toBe(credits);
+    // Unlock the chain in order (can be done before wave 1).
+    let expectedSpend = 0;
+    for (const id of chain.slice(1, incendiaryIdx + 1)) {
+      expectedSpend += AMMUNITION[id].unlockCost;
+      const step = s.setTurretAmmo(t.id, id);
+      expect(step.ok, step.reason).toBe(true);
+      expect(step.unlockedNow).toBe(true);
+      expect(s.credits).toBe(credits - expectedSpend);
     }
-    // Unlock incendiary once.
-    const first = s.setTurretAmmo(t.id, 'incendiary');
-    expect(first.ok).toBe(true);
-    expect(first.unlockedNow).toBe(true);
-    expect(s.credits).toBe(credits - AMMUNITION.incendiary.unlockCost);
-    const afterUnlock = s.credits;
+    const firstAfter = s.credits;
     // Switching away and back is free.
     expect(s.setTurretAmmo(t.id, 'standard').ok).toBe(true);
     expect(s.setTurretAmmo(t.id, 'incendiary').ok).toBe(true);
-    expect(s.credits).toBe(afterUnlock);
-    expect(t.ammoUnlocked).toEqual(expect.arrayContaining(['standard', 'incendiary']));
-    // Incompatible round for railcannon (placement costs credits; the rejected unlock must not charge anything further).
+    expect(t.config.ammoId).toBe('incendiary');
+    expect(s.credits).toBe(firstAfter);
+    expect(t.ammoUnlocked).toEqual(expect.arrayContaining(['standard', ...chain.slice(1, incendiaryIdx + 1)]));
+    // The next tier unlocks once its prerequisite is present.
+    const nextAmmo = chain[incendiaryIdx + 1];
+    if (nextAmmo) {
+      const next = s.setTurretAmmo(t.id, nextAmmo);
+      expect(next.ok, next.reason).toBe(true);
+      expect(s.credits).toBe(firstAfter - AMMUNITION[nextAmmo].unlockCost);
+    }
+    // Incompatible round for railcannon fails without charging.
     const rail = placeTurret(s, 3, 2, 'railcannon');
     const creditsBeforeBadRail = s.credits;
     const badRail = s.setTurretAmmo(rail.id, 'frost_nova');
@@ -336,13 +373,13 @@ describe('ammunition gameplay in simulation', () => {
     const s = sim();
     const t = placeTurret(s, 2, 0, 'autocannon');
     let prev = 0;
-    for (let i = 0; i < 12; i++) {
+    for (let i = 0; i < 14; i++) {
       const res = s.upgradeTurret(t.id, 'damage');
       expect(res.ok).toBe(true);
       expect(res.cost!).toBeGreaterThan(prev);
       prev = res.cost!;
     }
-    expect(t.upgrades.damage).toBe(12);
+    expect(t.upgrades.damage).toBe(14);
     expect(computeTurretStats(t.config, t.upgrades).damage).toBeGreaterThan(WEAPONS.autocannon.damage * 3);
     // Non-applicable upgrade fails cleanly without taking credits.
     const rail = placeTurret(s, 3, 2, 'railcannon');
@@ -582,8 +619,7 @@ describe('walls, wall-mounted weapons and terrain engineering', () => {
     const up = s.upgradeTurret(wall.id, 'damage');
     expect(up.ok).toBe(true);
     expect(wall.mount!.upgrades.damage).toBe(1);
-    const ammo = s.setTurretAmmo(wall.id, 'incendiary');
-    expect(ammo.ok).toBe(true);
+    unlockAmmoChain(s, wall.id, 'autocannon', 'incendiary');
     expect(wall.mount!.config.ammoId).toBe('incendiary');
     // Destroying the wall removes the mounted weapon with it.
     (s as unknown as { damageWall: (w: WallStructure, a: number, by: 'saboteur' | 'aircraft') => void }).damageWall(wall, 999999, 'saboteur');
@@ -629,7 +665,7 @@ describe('walls, wall-mounted weapons and terrain engineering', () => {
     const turret = placeTurret(s, 2, 0, 'autocannon');
     s.upgradeTurret(turret.id, 'damage');
     s.upgradeTurret(turret.id, 'crit');
-    expect(s.setTurretAmmo(turret.id, 'incendiary').ok).toBe(true);
+    unlockAmmoChain(s, turret.id, 'autocannon', 'incendiary');
     const rad = s.placeDefense('radiation', -4, 2);
     expect(rad.ok).toBe(true);
     s.upgradeDefense(rad.id!, 'damage');

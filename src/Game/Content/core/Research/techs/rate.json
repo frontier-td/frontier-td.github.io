@@ -2,12 +2,12 @@
   "id": "core:rate",
   "kind": "tech",
   "name": "Fire Rate",
-  "description": "Faster loaders and cooling loops. Each level increases turret fire rate by 9%.",
+  "description": "Faster loaders and cooling loops. Each level increases turret fire rate by 8%.",
   "maxLevel": 3,
   "effect": {
     "stat": "rate",
-    "perLevel": 0.09,
-    "label": "+9% fire rate per level"
+    "perLevel": 0.08,
+    "label": "+8% fire rate per level"
   },
   "tier": 1,
   "prerequisites": [

@@ -732,14 +732,30 @@ export function GameScreen({ rules, save, audio, onExit, onRestart }: GameScreen
                       title="Wave details"
                     >
                       <b>Wave {snap.wave}</b>
-                      <em>Start free</em>
+                      <em>{snap.autoWaves && snap.autoWaveIn > 0 ? `Auto in ${Math.max(1, Math.ceil(snap.autoWaveIn))}s` : 'Start'}</em>
                     </button>
-                    <button type="button" className="btn launch" onClick={() => s.startWave()} disabled={snap.status !== 'playing'} title="Start the next wave (Enter) — always free">
+                    <button type="button" className="btn launch" onClick={() => s.startWave()} disabled={snap.status !== 'playing'} title="Start the next wave (Enter)">
                       <IconPlay size={16} />
-                      <span>Start Wave</span>
+                      <span>Start</span>
                     </button>
                   </>
                 )}
+                <button
+                  type="button"
+                  className={`wave-auto-btn ${snap.autoWaves ? 'on' : ''}`}
+                  onClick={() => s.toggleAutoWaves()}
+                  aria-pressed={snap.autoWaves}
+                  aria-label={snap.autoWaves ? 'Pause autoplay' : 'Play autoplay'}
+                  title={
+                    snap.autoWaves
+                      ? snap.waveActive
+                        ? 'Autoplay on — the next wave starts automatically'
+                        : `Autoplay on — Wave ${snap.wave} starts automatically${snap.autoWaveIn > 0 ? ` in ${Math.ceil(snap.autoWaveIn)}s` : ''}`
+                      : 'Autoplay off — click to auto-start waves'
+                  }
+                >
+                  {snap.autoWaves ? <IconPause size={16} /> : <IconPlay size={16} />}
+                </button>
               </div>
             </div>
           </footer>

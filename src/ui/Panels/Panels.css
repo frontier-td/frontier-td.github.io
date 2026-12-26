@@ -570,6 +570,8 @@
   background: rgba(20, 26, 19, 0.82);
 }
 .ammo-row.equipped { border-color: rgba(164, 189, 112, 0.55); background: rgba(36, 48, 27, 0.78); }
+.ammo-row.blocked { opacity: 0.66; }
+.ammo-prereq { color: #9eac94 !important; }
 .ammo-row.cat-fantasy { border-left: 2px solid rgba(176, 107, 255, 0.7); }
 .ammo-row.cat-experimental { border-left: 2px solid rgba(111, 231, 255, 0.65); }
 .ammo-row.cat-conventional { border-left: 2px solid rgba(255, 209, 102, 0.55); }

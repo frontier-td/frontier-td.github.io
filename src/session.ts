@@ -59,6 +59,7 @@ import { draggedGhostCell, ghostCellFromWorld, isTouchLikePointer, pointHitsFoot
 import { AudioFx, type SoundName } from './engine/audio/audio';
 import { deleteSaveFromDb, saveGameToDb } from './engine/save/db';
 import { recordLifetime, type LifetimeBatch } from './achievements';
+import { recordChallengeRun } from './challenges';
 import { coreRegistry } from './Game/Content/coreContent';
 import { customTowerTracker } from './Game/Achievements/CustomTowerTracker';
 import { getModManager } from './Game/bootstrap';
@@ -170,7 +171,7 @@ export interface TurretPanelInfo {
   shotsFired: number;
   shotsHit: number;
   accuracy: number | null;
-  ammo: { compatible: string[]; unlocked: string[]; equipped: string };
+  ammo: { compatible: string[]; unlocked: string[]; equipped: string; prerequisites: Record<string, string | null> };
   mountedOnWall?: boolean;
 }
 
@@ -331,6 +332,9 @@ export interface ExplorationInfo {
   tier: number;
   span: number;
   label: string;
+  /** Credits needed for the next paid survey ring. */
+  cost: number;
+  affordable: boolean;
 }
 
 export interface SummaryInfo {
@@ -375,6 +379,10 @@ export interface Snapshot {
   rules: GameRules;
   paused: boolean;
   speed: number;
+  /** True when waves auto-start after each intermission; toggled from the wave dock. */
+  autoWaves: boolean;
+  /** Seconds until the next automatic wave launch (0 when inactive or a wave is live). */
+  autoWaveIn: number;
   buildTool: BuildTool | null;
   /** True when placement uses the touch move-then-confirm flow (X / tick buttons). */
   touchMode: boolean;
@@ -492,6 +500,9 @@ function collectModTowers(existingTowerCount = 0): ModTowerOption[] {
 }
 
 const mobileLayout = (): boolean => window.innerWidth < 900;
+const AUTO_WAVE_STORAGE_KEY = 'frontier-autoplay-v1';
+/** Intermission grace period before autoplay launches the next wave. */
+const AUTO_WAVE_DELAY = 3.5;
 
 /** True on phones/tablets with a touch-first pointer (Playwright mobile and real devices). */
 const isCoarsePointer = (): boolean => {
@@ -515,6 +526,9 @@ export class GameSession {
 
   paused = false;
   speed = 1;
+  /** Autoplay preference: automatically start the next wave after a short intermission. */
+  autoWaves = false;
+  private autoWaveIn = 0;
   modal: ModalKind = 'none';
   selection: Selection | null = null;
   buildTool: BuildTool | null = null;
@@ -604,6 +618,11 @@ export class GameSession {
     this.sim.setMaxActiveEnemies(initialSettings.maxActiveEnemies);
     this.renderer.setDamageNumbers(this.damageNumbersEnabled);
     this.unsubscribeSettings = subscribeSettings(() => this.applySettings(getSettings()));
+    try {
+      this.autoWaves = localStorage.getItem(AUTO_WAVE_STORAGE_KEY) === '1';
+    } catch {
+      this.autoWaves = false;
+    }
 
     if (save?.camera) {
       this.renderer.setCameraState(save.camera.x, save.camera.y, save.camera.zoom);
@@ -719,6 +738,7 @@ export class GameSession {
       }
       if (steps >= 12) this.accumulator = 0;
     }
+    this.updateAutoWave(dt);
 
     const events = this.sim.drainEvents();
     if (events.length > 0) this.processEvents(events);
@@ -1027,6 +1047,18 @@ export class GameSession {
     if (this.sim.stats.kills > 0 || this.sim.stats.wavesCleared > 0 || batch.bossKills || batch.victories) syncProgressionAchievements();
   }
 
+  /** Folds wave-clear/game-over run summaries into seasonal challenge progress and announces completions. */
+  private recordChallengeProgress(): void {
+    const notices = recordChallengeRun(this.sim.runSummary());
+    for (const n of notices) {
+      this.pushToast(
+        `Challenge complete — ${n.challenge.title}${n.awardedXp > 0 ? ` · +${n.awardedXp} XP` : ''}`,
+        'good',
+      );
+    }
+    if (notices.length > 0) this.emitNow();
+  }
+
   /** Awards configured experience for qualifying gameplay events through the central reward service. */
   private awardGameplayExperience(events: SimEvent[]): void {
     this.eventBatchSeq++;
@@ -1097,6 +1129,7 @@ export class GameSession {
   private processEvents(events: SimEvent[]): void {
     this.awardGameplayExperience(events);
     this.recordLifetimeEvents(events);
+    if (events.some((ev) => ev.type === 'waveClear' || ev.type === 'gameOver')) this.recordChallengeProgress();
     this.forwardEventsToScripts(events);
     this.recordTowerLifecycle(events);
     for (const ev of events) {
@@ -1166,13 +1199,13 @@ export class GameSession {
           break;
         case 'waveClear':
           haptic([12, 28, 12]);
-          this.pushToast(`Wave ${ev.wave} cleared · +£${ev.bonus} bonus · territory expanded`, 'good');
+          this.pushToast(`Wave ${ev.wave} cleared · +£${ev.bonus} bonus`, 'good');
           this.audio.play('upgrade');
           void this.autoSave();
           break;
         case 'explore': {
           const span = this.sim.exploredSpan();
-          this.pushToast(`Explored further — ${span}×${span} cells revealed (free)`, 'good');
+          this.pushToast(`Survey complete — ${span}×${span} cells revealed${ev.cost ? ` · -£${ev.cost}` : ''}`, 'good');
           break;
         }
         case 'basePlaced':
@@ -2338,6 +2371,41 @@ export class GameSession {
     } else if (res.reason) this.deny(res.reason);
   }
 
+  /** Autoplay controller: counts down between waves and launches the next one when enabled. */
+  private updateAutoWave(dt: number): void {
+    if (!this.autoWaves || this.sim.status !== 'playing' || this.sim.deploying || this.sim.waveActive) {
+      this.autoWaveIn = 0;
+      return;
+    }
+    if (this.isPaused()) return; // hold the countdown while the pause/tower menu is open
+    if (this.autoWaveIn <= 0) this.autoWaveIn = AUTO_WAVE_DELAY;
+    this.autoWaveIn -= dt;
+    if (this.autoWaveIn > 0) return;
+    this.autoWaveIn = 0;
+    const res = this.sim.startWave();
+    if (res.ok) {
+      this.audio.play('wave');
+      this.emitNow();
+    } else {
+      // e.g. transient state prevented the launch — try again shortly
+      this.autoWaveIn = 1;
+    }
+  }
+
+  /** Toggles autoplay (auto-starting waves) and persists the preference. */
+  toggleAutoWaves(): void {
+    this.autoWaves = !this.autoWaves;
+    try {
+      localStorage.setItem(AUTO_WAVE_STORAGE_KEY, this.autoWaves ? '1' : '0');
+    } catch {
+      // storage may be unavailable — preference still applies for this session
+    }
+    if (!this.autoWaves) this.autoWaveIn = 0;
+    else if (!this.sim.deploying && !this.sim.waveActive && this.sim.status === 'playing') this.autoWaveIn = AUTO_WAVE_DELAY;
+    this.pushToast(this.autoWaves ? `Autoplay on — next wave auto-starts in ${Math.round(AUTO_WAVE_DELAY)}s` : 'Autoplay paused', 'info');
+    this.emitNow();
+  }
+
   startWave(): void {
     if (this.sim.deploying) {
       this.deny('Choose a base location and establish the base first');
@@ -2346,8 +2414,10 @@ export class GameSession {
     if (this.sim.status !== 'playing') return;
     if (this.modal === 'tower' || this.modal === 'menu') this.modal = 'none';
     const res = this.sim.startWave();
-    if (res.ok) this.emitNow();
-    else if (res.reason) this.deny(res.reason);
+    if (res.ok) {
+      this.autoWaveIn = 0;
+      this.emitNow();
+    } else if (res.reason) this.deny(res.reason);
   }
 
   // -------------------------------------------------------------------------
@@ -2458,7 +2528,7 @@ export class GameSession {
       const level = safeUpgradeLevel((upgrades as unknown as Record<string, number | undefined>)[stat] ?? 0);
       upgradeCosts[stat] = turretUpgradeCost(t.config, stat, level);
     }
-    const ammoInfo = this.sim.getTurretAmmoInfo(t.id) ?? { compatible: ['standard'], unlocked: ['standard'], equipped: t.config.ammoId ?? 'standard' };
+    const ammoInfo = this.sim.getTurretAmmoInfo(t.id) ?? { compatible: ['standard'], unlocked: ['standard'], equipped: t.config.ammoId ?? 'standard', prerequisites: {} };
     const repairCost = mountedOnWall ? 0 : this.sim.repairCostFor(t);
     return {
       id: t.id,
@@ -2485,7 +2555,7 @@ export class GameSession {
       shotsFired: t.shotsFired,
       shotsHit: t.shotsHit,
       accuracy: accuracyLabel(t.shotsFired, t.shotsHit),
-      ammo: { compatible: ammoInfo.compatible, unlocked: ammoInfo.unlocked, equipped: ammoInfo.equipped },
+      ammo: { compatible: ammoInfo.compatible, unlocked: ammoInfo.unlocked, equipped: ammoInfo.equipped, prerequisites: ammoInfo.prerequisites },
       mountedOnWall,
     };
   }
@@ -2760,11 +2830,14 @@ export class GameSession {
     }
 
     const exploreSpan = world.deploying ? DEPLOY_REVEAL_RADIUS * 2 + 1 : world.exploreSpan();
+    const exploreCost = sim.exploreCost();
     const exploration: ExplorationInfo = {
       radius: world.deploying ? DEPLOY_REVEAL_RADIUS : world.exploreRadius,
       tier: world.exploreTier,
       span: exploreSpan,
       label: `${exploreSpan}×${exploreSpan} cells`,
+      cost: exploreCost,
+      affordable: !world.deploying && sim.status === 'playing' && sim.credits >= exploreCost,
     };
     const draftStats = computeTurretStats(this.towerDraft, emptyUpgrades());
     const draftCost = this.sim.costFor('turret', this.towerDraft);
@@ -2788,6 +2861,8 @@ export class GameSession {
       rules: sim.rules,
       paused: sim.deploying ? false : this.isPaused(),
       speed: this.speed,
+      autoWaves: this.autoWaves,
+      autoWaveIn: this.autoWaves && !sim.deploying && !sim.waveActive && sim.status === 'playing' ? Math.max(0, this.autoWaveIn) : 0,
       touchMode: this.ghostConfirmMode,
       buildTool: this.buildTool
         ? this.buildTool.kind === 'turret'

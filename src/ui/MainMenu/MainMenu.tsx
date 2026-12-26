@@ -19,10 +19,12 @@ import {
   IconPlay,
   IconResearch,
   IconSettings,
+  IconTrophy,
   IconUser,
 } from '../common/icons';
 
 // Secondary destinations load on demand so the lobby shell stays lightweight.
+const ChallengesScreen = lazy(() => import('../ChallengesScreen/ChallengesScreen').then((module) => ({ default: module.ChallengesScreen })));
 const ResearchScreen = lazy(() => import('../ResearchScreen/ResearchScreen').then((module) => ({ default: module.ResearchScreen })));
 const ModsScreen = lazy(() => import('../ModsScreen/ModsScreen').then((module) => ({ default: module.ModsScreen })));
 const SettingsScreen = lazy(() => import('../SettingsScreen/SettingsScreen').then((module) => ({ default: module.SettingsScreen })));
@@ -38,6 +40,7 @@ interface MainMenuProps {
 
 const NAV_ICONS: Record<LobbySection, typeof IconPlay> = {
   play: IconPlay,
+  challenges: IconTrophy,
   research: IconResearch,
   mods: IconMods,
   settings: IconSettings,
@@ -175,6 +178,17 @@ export function MainMenu({ save, saveLoading, onDeploy, onContinue, onDiscardSav
                 onDeployArcade={deployArcade}
                 onOpenResearch={() => go('research')}
               />
+            )}
+            {lobby.activeSection === 'challenges' && (
+              <Suspense
+                fallback={
+                  <div className="lobby-section-loading" role="status">
+                    Loading Challenges…
+                  </div>
+                }
+              >
+                <ChallengesScreen onBackToPlay={() => go('play')} onDeploy={onDeploy} />
+              </Suspense>
             )}
             {lobby.activeSection === 'research' && (
               <Suspense

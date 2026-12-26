@@ -41,7 +41,9 @@ describe('data-driven core content', () => {
     expect(FRAMES.sentry.hp).toBe(180);
     expect(TRAP_DEFS.roadway.cost).toBe(40);
     expect(ENEMY_ORDER[0]).toBe('scout');
-    expect(UPGRADE_INFO.damage.perLevel).toBe(0.18);
+    expect(UPGRADE_INFO.damage.perLevel).toBe(0.16);
+    expect(UPGRADE_INFO.rate.perLevel).toBe(0.08);
+    expect(UPGRADE_INFO.range.perLevel).toBe(0.055);
     const stats = computeTurretStats({ frameId: 'sentry', weaponId: 'autocannon', modifierId: 'none', policy: 'closest' }, emptyUpgrades());
     expect(stats.damage).toBeCloseTo(13);
     // Armour/range/etc. still resolve from JSON definitions.

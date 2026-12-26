@@ -68,6 +68,9 @@ interface StructureView {
   defenseType?: DefenseType;
   spinMesh?: THREE.Mesh;
   spinMat?: THREE.MeshBasicMaterial;
+  /** Second alternating arc sheet for Electrical Gate crackle. */
+  spinMesh2?: THREE.Mesh;
+  spinMat2?: THREE.MeshBasicMaterial;
   pulseRing?: THREE.Mesh;
   pulseRingMat?: THREE.MeshBasicMaterial;
   pulse?: number;
@@ -261,15 +264,16 @@ const GROUND_FRAG = /* glsl */ `
     vec2 distLine = vec2(0.5) - gf;
     vec2 line = 1.0 - smoothstep(vec2(0.0), vec2(uLineWidth), distLine);
     float grid = max(line.x, line.y);
-    vec3 gridCol = mix(vec3(0.18, 0.36, 0.44), vec3(0.42, 0.80, 0.92), explored);
-    float gridAlpha = mix(0.30, 0.34, explored);
+    // Softened tactical grid: readable cell structure without bright lines competing with the art.
+    vec3 gridCol = mix(vec3(0.16, 0.28, 0.34), vec3(0.32, 0.56, 0.62), explored);
+    float gridAlpha = mix(0.13, 0.17, explored);
     outCol = mix(outCol, gridCol, grid * gridAlpha);
 
     vec2 mv = fract(vWorld / 8.0);
     vec2 mdist = min(mv, 1.0 - mv) * 8.0;
     vec2 mline = 1.0 - smoothstep(vec2(0.0), vec2(uLineWidth * 1.9), mdist);
     float major = max(mline.x, mline.y);
-    outCol = mix(outCol, vec3(0.42, 0.82, 0.95), major * mix(0.22, 0.34, explored));
+    outCol = mix(outCol, vec3(0.36, 0.66, 0.74), major * mix(0.09, 0.15, explored));
 
     outCol += vec3(0.09, 0.50, 0.62) * edgeGlow * 0.55;
     gl_FragColor = vec4(outCol, 1.0);
@@ -325,12 +329,14 @@ export class Renderer {
 
   // Scene object caches
   private structureViews = new Map<number, StructureView>();
-  private terrainViews = new Map<string, { type: 'water' | 'lava'; group: THREE.Group; edges: THREE.Mesh[] }>();
+  private terrainViews = new Map<string, { type: 'water' | 'lava'; group: THREE.Group; edges: THREE.Mesh[]; glow?: THREE.Mesh }>();
   private terrainMats!: {
     water: THREE.MeshBasicMaterial;
     lava: THREE.MeshBasicMaterial;
     waterBank: THREE.MeshBasicMaterial;
     lavaBank: THREE.MeshBasicMaterial;
+    /** Additive pulsing halo drawn over engineered lava cells. */
+    lavaGlow: THREE.MeshBasicMaterial;
     waterTex: THREE.CanvasTexture;
     lavaTex: THREE.CanvasTexture;
   };
@@ -1124,6 +1130,25 @@ export class Renderer {
         group.add(spinMesh);
         extraMats.push(spinMat);
       }
+      let spinMesh2: THREE.Mesh | undefined;
+      let spinMat2: THREE.MeshBasicMaterial | undefined;
+      if (overlayTex && type === 'gate') {
+        // A second counter-rotated arc sheet flickers out of phase, giving the gate a live crackle.
+        spinMat2 = new THREE.MeshBasicMaterial({
+          map: overlayTex,
+          transparent: true,
+          opacity: 0.4,
+          blending: THREE.AdditiveBlending,
+          depthTest: false,
+          depthWrite: false,
+        });
+        spinMesh2 = new THREE.Mesh(this.plane, spinMat2);
+        spinMesh2.position.z = 0.034;
+        spinMesh2.rotation.z = Math.PI;
+        spinMesh2.renderOrder = 8;
+        group.add(spinMesh2);
+        extraMats.push(spinMat2);
+      }
       // Superstructure (reactor drum, turbine hub, emitter cone, pylon caps, event horizon).
       const coreMat = new THREE.MeshBasicMaterial({
         map: this.tex.defenseHeads[type] ?? this.tex.defenseHeads.radiation,
@@ -1187,7 +1212,7 @@ export class Renderer {
         group.add(bladeGroup);
       }
       group.position.set(s.x + 0.5, s.y + 0.5, 0.3);
-      return { group, kind: s.kind, defenseType: type, coreMesh, coreMat, fieldRing, fieldMat, bladeGroup, blades, spinMesh, spinMat, pulseRing, pulseRingMat, pulse: 0, extraMats };
+      return { group, kind: s.kind, defenseType: type, coreMesh, coreMat, fieldRing, fieldMat, bladeGroup, blades, spinMesh, spinMat, spinMesh2, spinMat2, pulseRing, pulseRingMat, pulse: 0, extraMats };
     }
     // Every Structure kind is handled above; this satisfies the return type.
     return { group, kind: 'wall' };
@@ -1226,9 +1251,9 @@ export class Renderer {
               const field = v1 * 0.55 + v2 * 0.45;
               const crack = Math.max(0, 1 - Math.abs(field) * 3.6);
               const crust = 0.5 + 0.5 * Math.sin(TAU * (u * 3 - v * 2 + 0.14 * Math.sin(TAU * v)));
-              r = 48 + crust * 46 + crack * 190;
-              g = 14 + crust * 30 + crack * 168;
-              b = 5 + crust * 12 + crack * 60;
+              r = 70 + crust * 72 + crack * 200;
+              g = 20 + crust * 44 + crack * 176;
+              b = 6 + crust * 16 + crack * 78;
             }
             const i = (py * size + px) * 4;
             img.data[i] = Math.max(0, Math.min(255, r));
@@ -1257,6 +1282,15 @@ export class Renderer {
       lava: new THREE.MeshBasicMaterial({ map: lavaTex, transparent: true, opacity: 0.97, depthTest: false, depthWrite: false }),
       waterBank: new THREE.MeshBasicMaterial({ color: 0x03131f, transparent: true, opacity: 0.92, depthTest: false, depthWrite: false }),
       lavaBank: new THREE.MeshBasicMaterial({ color: 0x260804, transparent: true, opacity: 0.95, depthTest: false, depthWrite: false }),
+      lavaGlow: new THREE.MeshBasicMaterial({
+        map: this.tex.glow,
+        color: 0xff6a1f,
+        transparent: true,
+        opacity: 0.42,
+        blending: THREE.AdditiveBlending,
+        depthTest: false,
+        depthWrite: false,
+      }),
     };
   }
 
@@ -1270,6 +1304,8 @@ export class Renderer {
     // Flow the seamless textures; all cells share one map per terrain type so motion is continuous across cells.
     mats.waterTex.offset.set((time * 0.045) % 1, (time * 0.022) % 1);
     mats.lavaTex.offset.set((-time * 0.026) % 1, (time * 0.018) % 1);
+    // Pulsing heat shimmer for lava channels: shared material opacity plus gentle per-cell breathing.
+    mats.lavaGlow.opacity = 0.38 + 0.14 * Math.sin(time * 3.2) + 0.05 * Math.sin(time * 7.9);
     const seen = new Set<string>();
     for (const [key, type] of sim.terrainBlocks) {
       seen.add(key);
@@ -1287,12 +1323,21 @@ export class Renderer {
         tile.scale.set(1, 1, 1);
         tile.renderOrder = 2;
         group.add(tile);
+        let glow: THREE.Mesh | undefined;
+        if (type === 'lava') {
+          // Hot additive halo bleeding beyond the tile so lava blocks read as glowing surfaces.
+          glow = new THREE.Mesh(this.plane, mats.lavaGlow);
+          glow.position.z = 0.175;
+          glow.scale.set(1.34, 1.34, 1);
+          glow.renderOrder = 3;
+          group.add(glow);
+        }
         const edges: THREE.Mesh[] = [];
         const bankMat = type === 'lava' ? mats.lavaBank : mats.waterBank;
         // top / right / bottom / left bank strips sitting just inside the cell boundary
         for (let i = 0; i < 4; i++) {
           const edge = new THREE.Mesh(this.plane, bankMat);
-          edge.renderOrder = 3;
+          edge.renderOrder = 4;
           edge.position.z = 0.18;
           if (i === 0) { edge.position.y = 0.5 - 0.035; edge.scale.set(1, 0.07, 1); }
           else if (i === 1) { edge.position.x = 0.5 - 0.035; edge.scale.set(0.07, 1, 1); }
@@ -1302,10 +1347,14 @@ export class Renderer {
           group.add(edge);
         }
         this.scene.add(group);
-        v = { type, group, edges };
+        v = { type, group, edges, glow };
         this.terrainViews.set(key, v);
       }
       v.group.position.set(x + 0.5, y + 0.5, 0);
+      if (v.glow) {
+        const gs = 1.36 + 0.06 * Math.sin(time * 2.6 + x * 0.9 + y * 0.7);
+        v.glow.scale.set(gs, gs, 1);
+      }
       // Draw banks only along edges that border a different terrain type or open ground.
       const same = (nx: number, ny: number): boolean => sim.terrainBlocks.get(cellKeyFor(nx, ny)) === type;
       v.edges[0].visible = !same(x, y + 1);
@@ -1432,8 +1481,17 @@ export class Renderer {
           view.spinMesh.rotation.z = time * 0.5;
           view.spinMat.opacity = 0.62 + 0.26 * Math.sin(time * 3 + s.id);
         } else if (type === 'gate' && view.spinMesh && view.spinMat) {
-          view.spinMat.opacity = 0.5 + 0.32 * Math.abs(Math.sin(time * 9 + s.id)) + pulse * 0.3;
-          view.spinMesh.scale.set(1 + 0.015 * Math.sin(time * 17), 1, 1);
+          const f1 = Math.abs(Math.sin(time * 10.5 + s.id * 0.7));
+          view.spinMat.opacity = Math.min(1, 0.5 + 0.5 * f1 + pulse * 0.35);
+          view.spinMesh.rotation.z = Math.sin(time * 12.7 + s.id) * 0.05;
+          view.spinMesh.scale.set(1 + 0.025 * Math.sin(time * 17 + s.id), 1 + 0.02 * Math.cos(time * 15 + s.id), 1);
+          if (view.spinMat2 && view.spinMesh2) {
+            const f2 = Math.abs(Math.sin(time * 6.9 + s.id * 1.9));
+            view.spinMat2.opacity = Math.min(1, 0.28 + 0.55 * f2 + pulse * 0.45);
+            view.spinMesh2.rotation.z = Math.PI + Math.sin(time * 8.3 + s.id) * 0.06;
+            view.spinMesh2.scale.set(1 + 0.018 * Math.cos(time * 13 + s.id), 1 + 0.025 * Math.sin(time * 16 + s.id), 1);
+          }
+          if (view.coreMat) view.coreMat.color.setHex(pulse > 0.12 ? 0xd9f6ff : 0xffffff);
         }
         if (view.coreMat && view.coreMesh) {
           view.coreMat.opacity = 0.93 + 0.07 * Math.sin(time * 2.2 + s.id);
@@ -2457,6 +2515,7 @@ export class Renderer {
       this.terrainMats.lava.dispose();
       this.terrainMats.waterBank.dispose();
       this.terrainMats.lavaBank.dispose();
+      this.terrainMats.lavaGlow.dispose();
     }
     for (const m of this.aircraftViews.values()) {
       this.scene.remove(m);

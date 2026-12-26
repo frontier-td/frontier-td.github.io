@@ -1,18 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import { Simulation, FIXED_DT, bossComponentWorldPos } from './simulation';
 import {
-  AUTO_EXPLORE_PER_WAVE,
   CHUNK_SIZE,
   CLEARING_RADIUS,
   DEPLOY_ANCHOR_MAX_X,
   DEPLOY_ANCHOR_MAX_Y,
   DEPLOY_ANCHOR_MIN,
+  EXPLORE_BASE_COST,
   EXPLORE_STEP,
   INITIAL_EXPLORE_RADIUS,
   RESOURCE_INFO,
   RESOURCE_ORDER,
   biomeAt,
   cellKey,
+  exploreCostForTier,
   localCoord,
 } from './world';
 import {
@@ -364,6 +365,7 @@ describe('base deployment and the endless chunked world', () => {
     // Hazard terrain (lava or deep swamp pool) may be farther away; explore for free until one is reachable.
     let hazard: { x: number; y: number } | null = findTerrainCell(sim, 5, 2, false) ?? findTerrainCell(sim, 6, 2, false);
     let guard = 0;
+    sim.credits = 1_000_000_000_000_000;
     while (hazard && !sim.world.isExplored(hazard.x, hazard.y) && guard++ < 400) sim.exploreFurther();
     if (hazard) {
       const hazardCheck = sim.canPlace('wall', hazard.x, hazard.y);
@@ -440,7 +442,8 @@ describe('wave economy: free waves, no upkeep', () => {
     expect(sim.waveActive).toBe(false);
     expect(sim.wave).toBe(2);
     expect(sim.credits).toBe(beforeWave1 + waveBonus(1));
-    expect(sim.world.exploreRadius).toBe(radiusBefore + AUTO_EXPLORE_PER_WAVE);
+    // Clearing a wave pays its bonus but never expands territory automatically.
+    expect(sim.world.exploreRadius).toBe(radiusBefore);
 
     // Advancing to wave 2 is also free — even with zero credits.
     sim.credits = 0;
@@ -993,9 +996,9 @@ describe('expanded arsenal: flamethrower, ice, laser, saw, tesla, rocket, ray gu
 
     const cfg = { frameId: 'sentry' as const, weaponId: 'saw_blades' as const, modifierId: 'none' as const, policy: 'closest' as const };
     const baseStats = computeTurretStats(cfg, emptyUpgrades());
-    const maxed = computeTurretStats(cfg, { damage: 3, rate: 0, range: 0 });
-    expect(maxed.damage).toBeGreaterThan(baseStats.damage * 1.5);
-    expect(maxed.armorPen).toBeCloseTo(baseStats.armorPen + 0.3, 5);
+    const maxed = computeTurretStats(cfg, { damage: 4, rate: 0, range: 0 });
+    expect(maxed.damage).toBeGreaterThan(baseStats.damage * 1.6);
+    expect(maxed.armorPen).toBeCloseTo(baseStats.armorPen + 0.4, 5);
     expect(upgradeDisplayName('saw_blades', 'damage', 0)).toBe('Damage · Serrated Teeth');
     expect(upgradeDisplayName('saw_blades', 'damage', 1)).toBe('Serrated Teeth');
     expect(upgradeDisplayName('saw_blades', 'damage', 2)).toBe('Hardened Blades');
@@ -1329,11 +1332,16 @@ describe('saboteur targets and boss/economy rebalance', () => {
 
     const s5 = waveScaling(5, rules);
     const s15 = waveScaling(15, rules);
+    const s20 = waveScaling(20, rules);
     expect(s5.bossHp).toBeLessThan(s5.hp);
-    expect(s15.hp).toBeCloseTo(2.4, 5);
-    expect(s15.bossHp).toBeCloseTo(2.05, 5);
-    expect(s15.damage).toBeCloseTo(1.63, 5);
-    expect(s15.reward).toBeGreaterThan(1.6);
+    // Compounding health scaling keeps late waves ahead of stacked upgrades and abilities.
+    expect(s15.hp).toBeCloseTo(Math.pow(1.08, 14), 5);
+    expect(s15.bossHp).toBeCloseTo(Math.pow(1.07, 14), 5);
+    expect(s15.damage).toBeCloseTo(Math.pow(1.055, 14), 5);
+    expect(s15.reward).toBeCloseTo(1 + 0.04 * 14, 5);
+    expect(s15.hp).toBeGreaterThan(2.8);
+    expect(s20.hp).toBeGreaterThan(4.3);
+    expect(s20.hp / s5.hp).toBeGreaterThan(3);
     expect(ENEMIES.colossus.hp).toBe(1900);
     expect(ENEMIES.colossus.armor).toBeLessThanOrEqual(0.25);
     expect(ENEMIES.colossus.baseDamage).toBeLessThanOrEqual(50);
@@ -1354,8 +1362,8 @@ describe('saboteur targets and boss/economy rebalance', () => {
 
   it('offers cheaper walls, larger wave bonuses and stronger starting credits', () => {
     expect(WALL_COST).toBeLessThanOrEqual(30);
-    expect(waveBonus(1)).toBeGreaterThan(80);
-    expect(waveBonus(5)).toBeGreaterThan(150);
+    expect(waveBonus(1)).toBeGreaterThan(70);
+    expect(waveBonus(5)).toBeGreaterThan(130);
     const commander = PRESETS.find((p) => p.id === 'commander')!;
     expect(commander.draft.startingCredits).toBeGreaterThanOrEqual(900);
     expect(commander.draft.baseHealth).toBeGreaterThanOrEqual(2200);
@@ -1368,16 +1376,40 @@ describe('saboteur targets and boss/economy rebalance', () => {
 // ---------------------------------------------------------------------------
 
 describe('exploration, modular towers, rules and persistence', () => {
-  it('explores freely, without cost or limits, in every direction', () => {
+  it('sells survey rings for credits: each purchase expands in every direction, escalates in price and is declined when unaffordable', () => {
     const sim = createSim();
-    const creditsBefore = sim.credits;
     const startRadius = sim.world.exploreRadius;
-    for (let i = 0; i < 24; i++) {
+    expect(sim.exploreCost()).toBe(EXPLORE_BASE_COST);
+    expect(exploreCostForTier(0)).toBe(EXPLORE_BASE_COST);
+    let lastCost = 0;
+    for (let i = 0; i < 3; i++) {
+      const quote = sim.exploreCost();
+      expect(quote).toBe(exploreCostForTier(i));
+      if (i > 0) expect(quote).toBeGreaterThan(lastCost);
+      const before = sim.credits;
       const res = sim.exploreFurther();
       expect(res.ok).toBe(true);
-      expect(res.cost).toBe(0);
+      expect(res.cost).toBe(quote);
+      expect(sim.credits).toBe(before - quote);
+      expect(sim.world.exploreRadius).toBe(startRadius + (i + 1) * EXPLORE_STEP);
+      lastCost = quote;
     }
-    expect(sim.credits).toBe(creditsBefore);
+    expect(sim.world.exploreTier).toBe(3);
+    // The next ring costs more than the last and cannot be bought without sufficient credits.
+    const nextCost = sim.exploreCost();
+    expect(nextCost).toBeGreaterThan(lastCost);
+    sim.credits = nextCost - 1;
+    const denied = sim.exploreFurther();
+    expect(denied.ok).toBe(false);
+    expect(denied.reason).toMatch(/credits/i);
+    expect(sim.credits).toBe(nextCost - 1);
+    expect(sim.world.exploreRadius).toBe(startRadius + 3 * EXPLORE_STEP);
+    // With credits restored the survey continues without a hard cap and covers all directions.
+    sim.credits = 1_000_000_000_000;
+    for (let i = 3; i < 24; i++) {
+      const res = sim.exploreFurther();
+      expect(res.ok, res.reason).toBe(true);
+    }
     expect(sim.world.exploreRadius).toBe(startRadius + 24 * EXPLORE_STEP);
     expect(sim.world.exploreTier).toBe(24);
     expect(sim.world.isExplored(150, 0)).toBe(true);
@@ -1385,7 +1417,6 @@ describe('exploration, modular towers, rules and persistence', () => {
     expect(sim.world.isExplored(0, 150)).toBe(true);
     expect(sim.world.isExplored(0, -150)).toBe(true);
     expect(sim.world.isExplored(165, 0)).toBe(false); // 24 steps reveal a 165-cell radius, nothing further
-    // Still unlimited: no cap.
     expect(sim.exploreFurther().ok).toBe(true);
   });
 
@@ -1400,7 +1431,7 @@ describe('exploration, modular towers, rules and persistence', () => {
     expect(incend.burnDps).toBe(MODIFIERS.incendiary.burnDps);
     expect(incend.damage).toBeLessThan(base.damage);
     const upgraded = computeTurretStats(DEFAULT_TURRET, { damage: 3, rate: 2, range: 1 });
-    expect(upgraded.damage).toBeCloseTo(base.damage * 1.54, 5);
+    expect(upgraded.damage).toBeCloseTo(base.damage * 1.48, 5);
     const mortar = computeTurretStats({ frameId: 'aegis', weaponId: 'plasma_mortar', modifierId: 'none', policy: 'closest' }, emptyUpgrades());
     expect(mortar.splash).toBeGreaterThan(0);
     expect(mortar.canHitAir).toBe(false);

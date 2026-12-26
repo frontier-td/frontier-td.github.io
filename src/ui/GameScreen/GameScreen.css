@@ -586,6 +586,34 @@
 .btn.launch:hover:not(:disabled) {
   background: linear-gradient(180deg, #ffd17c, #ffb04a);
 }
+.wave-auto-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 40px;
+  min-height: 46px;
+  padding: 0;
+  border: 1px solid rgba(160, 168, 154, 0.22);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-2);
+  transition: background var(--transition), color var(--transition), border-color var(--transition), transform 120ms ease;
+}
+.wave-auto-btn:hover {
+  color: var(--text);
+  border-color: rgba(160, 168, 154, 0.42);
+  background: rgba(255, 255, 255, 0.09);
+}
+.wave-auto-btn.on {
+  color: #0c1008;
+  border-color: #c0d294;
+  background: linear-gradient(180deg, #a3ba6b, #657c42);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.22);
+}
+.wave-auto-btn:active {
+  transform: scale(0.95);
+}
 .wave-status-btn {
   display: flex;
   align-items: center;
@@ -1521,6 +1549,9 @@ body,
     padding: 0 16px;
     border-radius: 14px;
     font-size: 14px;
+  }.wave-dock .wave-auto-btn {
+    min-height: 46px;
+    border-radius: 14px;
   }.wave-status-btn {
     min-height: 46px;
     padding: 5px 13px 5px 7px;

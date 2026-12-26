@@ -71,7 +71,7 @@ import {
   waveScaling,
 } from './content';
 import {
-  AUTO_EXPLORE_PER_WAVE,
+  exploreCostForTier,
   BASE_H,
   BASE_W,
   ChunkedWorld,
@@ -91,6 +91,9 @@ import { localId, canonicalId } from '../Game/Content/ContentIdentifier';
 import { getCostResearchModifiers } from '../Game/Progression/researchEffects';
 import {
   AMMUNITION,
+  ammoPrerequisites,
+  ammoUnlockChain,
+  ammoUnlockState,
   DEFENSE_DEFS,
   STANDARD_AMMO,
   TERRAIN_DEFS,
@@ -189,6 +192,10 @@ interface GravityWell {
   pullStrength: number;
   remaining: number;
   captureRadius: number;
+  /** Non-boss enemies at or below this health fraction can be swallowed; 1 = always. */
+  executeThreshold: number;
+  /** Remaining enemies this well may swallow (0 = no capture). */
+  capturesLeft: number;
   potency: number;
   sourceId?: number;
   kind: 'void' | 'singularity';
@@ -233,6 +240,41 @@ function emptyStats(): SimStats {
     componentKills: 0,
     timePlayed: 0,
   };
+}
+
+/** Per-run counters used by seasonal challenges and tactical run reviews. */
+export interface RunMetrics {
+  /** Largest number of damaging towers (turrets, static defences and mounted wall weapons) ever on the field at once. */
+  combatTowersPeak: number;
+  turretsBuilt: number;
+  defensesBuilt: number;
+  wallMountsBuilt: number;
+  /** Ammunition types equipped at least once during the run. */
+  ammoUsed: string[];
+  /** Enemy kills grouped by damage category: hazard, shock, blade, void/gravity, radiation. */
+  killsByCategory: Record<string, number>;
+}
+
+function emptyRunMetrics(): RunMetrics {
+  return { combatTowersPeak: 0, turretsBuilt: 0, defensesBuilt: 0, wallMountsBuilt: 0, ammoUsed: [], killsByCategory: {} };
+}
+
+export function normalizeRunMetrics(raw: unknown): RunMetrics {
+  const out = emptyRunMetrics();
+  if (!raw || typeof raw !== 'object') return out;
+  const r = raw as Record<string, unknown>;
+  const int = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.floor(v) : 0);
+  out.combatTowersPeak = int(r.combatTowersPeak);
+  out.turretsBuilt = int(r.turretsBuilt);
+  out.defensesBuilt = int(r.defensesBuilt);
+  out.wallMountsBuilt = int(r.wallMountsBuilt);
+  if (Array.isArray(r.ammoUsed)) {
+    for (const a of r.ammoUsed) if (typeof a === 'string' && a && !out.ammoUsed.includes(a)) out.ammoUsed.push(a);
+  }
+  if (r.killsByCategory && typeof r.killsByCategory === 'object') {
+    for (const [k, v] of Object.entries(r.killsByCategory as Record<string, unknown>)) out.killsByCategory[k] = int(v);
+  }
+  return out;
 }
 
 export function normalizeAngle(a: number): number {
@@ -292,6 +334,8 @@ export class Simulation {
    * wave completion. A wave still ends only after every queued enemy has spawned and been resolved.
    */
   maxActiveEnemies = 0;
+  /** Per-run challenge/tactical counters (not part of the simulation's deterministic scoring). */
+  runMetrics: RunMetrics = emptyRunMetrics();
 
   wave = 1;
   waveActive = false;
@@ -679,6 +723,8 @@ export class Simulation {
     this.structures.set(id, s);
     this.fillOccupancy(s, id);
     this.gridVersion++;
+    this.runMetrics.defensesBuilt++;
+    this.noteCombatTowersPeak();
     this.emit({ type: 'place', kind: 'defense', x: cx, y: cy, entityId: type });
     return { ok: true, id, cost: check.cost, x: cx, y: cy };
   }
@@ -730,6 +776,20 @@ export class Simulation {
       if (s.kind === 'turret' || s.kind === 'defense' || (s.kind === 'wall' && s.mount)) count++;
     }
     return count;
+  }
+
+  private noteCombatTowersPeak(): void {
+    const n = this.towerCount();
+    if (n > this.runMetrics.combatTowersPeak) this.runMetrics.combatTowersPeak = n;
+  }
+
+  private noteAmmoUsed(ammoId: string | undefined): void {
+    const id = ammoId || 'standard';
+    if (!this.runMetrics.ammoUsed.includes(id)) this.runMetrics.ammoUsed.push(id);
+  }
+
+  private noteKillCategory(category: string): void {
+    this.runMetrics.killsByCategory[category] = (this.runMetrics.killsByCategory[category] ?? 0) + 1;
   }
 
   /** Current price multiplier applied to the next tower-type structure. */
@@ -856,6 +916,11 @@ export class Simulation {
     this.fillOccupancy(s, id);
     this.gridVersion++;
     if (kind === 'wall') this.stats.wallsBuilt++;
+    if (s.kind === 'turret') {
+      this.runMetrics.turretsBuilt++;
+      this.noteAmmoUsed(s.config.ammoId ?? 'standard');
+      this.noteCombatTowersPeak();
+    }
     const placedEntity = s.kind === 'turret' ? s.config.weaponId : s.kind === 'roadway' ? s.trapType : undefined;
     this.emit({ type: 'place', kind: s.kind, x: fp.x, y: fp.y, ...(placedEntity !== undefined ? { entityId: placedEntity } : {}) });
     return { ok: true, id, cost: check.cost, x: fp.x, y: fp.y };
@@ -922,15 +987,22 @@ export class Simulation {
   }
 
   /** Returns this weapon's compatible ammunition ids and which are already unlocked. */
-  getTurretAmmoInfo(id: number): { compatible: string[]; unlocked: string[]; equipped: string; weaponId: string } | null {
+  getTurretAmmoInfo(id: number): { compatible: string[]; unlocked: string[]; equipped: string; weaponId: string; prerequisites: Record<string, string | null> } | null {
     const s = this.findTurretById(id);
     if (!s) return null;
     const weapon = WEAPONS[s.config.weaponId];
     if (!weapon) return null;
-    const compatible = compatibleAmmoFor(s.config.weaponId, weapon.family);
+    // Display / unlock order is the sequential chain (cheapest tier first, no wave gating).
+    const compatible = ammoUnlockChain(s.config.weaponId, weapon.family);
     const unlocked = s.ammoUnlocked && s.ammoUnlocked.length > 0 ? [...s.ammoUnlocked] : ['standard'];
     if (!unlocked.includes('standard')) unlocked.push('standard');
-    return { compatible, unlocked, equipped: s.config.ammoId ?? 'standard', weaponId: s.config.weaponId };
+    return {
+      compatible,
+      unlocked,
+      equipped: s.config.ammoId ?? 'standard',
+      weaponId: s.config.weaponId,
+      prerequisites: ammoPrerequisites(s.config.weaponId, weapon.family),
+    };
   }
 
   /** Equips ammunition. First-time equipping pays a one-time unlock cost; there is no per-shot charge. */
@@ -947,6 +1019,9 @@ export class Simulation {
     let cost = 0;
     let unlockedNow = false;
     if (!unlocked.includes(ammoId)) {
+      // Sequential unlocks: every earlier round in this weapon's chain must be unlocked first.
+      const gate = ammoUnlockState(s.config.weaponId, weapon.family, unlocked, ammoId);
+      if (!gate.ok) return { ok: false, reason: gate.reason, cost: ammo.unlockCost };
       cost = ammo.unlockCost;
       if (this.credits < cost) return { ok: false, reason: `Insufficient credits — need £${cost} to unlock ${ammo.name}`, cost };
       this.credits -= cost;
@@ -958,6 +1033,7 @@ export class Simulation {
       unlockedNow = true;
     }
     s.config.ammoId = ammoId;
+    this.noteAmmoUsed(ammoId);
     // Fresh magazine when switching ammunition type.
     s.magazineLeft = undefined;
     s.reloadTimer = 0;
@@ -1025,6 +1101,9 @@ export class Simulation {
     };
     wall.mount = mount;
     wall.totalCost = (wall.totalCost ?? WALL_COST) + cost;
+    this.runMetrics.wallMountsBuilt++;
+    this.noteAmmoUsed(mount.config.ammoId ?? 'standard');
+    this.noteCombatTowersPeak();
     this.emit({ type: 'upgrade', x: wall.x, y: wall.y, entityId: mount.config.weaponId, structureKind: 'wall' });
     return { ok: true, cost };
   }
@@ -1101,16 +1180,35 @@ export class Simulation {
   }
 
   // -------------------------------------------------------------------------
-  // Exploration (free, unlimited, every direction) and aircraft
+  // Exploration (purchased survey rings) and aircraft
   // -------------------------------------------------------------------------
 
-  /** Reveals another ring of territory around the base. Always free. */
+  /** Credits required for the next survey ring; price grows with every ring already purchased. */
+  exploreCost(): number {
+    return exploreCostForTier(this.world.exploreTier);
+  }
+
+  /**
+   * Purchases another ring of territory around the base. Exploration is never automatic:
+   * each ring has an escalating credit cost and must be bought by the player.
+   */
   exploreFurther(): { ok: boolean; reason?: string; cost?: number; radius?: number } {
     if (this.deploying) return { ok: false, reason: 'Deploy the base first' };
+    if (this.status !== 'playing') return { ok: false, reason: 'Mission ended' };
+    const cost = this.exploreCost();
+    if (this.credits < cost) {
+      return {
+        ok: false,
+        reason: `Insufficient credits — need £${Math.ceil(cost - this.credits)} more to survey the next ring (£${cost})`,
+        cost,
+      };
+    }
+    this.credits -= cost;
+    this.stats.creditsSpent += cost;
     this.world.exploreOnce();
     this.gridVersion++;
-    this.emit({ type: 'explore', radius: this.world.exploreRadius });
-    return { ok: true, cost: 0, radius: this.world.exploreRadius };
+    this.emit({ type: 'explore', radius: this.world.exploreRadius, cost });
+    return { ok: true, cost, radius: this.world.exploreRadius };
   }
 
   exploredSpan(): number {
@@ -1218,7 +1316,6 @@ export class Simulation {
       }
     }
     this.lastWaveCombat = cloneCombat(this.waveCombat);
-    this.world.autoExplore(AUTO_EXPLORE_PER_WAVE);
     this.waveHistory.push({
       wave,
       duration: Math.round((this.time - this.waveStartTime) * 10) / 10,
@@ -1587,6 +1684,8 @@ export class Simulation {
     const cy = Math.floor(e.y);
     const engineered = this.terrainBlocks.get(cellKey(cx, cy));
     if (engineered) {
+      e.lastDamageKind = 'hazard';
+      e.lastDamageSource = 'Engineered terrain';
       this.emit({ type: 'impact', x: e.x, y: e.y, radius: 0.8, kind: engineered === 'lava' ? 'flame' : 'cryo' });
       this.killEnemy(e);
       return true;
@@ -1665,6 +1764,8 @@ export class Simulation {
       pullStrength: (ammo.pullStrength ?? 1) * p,
       remaining: duration,
       captureRadius: ammo.effect === 'singularity' ? (ammo.captureRadius ?? 0.8) * (1 + 0.06 * (p - 1)) : 0,
+      executeThreshold: ammo.effect === 'singularity' ? Math.max(0, Math.min(1, ammo.executeThreshold ?? 1)) : 0,
+      capturesLeft: ammo.effect === 'singularity' ? Math.max(1, Math.min(8, Math.floor(ammo.captureCount ?? 2))) : 0,
       potency: p,
       sourceId,
       kind: ammo.effect,
@@ -2149,6 +2250,8 @@ export class Simulation {
       const kind: DamageKind =
         opts.kind ??
         (weapon ? this.weaponDamageKind(weapon) : opts.modifierId === 'incendiary' ? 'flame' : opts.modifierId === 'cryo' ? 'cryo' : 'kinetic');
+      e.lastDamageKind = kind;
+      e.lastDamageSource = opts.sourceName;
       this.emit({
         type: 'damage',
         targetId: e.id,
@@ -2206,6 +2309,10 @@ export class Simulation {
     this.stats.creditsEarned += e.reward;
     this.waveRewardCredits += e.reward;
     this.stats.killsByType[e.type] = (this.stats.killsByType[e.type] ?? 0) + 1;
+    const killKind = e.lastDamageKind;
+    if (killKind === 'hazard' || killKind === 'shock' || killKind === 'blade' || killKind === 'void' || killKind === 'radiation') {
+      this.noteKillCategory(killKind);
+    }
     if (this.waveActive) {
       this.waveKilled++;
       this.waveCombat.kills++;
@@ -2542,6 +2649,8 @@ export class Simulation {
         s.passes = 0;
         s.cooldown = this.roadwayCooldownFor(s);
         s.snaps = (s.snaps ?? 0) + 1;
+        e.lastDamageKind = 'snap';
+        e.lastDamageSource = 'Vanishing roadway';
         this.emit({ type: 'roadwaySnap', x: s.x + 0.5, y: s.y + 0.5, enemyType: e.type, boss: !!e.boss, chained, threshold });
         this.killEnemy(e);
         break;
@@ -3462,6 +3571,26 @@ export class Simulation {
       if (!enemyList) enemyList = Array.from(this.enemies.values()).filter((e) => e.alive);
       return enemyList;
     };
+    // Radiation fields saturate: each enemy takes full damage from the strongest covering field
+    // and only 30% from every additional overlapping Radiation Tower.
+    const radOwner = new Map<number, number>();
+    const radBest = new Map<number, number>();
+    if (this.enemies.size > 0) {
+      for (const s of this.structures.values()) {
+        if (s.kind !== 'defense' || s.defenseType !== 'radiation') continue;
+        const st = defenseStats('radiation', (s.upgrades ?? {}) as Record<string, number>);
+        const rcx = s.x + 0.5;
+        const rcy = s.y + 0.5;
+        for (const e of this.enemies.values()) {
+          if (!e.alive) continue;
+          if (Math.hypot(e.x - rcx, e.y - rcy) > st.radius + e.size * 0.3) continue;
+          if (st.damage > (radBest.get(e.id) ?? -1)) {
+            radBest.set(e.id, st.damage);
+            radOwner.set(e.id, s.id);
+          }
+        }
+      }
+    }
     for (const s of this.structures.values()) {
       if (s.kind !== 'defense') continue;
       const type = s.defenseType as DefenseType;
@@ -3479,7 +3608,8 @@ export class Simulation {
           if (!e.alive) continue;
           const d = Math.hypot(e.x - cx, e.y - cy);
           if (d > st.radius + e.size * 0.3) continue;
-          this.applyDamage(e, st.damage, { armorPen: st.armorPen, modifierId: 'none', sourceName: def.name, kind: 'radiation', crit: false });
+          const share = radOwner.get(e.id) === s.id ? 1 : 0.3;
+          this.applyDamage(e, st.damage * share, { armorPen: st.armorPen, modifierId: 'none', sourceName: def.name, sourceId: s.id, kind: 'radiation', crit: false });
           touched = true;
           if (this.status !== 'playing') return;
         }
@@ -3584,6 +3714,8 @@ export class Simulation {
               this.applyDamage(e, 160, { armorPen: 0.6, modifierId: 'none', sourceName: def.name, kind: 'void', crit: false });
               if (e.alive) this.displaceEnemy(e, e.x - cx, e.y - cy, st.captureRadius * 2.5 + 0.5);
             } else {
+              e.lastDamageKind = 'void';
+              e.lastDamageSource = def.name;
               this.emit({ type: 'pulse', x: e.x, y: e.y, radius: 0.9, kind: 'singularity', color: '#c39bff' });
               this.killEnemy(e);
             }
@@ -3598,6 +3730,16 @@ export class Simulation {
   private updateGravityWells(dt: number): void {
     if (this.gravityWells.length === 0) return;
     const list = Array.from(this.enemies.values());
+    // Overlapping wells interfere: each additional well covering the same enemy scales the pull by 1/sqrt(count).
+    const wellLoad = new Map<number, number>();
+    for (const e of list) {
+      if (!e.alive) continue;
+      let n = 0;
+      for (const w of this.gravityWells) {
+        if (Math.hypot(w.x - e.x, w.y - e.y) <= w.radius + e.size * 0.3) n++;
+      }
+      if (n > 1) wellLoad.set(e.id, n);
+    }
     for (let wi = this.gravityWells.length - 1; wi >= 0; wi--) {
       const w = this.gravityWells[wi];
       w.remaining -= dt;
@@ -3615,25 +3757,41 @@ export class Simulation {
         const dist = Math.hypot(dx, dy);
         if (dist > w.radius + e.size * 0.3) continue;
         const mass = e.boss ? 4.5 : e.air ? 2.2 : Math.max(0.65, enemyDisplacementMass(e.type, false, false) * 0.6);
-        const pull = Math.min(Math.max(0, dist - 0.02), (w.pullStrength * dt / mass) * 2.1);
+        const load = wellLoad.get(e.id) ?? 1;
+        const saturation = load > 1 ? 1 / Math.sqrt(load) : 1;
+        const pull = Math.min(Math.max(0, dist - 0.02), (w.pullStrength * dt / mass) * 2.1 * saturation);
         if (pull > 0.002) {
           this.displaceEnemy(e, dx, dy, pull);
           if (!e.air) this.consumeHazard(e);
         }
         if (!e.alive || this.status !== 'playing') continue;
         if (tickDamage) {
-          this.applyDamage(e, w.damagePerSecond * 0.35, { armorPen: 0.35, modifierId: 'none', sourceName: 'Gravity well', kind: 'void', crit: false });
+          this.applyDamage(e, w.damagePerSecond * 0.35, { armorPen: 0.35, modifierId: 'none', sourceName: 'Gravity well', sourceId: w.sourceId, kind: 'void', crit: false });
           if (!e.alive || this.status !== 'playing') continue;
         }
         if (w.captureRadius > 0) {
           const after = Math.hypot(w.x - e.x, w.y - e.y);
           if (after <= w.captureRadius + e.size * 0.2) {
-            this.emit({ type: 'pulse', x: e.x, y: e.y, radius: 0.85, kind: 'singularity', color: '#c39bff' });
             if (e.boss) {
-              this.applyDamage(e, 140, { armorPen: 0.6, modifierId: 'none', sourceName: 'Singularity', kind: 'void', crit: false });
+              this.applyDamage(e, 160, { armorPen: 0.6, modifierId: 'none', sourceName: 'Singularity', sourceId: w.sourceId, kind: 'void', crit: false });
               if (e.alive) this.displaceEnemy(e, e.x - w.x, e.y - w.y, w.captureRadius * 2 + 0.4);
-            } else {
+            } else if (w.capturesLeft > 0 && (w.executeThreshold >= 1 || e.hp / Math.max(1, e.maxHp) <= w.executeThreshold)) {
+              e.lastDamageKind = 'void';
+              e.lastDamageSource = 'Singularity';
+              w.capturesLeft--;
+              this.emit({ type: 'pulse', x: e.x, y: e.y, radius: 0.85, kind: 'singularity', color: '#c39bff' });
               this.killEnemy(e);
+              if (w.capturesLeft <= 0) w.captureRadius = 0;
+            } else if (w.capturesLeft > 0) {
+              // Sturdy targets resist execution: one void burst per enemy per short window, then they are shoved clear of the core.
+              if (this.time >= (e.nextGravityBurst ?? 0)) {
+                e.nextGravityBurst = this.time + 0.65;
+                this.applyDamage(e, 90 * w.potency, { armorPen: 0.55, modifierId: 'none', sourceName: 'Singularity', sourceId: w.sourceId, kind: 'void', crit: false });
+              }
+              if (e.alive) {
+                this.displaceEnemy(e, e.x - w.x, e.y - w.y, w.captureRadius * 2.2 + 0.4);
+                this.emit({ type: 'pulse', x: e.x, y: e.y, radius: 0.7, kind: 'void', color: '#b388ff' });
+              }
             }
           }
         }
@@ -3819,6 +3977,45 @@ export class Simulation {
   // Serialization
   // -------------------------------------------------------------------------
 
+  /** Compact per-run summary used for seasonal challenge progress and run reviews. */
+  runSummary(): {
+    status: SimStatus;
+    wave: number;
+    wavesCleared: number;
+    totalWaves: number;
+    enemyScaling: number;
+    presetId: string;
+    baseHealth: number;
+    baseMaxHealth: number;
+    baseDamageTaken: number;
+    credits: number;
+    peakCombatTowers: number;
+    turretsBuilt: number;
+    defensesBuilt: number;
+    wallMountsBuilt: number;
+    ammoUsed: string[];
+    killsByCategory: Record<string, number>;
+  } {
+    return {
+      status: this.status,
+      wave: this.wave,
+      wavesCleared: this.stats.wavesCleared,
+      totalWaves: this.rules.totalWaves,
+      enemyScaling: this.rules.enemyScaling,
+      presetId: this.rules.presetId,
+      baseHealth: this.hasBase() ? this.getBase().hp : 0,
+      baseMaxHealth: this.rules.baseHealth,
+      baseDamageTaken: this.stats.baseDamageTaken,
+      credits: this.credits,
+      peakCombatTowers: this.runMetrics.combatTowersPeak,
+      turretsBuilt: this.runMetrics.turretsBuilt,
+      defensesBuilt: this.runMetrics.defensesBuilt,
+      wallMountsBuilt: this.runMetrics.wallMountsBuilt,
+      ammoUsed: [...this.runMetrics.ammoUsed],
+      killsByCategory: { ...this.runMetrics.killsByCategory },
+    };
+  }
+
   serialize(): SerializedSim {
     return {
       version: 2,
@@ -3852,6 +4049,7 @@ export class Simulation {
       lastWaveCombat: cloneCombat(this.lastWaveCombat),
       stats: { ...this.stats, damageBySource: { ...this.stats.damageBySource }, killsByType: { ...this.stats.killsByType } },
       waveHistory: this.waveHistory.map((w) => ({ ...w })),
+      runMetrics: { ...this.runMetrics, ammoUsed: [...this.runMetrics.ammoUsed], killsByCategory: { ...this.runMetrics.killsByCategory } },
       terrain: Array.from(this.terrainBlocks.entries()).map(([key, type]) => {
         const [x, y] = key.split(',').map(Number);
         return { x, y, type };
@@ -3944,6 +4142,7 @@ export class Simulation {
     sim.lastWaveCombat = { ...emptyCombat(), ...(data.lastWaveCombat ?? {}), bySource: { ...(data.lastWaveCombat?.bySource ?? {}) }, byEnemyType: { ...(data.lastWaveCombat?.byEnemyType ?? {}) } };
     sim.stats = { ...emptyStats(), ...data.stats, damageBySource: { ...(data.stats?.damageBySource ?? {}) }, killsByType: { ...(data.stats?.killsByType ?? {}) } };
     sim.waveHistory = (data.waveHistory ?? []).map((w) => ({ ...w }));
+    sim.runMetrics = normalizeRunMetrics(data.runMetrics);
     sim.terrainBlocks.clear();
     for (const block of data.terrain ?? []) {
       if (block && (block.type === 'water' || block.type === 'lava') && Number.isFinite(block.x) && Number.isFinite(block.y)) {

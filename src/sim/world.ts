@@ -27,8 +27,17 @@ export const DEPLOY_ANCHOR_MAX_X = DEPLOY_REVEAL_RADIUS - DEPLOY_INSET - (BASE_W
 export const DEPLOY_ANCHOR_MAX_Y = DEPLOY_REVEAL_RADIUS - DEPLOY_INSET - (BASE_H - 1);
 export const INITIAL_EXPLORE_RADIUS = 20;
 export const EXPLORE_STEP = 6;
-export const AUTO_EXPLORE_PER_WAVE = 2;
+/** First survey ring cost in credits; each further ring grows by EXPLORE_COST_GROWTH. */
+export const EXPLORE_BASE_COST = 120;
+export const EXPLORE_COST_GROWTH = 1.6;
 export const WORLD_PAN_LIMIT = 2000;
+
+/** Purchase price of the next survey ring when the player has already bought `tier` rings. */
+export function exploreCostForTier(tier: number): number {
+  const t = Math.max(0, Math.floor(Number.isFinite(tier) ? tier : 0));
+  const raw = EXPLORE_BASE_COST * Math.pow(EXPLORE_COST_GROWTH, t);
+  return Number.isFinite(raw) ? Math.min(Number.MAX_SAFE_INTEGER, Math.round(raw)) : Number.MAX_SAFE_INTEGER;
+}
 
 // Biome names come from the Terrain domain definitions in src/Game/Content/core/Terrain.
 export const BIOME_NAMES: Record<BiomeId, string> = (() => {
@@ -636,15 +645,12 @@ export class ChunkedWorld {
     this.deploying = false;
   }
 
-  /** Free exploration step: reveals more of the world in every direction. */
+  /** Purchased exploration step: reveals more of the world in every direction. */
   exploreOnce(): void {
     this.exploreRadius += EXPLORE_STEP;
     this.exploreTier++;
   }
 
-  autoExplore(amount: number): void {
-    this.exploreRadius += amount;
-  }
 
   exploreSpan(): number {
     return (this.deploying ? DEPLOY_REVEAL_RADIUS : this.exploreRadius) * 2 + 1;

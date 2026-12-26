@@ -474,16 +474,26 @@ export function BuildPanel({ snap, onClose, onPickTurret, onPickAirbase, onPickT
 
       <div className="panel-section">
         <SectionLabel topic="waves">Infrastructure</SectionLabel>
-        <button type="button" className="build-item explore" onClick={onExplore} title="Reveal more of the world in every direction — always free">
+        <button
+          type="button"
+          className={`build-item explore ${snap.exploration.affordable ? '' : 'unaffordable'}`}
+          onClick={onExplore}
+          disabled={!snap.exploration.affordable}
+          title={
+            snap.exploration.affordable
+              ? `Purchase the next survey ring for ${formatCredits(snap.exploration.cost)} — reveals territory in every direction`
+              : `Need ${formatCredits(Math.max(0, snap.exploration.cost - snap.credits))} more to purchase the next survey ring`
+          }
+        >
           <span className="build-item-icon cyan">
             <IconSurvey size={20} />
           </span>
           <span className="build-item-text">
             <span className="build-item-title">
               <b>Explore surroundings</b>
-              <em>Free</em>
+              <em>{formatCredits(snap.exploration.cost)}</em>
             </span>
-            <span className="build-item-desc">Reveal more territory in every direction. {snap.exploration.label} explored so far.</span>
+            <span className="build-item-desc">Purchase the next survey ring to reveal more territory in every direction. {snap.exploration.label} explored so far. Price rises with each ring.</span>
           </span>
         </button>
       </div>
@@ -664,7 +674,7 @@ export function BasePanel({ snap, onClose, onRepairBase, onOpenCredits, onOpenMe
           </div>
         </div>
         <p className="field-help">
-          Starting a wave is always free — there are no wave fees or upkeep charges. Expand territory with <b>Build → Explore surroundings</b>. Manage upgrades from <b>Research</b>.
+          Starting a wave is always free — there are no wave fees or upkeep charges. Buy survey rings from <b>Build → Explore surroundings</b> to expand territory. Manage upgrades from <b>Research</b>.
         </p>
       </div>
 
@@ -756,11 +766,11 @@ export function WavePanel({ snap, onClose, onStartWave }: WavePanelProps) {
       </div>
       {snap.waveActive ? (
         <p className="field-help">
-          {snap.waveRemaining} {snap.waveRemaining === 1 ? 'enemy remains' : 'enemies remain'}. The next wave begins once the field is clear. Clearing it expands explored territory and pays a bonus.
+          {snap.waveRemaining} {snap.waveRemaining === 1 ? 'enemy remains' : 'enemies remain'}. The next wave begins once the field is clear. Clearing it pays a bonus.
         </p>
       ) : (
         <p className="field-help">
-          {snap.preview.boss ? 'A Siege Colossus leads this assault. Select its components and use Focus Target to strip its systems.' : 'Launch when your defences are ready. Enemies emerge beyond the explored frontier in every direction and choose their own routes.'} Starting this wave is free.
+          {snap.preview.boss ? 'A Siege Colossus leads this assault. Select its components and use Focus Target to strip its systems.' : 'Launch when your defences are ready. Enemies emerge beyond the explored frontier in every direction and choose their own routes.'}
         </p>
       )}
       <div className="panel-section">
@@ -782,7 +792,7 @@ export function WavePanel({ snap, onClose, onStartWave }: WavePanelProps) {
       </div>
       {!snap.waveActive && (
         <button type="button" className="btn primary full" onClick={onStartWave} disabled={snap.status !== 'playing'}>
-          <IconPlay size={16} /> Start wave {snap.wave} · Free
+          <IconPlay size={16} /> Start wave {snap.wave}
         </button>
       )}
     </PanelShell>

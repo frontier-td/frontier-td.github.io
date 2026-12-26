@@ -286,3 +286,9 @@ export const IconCompass = (p: IconProps) => (
     <path d="M15.4 8.6l-2.1 4.7-4.7 2.1 2.1-4.7z" />
   </Svg>
 );
+export const IconTrophy = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M8 4h8v5a4 4 0 01-8 0V4z" />
+    <path d="M8 5.5H5V7a3 3 0 003 3M16 5.5h3V7a3 3 0 01-3 3M12 13v4M9 20h6M10 17h4" />
+  </Svg>
+);

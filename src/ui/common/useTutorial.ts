@@ -76,7 +76,7 @@ const STEP_COPY: Record<TutorialStepId, { title: string; body: string; actionLab
   },
   explore: {
     title: 'Explore new territory',
-    body: 'Open Build → Infrastructure and choose Explore surroundings. Exploration is always free and reveals more of the world in every direction.',
+    body: 'Open Build → Infrastructure and purchase Explore surroundings. Each survey ring costs credits (the price rises every ring) and reveals more of the world in every direction.',
     actionLabel: 'Open Build',
     action: 'open_build',
   },

@@ -354,10 +354,13 @@ function TurretDetails({
             const unlocked = t.ammo.unlocked.includes(id);
             const equipped = t.ammo.equipped === id;
             const cost = a.unlockCost;
-            const cannotAfford = !unlocked && credits < cost;
+            const prereq = t.ammo.prerequisites?.[id] ?? null;
+            const blockedBy = !unlocked && prereq && !t.ammo.unlocked.includes(prereq) ? prereq : null;
+            const cannotAfford = !unlocked && !blockedBy && credits < cost;
+            const prereqName = blockedBy ? AMMUNITION[blockedBy]?.name ?? blockedBy : null;
             const effects = ammoEffectsSummary(id);
             return (
-              <div className={`ammo-row cat-${a.category} ${equipped ? 'equipped' : ''}`} key={id}>
+              <div className={`ammo-row cat-${a.category} ${equipped ? 'equipped' : ''} ${blockedBy ? 'blocked' : ''}`} key={id}>
                 <div className="ammo-visual" aria-hidden="true">
                   <span style={{ background: `linear-gradient(90deg, ${a.color}, ${a.altColor ?? a.trailColor})`, boxShadow: a.glow ? `0 0 10px ${a.trailColor}` : 'none' }} />
                 </div>
@@ -365,21 +368,22 @@ function TurretDetails({
                   <b>{a.name} <em>{a.category}</em></b>
                   <p>{a.description}</p>
                   {effects && <small>{effects}</small>}
+                  {prereqName && <small className="ammo-prereq">Requires {prereqName} first</small>}
                 </div>
                 <button
                   type="button"
                   className={`btn ${equipped ? 'ghost' : 'secondary'} small ammo-btn`}
-                  disabled={equipped || cannotAfford}
-                  title={equipped ? 'Equipped' : cannotAfford ? `Need ${formatCredits(cost - credits)} more to unlock` : unlocked ? 'Equip this ammunition' : `One-time unlock: ${formatCredits(cost)}`}
+                  disabled={equipped || cannotAfford || Boolean(blockedBy)}
+                  title={equipped ? 'Equipped' : blockedBy ? `Unlock ${prereqName} first — ammunition unlocks in sequence` : cannotAfford ? `Need ${formatCredits(cost - credits)} more to unlock` : unlocked ? 'Equip this ammunition' : `One-time unlock: ${formatCredits(cost)}`}
                   onClick={() => onSetAmmo(t.id, id)}
                 >
-                  {equipped ? 'Equipped' : unlocked ? 'Equip' : cost > 0 ? `Unlock · ${formatCredits(cost)}` : 'Equip'}
+                  {equipped ? 'Equipped' : unlocked ? 'Equip' : blockedBy ? 'Locked' : cost > 0 ? `Unlock · ${formatCredits(cost)}` : 'Equip'}
                 </button>
               </div>
             );
           })}
         </div>
-        <p className="field-help">Unlocking an ammunition type is a one-time cost for this weapon. There is no per-shot charge — switching between unlocked types is free.</p>
+        <p className="field-help">Available from wave 1. Ammunition unlocks in sequence for each weapon — unlock the previous round first. Each unlock is a one-time cost; there is no per-shot charge and switching between unlocked types is free.</p>
       </section>
 
       {/* ---- Unlimited progressive upgrades ---- */}

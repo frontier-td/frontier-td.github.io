@@ -916,13 +916,13 @@ function drawGateOverlay(ctx: Ctx, s: number): void {
     ctx.lineTo(x1, y1);
     ctx.save();
     ctx.shadowColor = '#8fdcff';
-    ctx.shadowBlur = s * 0.05;
-    ctx.strokeStyle = `rgba(95,178,255,${0.42 * alpha})`;
-    ctx.lineWidth = width * 2.4;
+    ctx.shadowBlur = s * 0.065;
+    ctx.strokeStyle = `rgba(95,178,255,${0.5 * alpha})`;
+    ctx.lineWidth = width * 2.9;
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
     ctx.stroke();
-    ctx.strokeStyle = `rgba(224,247,255,${0.95 * alpha})`;
+    ctx.strokeStyle = `rgba(236,251,255,${1 * alpha})`;
     ctx.lineWidth = width;
     ctx.stroke();
     ctx.restore();
@@ -930,15 +930,36 @@ function drawGateOverlay(ctx: Ctx, s: number): void {
   ctx.save();
   const leftX = c - s * 0.225;
   const rightX = c + s * 0.225;
-  bolt(leftX, c - s * 0.06, rightX, c + s * 0.03, s * 0.18, 1, s * 0.018, 1);
-  bolt(rightX, c - s * 0.08, leftX, c + s * 0.07, s * 0.14, 2, s * 0.014, 0.9);
-  bolt(leftX, c + s * 0.08, c + s * 0.04, c - s * 0.02, s * 0.1, 3, s * 0.012, 0.75);
-  bolt(rightX, c + s * 0.07, c - s * 0.03, c - s * 0.04, s * 0.11, 4, s * 0.012, 0.8);
+  // Main cross-gate arcs.
+  bolt(leftX, c - s * 0.06, rightX, c + s * 0.03, s * 0.2, 1, s * 0.023, 1);
+  bolt(rightX, c - s * 0.08, leftX, c + s * 0.07, s * 0.16, 2, s * 0.018, 0.95);
+  bolt(leftX, c + s * 0.08, c + s * 0.04, c - s * 0.02, s * 0.12, 3, s * 0.014, 0.85);
+  bolt(rightX, c + s * 0.07, c - s * 0.03, c - s * 0.04, s * 0.13, 4, s * 0.014, 0.9);
+  // Secondary wild branches.
+  bolt(leftX + 4, c - s * 0.12, rightX - 8, c + s * 0.12, s * 0.22, 5, s * 0.012, 0.78);
+  bolt(rightX - 6, c - s * 0.13, c + s * 0.02, c + s * 0.09, s * 0.1, 6, s * 0.012, 0.78);
+  // Crackling micro-arcs orbiting the central coil.
+  ctx.save();
+  ctx.shadowColor = '#8fdcff';
+  ctx.shadowBlur = s * 0.06;
+  ctx.strokeStyle = 'rgba(206,242,255,0.72)';
+  ctx.lineWidth = s * 0.012;
+  ctx.lineCap = 'round';
+  for (let k = 0; k < 4; k++) {
+    const a = rnd(21, k) * TAU;
+    const r = s * (0.06 + 0.035 * rnd(22, k));
+    const cx = c + s * 0.03 * Math.cos(a);
+    const cy = c + s * 0.03 * Math.sin(a);
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, a, a + 1.2 + rnd(23, k));
+    ctx.stroke();
+  }
+  ctx.restore();
   // Stray sparks.
-  for (let i = 0; i < 9; i++) {
+  for (let i = 0; i < 14; i++) {
     const a = rnd(11, i) * TAU;
-    const r = s * (0.08 + rnd(12, i) * 0.17);
-    glowDot(ctx, c + Math.cos(a) * r, c + Math.sin(a) * r * 1.1, s * (0.012 + rnd(13, i) * 0.012), '#9fe2ff', '#ffffff');
+    const r = s * (0.07 + rnd(12, i) * 0.19);
+    glowDot(ctx, c + Math.cos(a) * r, c + Math.sin(a) * r * 1.15, s * (0.014 + rnd(13, i) * 0.014), '#9fe2ff', '#ffffff');
   }
   ctx.restore();
 }

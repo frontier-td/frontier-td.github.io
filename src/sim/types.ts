@@ -434,6 +434,11 @@ export interface Enemy {
   frozenUntil?: number;
   /** Pending capture by a singularity / black hole (prevents duplicate kill credit). */
   capturedAt?: number;
+  /** Last damage type/source that actually hurt this enemy (used for challenge tracking). */
+  lastDamageKind?: string;
+  lastDamageSource?: string;
+  /** Cooldown timestamp for repeated singularity core bursts. */
+  nextGravityBurst?: number;
 }
 
 export interface PlayerAircraft {
@@ -527,7 +532,7 @@ export type SimEvent =
   | { type: 'waveClear'; wave: number; bonus: number }
   | { type: 'gameOver'; victory: boolean }
   | { type: 'basePlaced'; x: number; y: number }
-  | { type: 'explore'; radius: number }
+  | { type: 'explore'; radius: number; cost?: number }
   | { type: 'toast'; text: string; tone: 'info' | 'warn' | 'good' };
 
 export interface SimStats {
@@ -617,6 +622,15 @@ export interface SerializedSim {
   waveHistory: WaveRecord[];
   /** Engineered terrain blocks (optional for legacy saves). */
   terrain?: Array<{ x: number; y: number; type: 'water' | 'lava' }>;
+  /** Per-run challenge/tactical counters (optional for older saves). */
+  runMetrics?: {
+    combatTowersPeak: number;
+    turretsBuilt: number;
+    defensesBuilt: number;
+    wallMountsBuilt: number;
+    ammoUsed: string[];
+    killsByCategory: Record<string, number>;
+  };
 }
 
 export interface SaveGame {

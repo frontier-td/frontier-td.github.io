@@ -8,7 +8,7 @@ import { buildRules, type RulesDraft } from './sim/rules';
 // duplicating mode, server or identity rules.
 // ---------------------------------------------------------------------------
 
-export type LobbySection = 'play' | 'research' | 'mods' | 'settings';
+export type LobbySection = 'play' | 'challenges' | 'research' | 'mods' | 'settings';
 export type LobbyMode = 'solo' | 'multiplayer';
 export type SoloMode = 'arcade';
 export type ArcadeGameType = 'quick-survival' | 'endless' | 'daily';
@@ -50,6 +50,7 @@ export const DEFAULT_LOBBY_STATE: LobbyState = {
 
 export const NAV_ITEMS: ReadonlyArray<{ id: LobbySection; label: string; description: string }> = [
   { id: 'play', label: 'Play', description: 'Lobby and game modes' },
+  { id: 'challenges', label: 'Challenges', description: 'Seasonal challenges and XP rewards' },
   { id: 'research', label: 'Research', description: 'Weapons, upgrades and field technology' },
   { id: 'mods', label: 'Mods', description: 'Community content and Mod Studio' },
   { id: 'settings', label: 'Settings', description: 'Graphics, performance and interface' },
@@ -194,6 +195,7 @@ export function buildArcadeRules(id: ArcadeGameType, seed?: number, now: Date = 
 }
 
 export const SECTION_SCENES: Record<Exclude<LobbySection, 'play'>, LobbyScene> = {
+  challenges: 'battlefield',
   research: 'forest',
   mods: 'grassland',
   settings: 'snow',
