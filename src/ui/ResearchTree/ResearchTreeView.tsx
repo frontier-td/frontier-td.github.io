@@ -81,10 +81,12 @@ interface Rect {
 }
 
 const NODE_R = 34;
-const MIN_ZOOM = 1;
-const MAX_ZOOM = 4;
+const MIN_VIEW_ZOOM = 1;
+const ABS_MAX_VIEW_ZOOM = 24;
 const ZOOM_STEP = 1.28;
 const CANVAS_PADDING = 0.94;
+/** Target largest on-screen world scale (CSS px per world unit) for the 100% zoom level. */
+const MAX_SCREEN_SCALE = 0.64;
 
 interface BranchColor {
   hue: number;
@@ -159,8 +161,10 @@ function clampView(
   rect: Rect,
   width: number,
   height: number,
+  minZoom = MIN_VIEW_ZOOM,
+  maxZoom = ABS_MAX_VIEW_ZOOM,
 ): { zoom: number; panX: number; panY: number } {
-  const zoom = clamp(view.zoom, MIN_ZOOM, MAX_ZOOM);
+  const zoom = clamp(view.zoom, minZoom, maxZoom);
   const fit = viewportFitScale(rect, width, height);
   const visW = width / (fit * zoom);
   const visH = height / (fit * zoom);
@@ -325,13 +329,13 @@ export function ResearchTreeView({
   const [canvasSize, setCanvasSize] = useState({ w: 960, h: 620 });
   const [canvasMeasured, setCanvasMeasured] = useState(false);
   const [dragging, setDragging] = useState(false);
+  const [compactLayout, setCompactLayout] = useState(false);
+  const [detailSheetOpen, setDetailSheetOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef(view);
   viewRef.current = view;
   const suppressClickRef = useRef(false);
   const dragRef = useRef<{ id: number; startX: number; startY: number; panX: number; panY: number; moved: boolean } | null>(null);
-  const pointersRef = useRef(new Map<number, { x: number; y: number }>());
-  const pinchRef = useRef<{ dist: number; zoom: number; midX: number; midY: number; panX: number; panY: number } | null>(null);
   const lastTapRef = useRef<{ x: number; y: number; time: number } | null>(null);
   const lastPointerTypeRef = useRef<string>('mouse');
 
@@ -387,33 +391,22 @@ export function ResearchTreeView({
   };
 
   const contentRect = useMemo<Rect>(() => boundsFor(visibleNodes.length > 0 ? visibleNodes : nodes), [visibleNodes, nodes]);
-  const fullContentRect = useMemo<Rect>(() => boundsFor(nodes), [nodes]);
-  // Default "All paths" view frames the hub and the initial ring of research areas rather than
-  // zooming all the way out to the furthest leaf, so branches start large and readable.
-  const coreFocusZoom = useMemo(() => {
-    const roots = nodes.filter((n) => (n.branchId ?? n.id) === n.id);
-    const list = roots.length > 0 ? roots : nodes;
-    let x0 = -128;
-    let x1 = 128;
-    let y0 = -126;
-    let y1 = 148;
-    for (const n of list) {
-      x0 = Math.min(x0, n.x - 84);
-      x1 = Math.max(x1, n.x + 84);
-      y0 = Math.min(y0, n.y - 76);
-      y1 = Math.max(y1, n.y + 92);
-    }
-    if (canvasSize.w <= 0 || canvasSize.h <= 0) return 1;
-    const fullFit = viewportFitScale(fullContentRect, canvasSize.w, canvasSize.h);
-    const rootFit = Math.min(canvasSize.w / Math.max(1, x1 - x0), canvasSize.h / Math.max(1, y1 - y0)) * 0.86;
-    return clamp(rootFit / Math.max(0.0001, fullFit), 1, MAX_ZOOM);
-  }, [nodes, fullContentRect, canvasSize.w, canvasSize.h]);
-
   const contentCenter = useMemo(
     () => ({ x: (contentRect.x0 + contentRect.x1) / 2, y: (contentRect.y0 + contentRect.y1) / 2 }),
     [contentRect],
   );
   const fitScale = viewportFitScale(contentRect, canvasSize.w, canvasSize.h);
+  // 100% zoom means a consistently readable node size on every viewport (not a tiny fit of the
+  // whole graph). On tall mobile canvases this targets the hub + initial ring height, letting the
+  // ring spread horizontally with panning; zooming out goes down to the full-tree fit (Fit button).
+  const maxScreenScale = useMemo(() => {
+    const roots = nodes.filter((n) => (n.branchId ?? n.id) === n.id);
+    const rootMaxY = (roots.length > 0 ? roots : nodes).reduce((max, n) => Math.max(max, Math.abs(n.y)), 0) + NODE_R + 22;
+    const heightFit = (canvasSize.h / Math.max(1, rootMaxY * 2)) * 0.94;
+    return clamp(Math.min(MAX_SCREEN_SCALE, heightFit), 0.22, MAX_SCREEN_SCALE);
+  }, [nodes, canvasSize.h]);
+  const maxViewZoom = Math.max(1, maxScreenScale / Math.max(0.0001, fitScale));
+  const zoomPercent = Math.max(1, Math.round((view.zoom / maxViewZoom) * 100));
   const screenScale = fitScale * view.zoom;
   const detailVisible = screenScale >= 0.5;
   const visW = canvasSize.w / Math.max(0.0001, screenScale);
@@ -443,25 +436,57 @@ export function ResearchTreeView({
     };
   }, []);
 
+  // Track compact/mobile layout so the detail panel becomes a tap-to-open bottom sheet.
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const query = window.matchMedia('(max-width: 860px)');
+    const update = (): void => setCompactLayout(query.matches);
+    update();
+    if (typeof query.addEventListener === 'function') query.addEventListener('change', update);
+    else query.addListener?.(update);
+    return () => {
+      if (typeof query.removeEventListener === 'function') query.removeEventListener('change', update);
+      else query.removeListener?.(update);
+    };
+  }, []);
+
   // Keep the viewport in bounds when the category, tree tab or canvas size changes.
   useEffect(() => {
-    setView((current) => clampView(current, contentRect, canvasSize.w, canvasSize.h));
-  }, [contentRect, canvasSize.w, canvasSize.h]);
+    setView((current) => clampView(current, contentRect, canvasSize.w, canvasSize.h, MIN_VIEW_ZOOM, maxViewZoom));
+  }, [contentRect, canvasSize.w, canvasSize.h, maxViewZoom]);
 
   useEffect(() => {
     if (!canvasMeasured) return;
     if (category === 'all') {
       setView(clampView(
-        { zoom: coreFocusZoom, panX: -contentCenter.x, panY: -contentCenter.y },
+        { zoom: maxViewZoom, panX: -contentCenter.x, panY: -contentCenter.y },
         contentRect,
         canvasSize.w,
         canvasSize.h,
+        MIN_VIEW_ZOOM,
+        maxViewZoom,
       ));
     } else {
-      setView({ zoom: 1, panX: 0, panY: 0 });
+      const focus = selectedId ? visibleNodes.find((n) => n.id === selectedId) ?? null : null;
+      const baseCx = contentCenter.x;
+      const baseCy = contentCenter.y;
+      const targetCx = focus ? focus.x : baseCx;
+      const targetCy = focus ? focus.y : baseCy;
+      setView(clampView(
+        { zoom: maxViewZoom, panX: targetCx - baseCx, panY: targetCy - baseCy },
+        contentRect,
+        canvasSize.w,
+        canvasSize.h,
+        MIN_VIEW_ZOOM,
+        maxViewZoom,
+      ));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [category, treeKey, canvasMeasured]);
+
+  useEffect(() => {
+    if (!compactLayout) setDetailSheetOpen(false);
+  }, [compactLayout]);
 
   const visibleEdges = useMemo(
     () => edges.filter((e) => (e.from === HUB_ID || visibleSet.has(e.from)) && visibleSet.has(e.to)),
@@ -494,17 +519,26 @@ export function ResearchTreeView({
     const ry = clamp((clientY - bounds.top) / bounds.height, 0, 1);
     const worldX = cx + (rx - 0.5) * curW;
     const worldY = cy + (ry - 0.5) * curH;
-    const zoom = clamp(targetZoom, MIN_ZOOM, MAX_ZOOM);
+    const zoom = clamp(targetZoom, MIN_VIEW_ZOOM, maxViewZoom);
     const nextW = canvasSize.w / (fit * zoom);
     const nextH = canvasSize.h / (fit * zoom);
     const nextCx = worldX - (rx - 0.5) * nextW;
     const nextCy = worldY - (ry - 0.5) * nextH;
     const contentCx = (rect.x0 + rect.x1) / 2;
     const contentCy = (rect.y0 + rect.y1) / 2;
-    setView(clampView({ zoom, panX: nextCx - contentCx, panY: nextCy - contentCy }, rect, canvasSize.w, canvasSize.h));
+    setView(clampView(
+      { zoom, panX: nextCx - contentCx, panY: nextCy - contentCy },
+      rect,
+      canvasSize.w,
+      canvasSize.h,
+      MIN_VIEW_ZOOM,
+      maxViewZoom,
+    ));
   };
   const zoomAtRef = useRef(zoomAt);
   zoomAtRef.current = zoomAt;
+  const viewEnvRef = useRef({ contentRect, canvasSize, maxViewZoom });
+  viewEnvRef.current = { contentRect, canvasSize, maxViewZoom };
 
   // Non-passive wheel zoom anchored at the pointer.
   useEffect(() => {
@@ -531,21 +565,29 @@ export function ResearchTreeView({
     setView({ zoom: 1, panX: 0, panY: 0 });
   };
 
-  const focusNode = (id: string, targetZoom = Math.max(2.3, viewRef.current.zoom)): void => {
+  const focusNode = (id: string, targetZoom = maxViewZoom): void => {
     const node = nodeById.get(id);
     if (!node) return;
     const el = wrapRef.current;
     const rect = contentRect;
-    const zoom = clamp(targetZoom, MIN_ZOOM, MAX_ZOOM);
+    const zoom = clamp(targetZoom, MIN_VIEW_ZOOM, maxViewZoom);
     const contentCx = (rect.x0 + rect.x1) / 2;
     const contentCy = (rect.y0 + rect.y1) / 2;
     // Centre the node but keep it slightly above the middle so the detail card/edge context stays visible.
-    setView(clampView({ zoom, panX: node.x - contentCx, panY: node.y - contentCy + 24 }, rect, canvasSize.w, canvasSize.h));
+    setView(clampView(
+      { zoom, panX: node.x - contentCx, panY: node.y - contentCy + 24 },
+      rect,
+      canvasSize.w,
+      canvasSize.h,
+      MIN_VIEW_ZOOM,
+      maxViewZoom,
+    ));
     if (el) el.focus({ preventScroll: true });
   };
 
   const selectCategory = (id: string): void => {
     setCategory(id);
+    setDetailSheetOpen(false);
     if (id === 'all') {
       const current = selectedId ? nodeById.get(selectedId) : null;
       const currentOnInitialRing = Boolean(current && (current.branchId ?? current.id) === current.id);
@@ -563,68 +605,33 @@ export function ResearchTreeView({
     }
   };
 
+  const openDetailForSelection = (): void => {
+    if (compactLayout) setDetailSheetOpen(true);
+  };
+
   const handlePointerDown = (event: ReactPointerEvent<SVGSVGElement>): void => {
+    if (event.pointerType === 'touch') return;
     if (event.pointerType === 'mouse' && event.button !== 0) return;
     lastPointerTypeRef.current = event.pointerType;
-    const el = event.currentTarget;
-    pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
     suppressClickRef.current = false;
-    if (pointersRef.current.size === 2) {
-      // Capture both touches for pinch zoom; single clicks never capture so node clicks reach their target.
-      for (const id of pointersRef.current.keys()) {
-        try { el.setPointerCapture(id); } catch { /* older browsers */ }
-      }
-      const pts = Array.from(pointersRef.current.values());
-      const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
-      const current = viewRef.current;
-      pinchRef.current = {
-        dist: Math.max(1, dist),
-        zoom: current.zoom,
-        midX: (pts[0].x + pts[1].x) / 2,
-        midY: (pts[0].y + pts[1].y) / 2,
-        panX: current.panX,
-        panY: current.panY,
-      };
-      dragRef.current = null;
-      return;
-    }
-    if (pointersRef.current.size === 1) {
-      dragRef.current = {
-        id: event.pointerId,
-        startX: event.clientX,
-        startY: event.clientY,
-        panX: viewRef.current.panX,
-        panY: viewRef.current.panY,
-        moved: false,
-      };
-    }
+    dragRef.current = {
+      id: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      panX: viewRef.current.panX,
+      panY: viewRef.current.panY,
+      moved: false,
+    };
   };
 
   const handlePointerMove = (event: ReactPointerEvent<SVGSVGElement>): void => {
-    if (!pointersRef.current.has(event.pointerId)) return;
-    pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (event.pointerType === 'touch') return;
+    const drag = dragRef.current;
+    if (!drag || drag.id !== event.pointerId) return;
     const el = wrapRef.current;
     if (!el) return;
     const bounds = el.getBoundingClientRect();
     if (bounds.width <= 0 || bounds.height <= 0) return;
-    if (pointersRef.current.size >= 2 && pinchRef.current) {
-      const pts = Array.from(pointersRef.current.values());
-      const dist = Math.max(1, Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y));
-      const midX = (pts[0].x + pts[1].x) / 2;
-      const midY = (pts[0].y + pts[1].y) / 2;
-      const pinch = pinchRef.current;
-      const fit = viewportFitScale(contentRect, canvasSize.w, canvasSize.h);
-      const baseW = canvasSize.w / (fit * pinch.zoom);
-      const baseH = canvasSize.h / (fit * pinch.zoom);
-      const zoom = clamp(pinch.zoom * (dist / pinch.dist), MIN_ZOOM, MAX_ZOOM);
-      const panX = pinch.panX + (midX - pinch.midX) * (baseW / bounds.width);
-      const panY = pinch.panY + (midY - pinch.midY) * (baseH / bounds.height);
-      suppressClickRef.current = true;
-      setView(clampView({ zoom, panX, panY }, contentRect, canvasSize.w, canvasSize.h));
-      return;
-    }
-    const drag = dragRef.current;
-    if (!drag || drag.id !== event.pointerId) return;
     const dx = event.clientX - drag.startX;
     const dy = event.clientY - drag.startY;
     if (!drag.moved && Math.hypot(dx, dy) > 4) {
@@ -638,50 +645,222 @@ export function ResearchTreeView({
     const heightWorld = canvasSize.h / (fit * viewRef.current.zoom);
     const panX = drag.panX - dx * (widthWorld / bounds.width);
     const panY = drag.panY - dy * (heightWorld / bounds.height);
-    setView(clampView({ zoom: viewRef.current.zoom, panX, panY }, contentRect, canvasSize.w, canvasSize.h));
+    setView(clampView(
+      { zoom: viewRef.current.zoom, panX, panY },
+      contentRect,
+      canvasSize.w,
+      canvasSize.h,
+      MIN_VIEW_ZOOM,
+      maxViewZoom,
+    ));
   };
 
   const endPointer = (event: ReactPointerEvent<SVGSVGElement>): void => {
-    pointersRef.current.delete(event.pointerId);
+    if (event.pointerType === 'touch') return;
     try {
       if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
     } catch { /* ignore */ }
-    if (pointersRef.current.size < 2) pinchRef.current = null;
     const drag = dragRef.current;
-    let wasTap = false;
     if (drag && drag.id === event.pointerId) {
       if (drag.moved) {
         suppressClickRef.current = true;
         window.setTimeout(() => { suppressClickRef.current = false; }, 0);
-      } else {
-        wasTap = true;
       }
       dragRef.current = null;
       setDragging(false);
     }
-    // Mobile double-tap on empty canvas: zoom in at the tap point, or fit again when already zoomed.
-    if (wasTap && event.pointerType === 'touch') {
-      const hit = typeof document !== 'undefined' ? document.elementFromPoint(event.clientX, event.clientY) : null;
-      const onNode = Boolean(hit && typeof hit.closest === 'function' && hit.closest('.rtv-node'));
-      if (!onNode) {
-        const now = performance.now();
-        const last = lastTapRef.current;
-        if (last && now - last.time < 330 && Math.hypot(event.clientX - last.x, event.clientY - last.y) < 30) {
-          lastTapRef.current = null;
-          if (viewRef.current.zoom > 1.05) resetFit();
-          else zoomAt(event.clientX, event.clientY, 2.3);
-        } else {
-          lastTapRef.current = { x: event.clientX, y: event.clientY, time: now };
-        }
-      } else {
-        lastTapRef.current = null;
-      }
-    }
-    if (pointersRef.current.size === 1) {
-      const [id, point] = Array.from(pointersRef.current.entries())[0];
-      dragRef.current = { id, startX: point.x, startY: point.y, panX: viewRef.current.panX, panY: viewRef.current.panY, moved: false };
-    }
   };
+
+  // Native touch gestures (pan, pinch zoom, double-tap zoom/fit): handled directly with
+  // non-passive listeners so zooming works reliably on iOS Safari and Android as well.
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    type Gesture = {
+      mode: 'pan' | 'pinch';
+      startX: number;
+      startY: number;
+      startTime: number;
+      moved: boolean;
+      basePanX: number;
+      basePanY: number;
+      pinchDist: number;
+      pinchZoom: number;
+      pinchMidX: number;
+      pinchMidY: number;
+    };
+    let gesture: Gesture | null = null;
+    const nowMs = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+
+    const startPan = (touch: Touch): void => {
+      const current = viewRef.current;
+      gesture = {
+        mode: 'pan',
+        startX: touch.clientX,
+        startY: touch.clientY,
+        startTime: nowMs(),
+        moved: false,
+        basePanX: current.panX,
+        basePanY: current.panY,
+        pinchDist: 1,
+        pinchZoom: current.zoom,
+        pinchMidX: touch.clientX,
+        pinchMidY: touch.clientY,
+      };
+    };
+
+    const startPinch = (touches: TouchList): void => {
+      const a = touches[0];
+      const b = touches[1];
+      const current = viewRef.current;
+      gesture = {
+        mode: 'pinch',
+        startX: (a.clientX + b.clientX) / 2,
+        startY: (a.clientY + b.clientY) / 2,
+        startTime: nowMs(),
+        moved: true,
+        basePanX: current.panX,
+        basePanY: current.panY,
+        pinchDist: Math.max(1, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)),
+        pinchZoom: current.zoom,
+        pinchMidX: (a.clientX + b.clientX) / 2,
+        pinchMidY: (a.clientY + b.clientY) / 2,
+      };
+    };
+
+    const onTouchStart = (event: TouchEvent): void => {
+      const target = event.target as Element | null;
+      if (target && typeof target.closest === 'function' && target.closest('.rtv-canvas-zoom')) return;
+      lastPointerTypeRef.current = 'touch';
+      if (event.touches.length >= 2) {
+        event.preventDefault();
+        startPinch(event.touches);
+        setDragging(true);
+      } else if (event.touches.length === 1) {
+        startPan(event.touches[0]);
+      }
+    };
+
+    const onTouchMove = (event: TouchEvent): void => {
+      if (!gesture) return;
+      const env = viewEnvRef.current;
+      const bounds = el.getBoundingClientRect();
+      if (bounds.width <= 0 || bounds.height <= 0) return;
+      const fit = viewportFitScale(env.contentRect, env.canvasSize.w, env.canvasSize.h);
+      if (event.touches.length >= 2) {
+        event.preventDefault();
+        if (gesture.mode !== 'pinch') {
+          startPinch(event.touches);
+          return;
+        }
+        const a = event.touches[0];
+        const b = event.touches[1];
+        const dist = Math.max(1, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY));
+        const midX = (a.clientX + b.clientX) / 2;
+        const midY = (a.clientY + b.clientY) / 2;
+        const zoom = clamp(gesture.pinchZoom * (dist / gesture.pinchDist), MIN_VIEW_ZOOM, env.maxViewZoom);
+        const baseW = env.canvasSize.w / (fit * gesture.pinchZoom);
+        const baseH = env.canvasSize.h / (fit * gesture.pinchZoom);
+        const panX = gesture.basePanX + (midX - gesture.pinchMidX) * (baseW / bounds.width);
+        const panY = gesture.basePanY + (midY - gesture.pinchMidY) * (baseH / bounds.height);
+        suppressClickRef.current = true;
+        setView(clampView(
+          { zoom, panX, panY },
+          env.contentRect,
+          env.canvasSize.w,
+          env.canvasSize.h,
+          MIN_VIEW_ZOOM,
+          env.maxViewZoom,
+        ));
+        return;
+      }
+      if (event.touches.length === 1) {
+        const touch = event.touches[0];
+        if (gesture.mode === 'pinch') {
+          startPan(touch);
+          return;
+        }
+        const dx = touch.clientX - gesture.startX;
+        const dy = touch.clientY - gesture.startY;
+        if (!gesture.moved && Math.hypot(dx, dy) > 5) {
+          gesture.moved = true;
+          setDragging(true);
+        }
+        if (!gesture.moved) return;
+        event.preventDefault();
+        const widthWorld = env.canvasSize.w / (fit * viewRef.current.zoom);
+        const heightWorld = env.canvasSize.h / (fit * viewRef.current.zoom);
+        const panX = gesture.basePanX - dx * (widthWorld / bounds.width);
+        const panY = gesture.basePanY - dy * (heightWorld / bounds.height);
+        setView(clampView(
+          { zoom: viewRef.current.zoom, panX, panY },
+          env.contentRect,
+          env.canvasSize.w,
+          env.canvasSize.h,
+          MIN_VIEW_ZOOM,
+          env.maxViewZoom,
+        ));
+      }
+    };
+
+    const onTouchEnd = (event: TouchEvent): void => {
+      if (!gesture) return;
+      if (event.touches.length === 1) {
+        startPan(event.touches[0]);
+        return;
+      }
+      if (event.touches.length > 1) return;
+      const g = gesture;
+      gesture = null;
+      setDragging(false);
+      if (g.mode !== 'pan') return;
+      if (g.moved) {
+        suppressClickRef.current = true;
+        window.setTimeout(() => { suppressClickRef.current = false; }, 0);
+        return;
+      }
+      const duration = nowMs() - g.startTime;
+      if (duration > 350) return;
+      const changed = event.changedTouches[0];
+      const x = changed ? changed.clientX : g.startX;
+      const y = changed ? changed.clientY : g.startY;
+      const hit = typeof document !== 'undefined' ? document.elementFromPoint(x, y) : null;
+      const onNode = Boolean(hit && typeof hit.closest === 'function' && hit.closest('.rtv-node'));
+      if (onNode) {
+        lastTapRef.current = null;
+        return;
+      }
+      const now = nowMs();
+      const last = lastTapRef.current;
+      if (last && now - last.time < 350 && Math.hypot(x - last.x, y - last.y) < 34) {
+        lastTapRef.current = null;
+        suppressClickRef.current = true;
+        window.setTimeout(() => { suppressClickRef.current = false; }, 0);
+        const env = viewEnvRef.current;
+        if (viewRef.current.zoom >= env.maxViewZoom * 0.94) resetFit();
+        else zoomAtRef.current(x, y, env.maxViewZoom);
+      } else {
+        lastTapRef.current = { x, y, time: now };
+      }
+    };
+
+    const onTouchCancel = (): void => {
+      gesture = null;
+      setDragging(false);
+    };
+
+    el.addEventListener('touchstart', onTouchStart, { passive: false });
+    el.addEventListener('touchmove', onTouchMove, { passive: false });
+    el.addEventListener('touchend', onTouchEnd, { passive: false });
+    el.addEventListener('touchcancel', onTouchCancel, { passive: false });
+    return () => {
+      el.removeEventListener('touchstart', onTouchStart);
+      el.removeEventListener('touchmove', onTouchMove);
+      el.removeEventListener('touchend', onTouchEnd);
+      el.removeEventListener('touchcancel', onTouchCancel);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const edgePath = (from: { x: number; y: number }, to: { x: number; y: number }, fromHub: boolean): string => {
     const dx = to.x - from.x;
@@ -707,7 +886,11 @@ export function ResearchTreeView({
   }, [palette, visibleNodes, fallbackColor]);
 
   return (
-    <section className="rtv-root" aria-label={`${title} skill tree`} data-tree-key={treeKey}>
+    <section
+      className={`rtv-root ${compactLayout && detailSheetOpen ? 'detail-open' : ''}`}
+      aria-label={`${title} skill tree`}
+      data-tree-key={treeKey}
+    >
       <div className="rtv-backdrop" aria-hidden="true" />
       <header className="rtv-top">
         <div className="rtv-brand">
@@ -774,9 +957,9 @@ export function ResearchTreeView({
               ))}
             </div>
             <div className="rtv-zoom" role="group" aria-label="Tree zoom and pan">
-              <button type="button" onClick={() => zoomBy(1 / ZOOM_STEP)} disabled={view.zoom <= MIN_ZOOM + 0.001} aria-label="Zoom out">−</button>
-              <span className="rtv-zoom-value">{Math.round(view.zoom * 100)}%</span>
-              <button type="button" onClick={() => zoomBy(ZOOM_STEP)} disabled={view.zoom >= MAX_ZOOM - 0.001} aria-label="Zoom in">+</button>
+              <button type="button" onClick={() => zoomBy(1 / ZOOM_STEP)} disabled={view.zoom <= MIN_VIEW_ZOOM + 0.001} aria-label="Zoom out">−</button>
+              <span className="rtv-zoom-value">{zoomPercent}%</span>
+              <button type="button" onClick={() => zoomBy(ZOOM_STEP)} disabled={view.zoom >= maxViewZoom - 0.001} aria-label="Zoom in">+</button>
               <button type="button" className="rtv-fit-btn" onClick={resetFit} title="Fit the current tree to the canvas">Fit</button>
             </div>
           </div>
@@ -890,15 +1073,17 @@ export function ResearchTreeView({
                           event.stopPropagation();
                           if (suppressClickRef.current) return;
                           onSelect(n.id);
+                          openDetailForSelection();
                         }}
                         onDoubleClick={(event) => {
                           event.stopPropagation();
-                          focusNode(n.id, Math.max(2.4, viewRef.current.zoom));
+                          focusNode(n.id);
                         }}
                         onKeyDown={(event) => {
                           if (event.key === 'Enter' || event.key === ' ') {
                             event.preventDefault();
                             onSelect(n.id);
+                            openDetailForSelection();
                           }
                         }}
                       >
@@ -938,16 +1123,16 @@ export function ResearchTreeView({
                 <button
                   type="button"
                   onClick={() => zoomBy(1 / ZOOM_STEP)}
-                  disabled={view.zoom <= MIN_ZOOM + 0.001}
+                  disabled={view.zoom <= MIN_VIEW_ZOOM + 0.001}
                   aria-label="Zoom out"
                 >
                   −
                 </button>
-                <span>{Math.round(view.zoom * 100)}%</span>
+                <span>{zoomPercent}%</span>
                 <button
                   type="button"
                   onClick={() => zoomBy(ZOOM_STEP)}
-                  disabled={view.zoom >= MAX_ZOOM - 0.001}
+                  disabled={view.zoom >= maxViewZoom - 0.001}
                   aria-label="Zoom in"
                 >
                   +
@@ -966,7 +1151,7 @@ export function ResearchTreeView({
               )}
               {!detailVisible && (
                 <div className="rtv-overview-hint" aria-hidden="true">
-                  <span>Overview</span> Drag to pan · scroll or <b>+</b> to zoom · pick a branch above for a focused, readable tree
+                  <span>Zoomed out</span> Drag to pan · scroll or pinch to zoom · tap a node for details
                 </div>
               )}
               <div className="rtv-pan-hint" aria-hidden="true">Drag to pan · Scroll to zoom · Double-click empty space to fit</div>
@@ -991,7 +1176,13 @@ export function ResearchTreeView({
           </footer>
         </div>
 
+        {compactLayout && detailSheetOpen && (
+          <div className="rtv-detail-scrim" onClick={() => setDetailSheetOpen(false)} aria-hidden="true" />
+        )}
         <aside className="rtv-detail" aria-label="Selected research details" style={{ '--rtv-detail-accent': selectedColor.accent, '--rtv-detail-bright': selectedColor.bright, '--rtv-detail-soft': selectedColor.soft } as CSSProperties}>
+          {compactLayout && (
+            <button type="button" className="rtv-detail-close" onClick={() => setDetailSheetOpen(false)} aria-label="Close research details">✕</button>
+          )}
           {selected ? (
             <>
               <div className="rtv-detail-accent" aria-hidden="true" />

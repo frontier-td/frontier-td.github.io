@@ -870,6 +870,9 @@
   .rtv-canvas-zoom .rtv-fit-btn { height: 42px; }
 }
 
+.rtv-detail-scrim { display: none; }
+.rtv-detail-close { display: none; }
+
 /* --------------------------------------------------------------------------
    Responsive
    -------------------------------------------------------------------------- */
@@ -880,28 +883,84 @@
 @media (max-width: 860px) {
   .lobby-stage-research { overflow: hidden; }
   .research-screen-wrap .rtv-root { height: 100%; }
-  .rtv-body { flex-direction: column; }
-  .rtv-tree-column { padding: 6px 10px 4px; flex: 1 1 auto; gap: 5px; }
-  .rtv-detail {
-    flex: 0 0 auto;
+  .rtv-body { flex-direction: column; min-height: 0; }
+  .rtv-tree-column { padding: 6px 10px 4px; flex: 1 1 auto; gap: 5px; min-height: 0; }
+  /* Mobile: the tree owns the full height; details only appear as a bottom-sheet popup after a node tap. */
+  .rtv-detail { display: none; }
+  .rtv-root.detail-open .rtv-detail {
+    display: block;
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 32;
+    width: 100%;
     max-width: none;
     min-width: 0;
-    width: 100%;
-    max-height: 34dvh;
+    max-height: 80%;
     min-height: 0;
+    overflow-y: auto;
     border-left: 0;
-    border-top: 1px solid rgba(190, 205, 175, 0.18);
-    padding: 12px 14px 14px;
+    border-top: 1px solid rgba(190, 205, 175, 0.26);
+    border-radius: 18px 18px 0 0;
+    padding: 18px 16px calc(20px + env(safe-area-inset-bottom, 0px));
+    background: linear-gradient(180deg, rgba(13, 22, 15, 0.985), rgba(8, 14, 10, 0.995));
+    box-shadow: 0 -22px 60px rgba(0, 0, 0, 0.72);
+    backdrop-filter: blur(14px);
+    animation: rtvSheetUp 200ms ease both;
+  }
+  .rtv-root.detail-open .rtv-detail-scrim {
+    display: block;
+    position: absolute;
+    inset: 0;
+    z-index: 31;
+    background: rgba(2, 5, 3, 0.66);
+    backdrop-filter: blur(2px);
+    animation: rtvFade 160ms ease both;
+  }
+  .rtv-detail-close {
+    display: grid;
+    place-items: center;
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    z-index: 3;
+    width: 38px;
+    height: 38px;
+    border-radius: 50%;
+    border: 1px solid rgba(190, 205, 175, 0.34);
+    background: rgba(10, 16, 11, 0.94);
+    color: #e5edda;
+    font-size: 14px;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+  .rtv-detail-close:focus-visible { outline: 2px solid var(--rtv-highlight); outline-offset: 2px; }
+  .rtv-root.detail-open .rtv-detail { padding-right: 58px; }
+  .rtv-root.detail-open .rtv-detail > *:not(.rtv-detail-close) { padding-right: 2px; }
+  .rtv-root.detail-open .rtv-detail .rtv-detail-actions {
+    position: sticky;
+    bottom: -20px;
+    margin: 12px -16px -20px;
+    padding: 12px 16px calc(18px + env(safe-area-inset-bottom, 0px));
+    background: linear-gradient(180deg, rgba(9, 15, 10, 0), rgba(9, 15, 10, 0.98) 26%);
   }
   .rtv-top { padding: 8px 12px 6px; flex-wrap: wrap; gap: 5px 10px; }
   .rtv-subtitle { order: 3; flex-basis: 100%; max-width: none; font-size: 10px; line-height: 1.35; }
   .rtv-tabs { padding: 5px 12px 0; }
   .rtv-tab { padding: 5px 12px; font-size: 9.5px; }
-  .rtv-canvas-wrap { min-height: 170px; }
+  .rtv-canvas-wrap { min-height: 240px; flex: 1 1 auto; }
   .rtv-pan-hint { display: none; }
   .rtv-overview-hint { bottom: 8px; left: 8px; transform: none; font-size: 9.5px; max-width: calc(100% - 168px); }
-  .rtv-bottom { gap: 8px; padding: 0 2px; }
-  .rtv-xp { width: 96px; }
+  .rtv-bottom { gap: 6px; padding: 0 2px; flex-wrap: nowrap; justify-content: space-between; }
+  .rtv-points-big { gap: 4px; }
+  .rtv-points-big b { font-size: 20px; }
+  .rtv-points-big span { font-size: 8px; letter-spacing: 0.08em; white-space: nowrap; }
+  .rtv-level { gap: 5px; }
+  .rtv-level-badge { width: 20px; height: 24px; font-size: 9px; }
+  .rtv-xp { width: 48px; }
+  .rtv-level em { display: none; }
+  .rtv-back-btn { padding: 5px 9px; font-size: 9px; letter-spacing: 0.05em; white-space: nowrap; }
 }
 @media (max-width: 560px) {
   .rtv-brand-mark { width: 32px; height: 32px; font-size: 14px; }
@@ -924,6 +983,11 @@
 @media (max-width: 560px) {
   .rtv-legend { top: 7px; left: 8px; gap: 7px; padding: 3px 8px; font-size: 8px; }
 }
+@keyframes rtvSheetUp {
+  from { transform: translateY(26px); opacity: 0.4; }
+  to { transform: none; opacity: 1; }
+}
+@keyframes rtvFade { from { opacity: 0; } to { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) {
   .rtv-node-pulse, .rtv-node-select-ring, .rtv-hub-orbit.outer { animation: none; }
 }
