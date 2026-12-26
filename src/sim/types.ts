@@ -30,6 +30,8 @@ export interface WorldGenConfig {
   hazardRate: number;
   /** How many fixed starter resource deposits are generated near the deployment zone (0–4). */
   starterDeposits: number;
+  /** Force one biome everywhere (0–6); omitted means mixed procedural regions. */
+  biome?: BiomeId;
 }
 
 export interface GameRules {

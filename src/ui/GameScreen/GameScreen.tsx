@@ -867,7 +867,7 @@ export function GameScreen({ rules, save, network, audio, onExit, onRestart }: G
             ))}
           </div>
 
-          {tutorialPrompt && snap.status === 'playing' && !snap.paused && (
+          {tutorialPrompt && snap.status === 'playing' && !snap.paused && !pendingRequest && (
             <aside className="tutorial-prompt" role="status" aria-live="polite" aria-label="Gameplay tip">
               <div className="tutorial-copy">
                 <b>{tutorialPrompt.title}</b>

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { getModManager } from '../../Game/bootstrap';
 import { coreRegistry } from '../../Game/Content/coreContent';
 import { HUB_ID } from '../../Game/Progression/researchLayout';
@@ -7,6 +7,8 @@ export type ResearchNodeState = 'unlocked' | 'available' | 'locked' | 'unavailab
 
 export interface ResearchTreeNodeView {
   id: string;
+  /** Root path this node belongs to; every path gets its own procedural colour. */
+  branchId?: string;
   name: string;
   category: string;
   icon: string;
@@ -71,42 +73,111 @@ export interface ResearchTreeViewProps {
   banner?: ReactNode;
 }
 
-const GLYPHS: Record<string, string> = {
-  command: '✦',
-  tower: '▲',
-  crosshair: '◎',
-  rate: '»',
-  pierce: '➤',
-  projectile: '➹',
-  ballistics: '◈',
-  wall: '▦',
-  trap: '✸',
-  crystal: '◆',
-  aircraft: '✈',
-  terrain: '⛰',
-  environment: '✧',
-  flame: '♨',
-  cryo: '❄',
-  flask: '⚗',
-  research: '⚗',
-  shield: '⬢',
-  radiation: '☢',
-  saw: '✹',
-  wind: '➤',
-  gate: 'ϟ',
-  void: '◉',
-  portal: '◈',
-  upgrades: '✦',
-  firepower: '⚔',
-  logistics: '⛁',
-};
+interface Rect {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
 
-function glyphFor(icon: string): string {
-  return GLYPHS[icon] ?? GLYPHS[icon.toLowerCase()] ?? (icon.length <= 2 ? icon : '✦');
+const NODE_R = 34;
+const MIN_ZOOM = 1;
+const MAX_ZOOM = 4;
+const ZOOM_STEP = 1.28;
+const CANVAS_PADDING = 0.94;
+
+interface BranchColor {
+  hue: number;
+  accent: string;
+  bright: string;
+  dim: string;
+  soft: string;
+  fillLocked: string;
+  fillAvailable: string;
+  fillUnlocked: string;
+  pillLocked: string;
+}
+
+function hashString(input: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
+/**
+ * Procedural path colours: every root path gets a deterministic hue spread by
+ * the golden angle, with saturation/lightness nudged by a hash of its id.
+ */
+export function buildBranchPalette(nodes: ReadonlyArray<Pick<ResearchTreeNodeView, 'id' | 'branchId'>>): Map<string, BranchColor> {
+  const branchIds = Array.from(new Set(nodes.map((n) => n.branchId ?? n.id))).sort();
+  const baseHue = hashString('frontier-research-tree-v1') % 360;
+  const palette = new Map<string, BranchColor>();
+  branchIds.forEach((id, index) => {
+    const jitter = (hashString(`${id}:hue`) % 17) - 8;
+    const hue = (((baseHue + index * 137.508 + jitter) % 360) + 360) % 360;
+    // Restrained, military-fantasy jewel tones: muted saturation and mid lightness fit the
+    // dark olive/graphite game UI while every root path still gets a distinct hue.
+    const sat = 42 + (hashString(`${id}:sat`) % 14);
+    const lum = 56 + (hashString(`${id}:lum`) % 8);
+    const h = Math.round(hue);
+    palette.set(id, {
+      hue,
+      accent: `hsl(${h}, ${sat}%, ${lum}%)`,
+      bright: `hsl(${h}, ${Math.min(70, sat + 10)}%, ${Math.min(70, lum + 10)}%)`,
+      dim: `hsl(${h}, ${Math.max(22, sat - 16)}%, 42%)`,
+      soft: `hsla(${h}, ${sat}%, ${lum}%, 0.16)`,
+      fillLocked: `hsla(${h}, ${Math.max(24, sat - 20)}%, 15%, 0.9)`,
+      fillAvailable: `hsla(${h}, ${Math.round(sat * 0.85)}%, 15%, 0.97)`,
+      fillUnlocked: `hsla(${h}, ${Math.round(sat * 0.9)}%, 21%, 0.97)`,
+      pillLocked: `hsla(${h}, ${Math.max(20, sat - 22)}%, 12%, 0.95)`,
+    });
+  });
+  return palette;
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}
+
+function viewportFitScale(rect: Rect, width: number, height: number): number {
+  const w = Math.max(1, rect.x1 - rect.x0);
+  const h = Math.max(1, rect.y1 - rect.y0);
+  return Math.max(0.0001, Math.min(width / w, height / h) * CANVAS_PADDING);
+}
+
+function clampView(
+  view: { zoom: number; panX: number; panY: number },
+  rect: Rect,
+  width: number,
+  height: number,
+): { zoom: number; panX: number; panY: number } {
+  const zoom = clamp(view.zoom, MIN_ZOOM, MAX_ZOOM);
+  const fit = viewportFitScale(rect, width, height);
+  const visW = width / (fit * zoom);
+  const visH = height / (fit * zoom);
+  const contentW = rect.x1 - rect.x0;
+  const contentH = rect.y1 - rect.y0;
+  const slackX = Math.max(0, (contentW - visW) / 2);
+  const slackY = Math.max(0, (contentH - visH) / 2);
+  return { zoom, panX: clamp(view.panX, -slackX, slackX), panY: clamp(view.panY, -slackY, slackY) };
 }
 
 function clampText(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+const GLYPHS: Record<string, string> = {
+  command: '✦', tower: '▲', crosshair: '◎', rate: '»', pierce: '➤', projectile: '➹', wall: '▦',
+  trap: '✸', crystal: '◆', aircraft: '✈', terrain: '⛰', environment: '✧', flame: '♨', cryo: '❄',
+  flask: '⚗', research: '⚗', shield: '⬢', radiation: '☢', saw: '✹', wind: '➤', gate: 'ϟ',
+  void: '◉', portal: '◈', upgrades: '✦', firepower: '⚔', logistics: '⛁',
+};
+
+function glyphFor(icon: string): string {
+  return GLYPHS[icon] ?? GLYPHS[icon.toLowerCase()] ?? (icon.length <= 2 ? icon : '✦');
 }
 
 /** Resolve mod/custom research icons through the validated asset cache (core icons use glyphs). */
@@ -131,18 +202,90 @@ export function useResearchIconUrls(stages: ReadonlyArray<{ id: string; icon: st
       }
       if (!cancelled) setUrls(out);
     })();
-    return () => {
-      cancelled = true;
-    };
+    return () => { cancelled = true; };
   }, [stages]);
   return urls;
 }
 
-function LockGlyph({ x = 0, y = 0 }: { x?: number; y?: number }) {
+function glyphMark(icon: string): ReactNode {
+  const key = icon.toLowerCase().replace(/^core:/, '');
+  const common = { fill: 'none', stroke: 'currentColor', strokeWidth: 2.1, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const };
+  switch (key) {
+    case 'command':
+    case 'upgrades':
+      return <path {...common} fill="currentColor" fillOpacity={0.16} d="M0 -12 L3.1 -4.1 L11.6 -4 L4.9 1.3 L7.1 9.6 L0 4.9 L-7.1 9.6 L-4.9 1.3 L-11.6 -4 L-3.1 -4.1 Z" />;
+    case 'tower':
+      return <g {...common}>
+        <path d="M-8.5 11 L-5.4 -3 H5.4 L8.5 11 Z" />
+        <path d="M-4.2 -8 H4.2 L5.2 -3 H-5.2 Z" />
+        <path d="M-2.8 11 V3.5 H2.8 V11" />
+        <circle cx="0" cy="-9.8" r="1.6" fill="currentColor" stroke="none" />
+      </g>;
+    case 'crosshair':
+      return <g {...common}>
+        <circle r="7.8" />
+        <path d="M0 -12.5 V-4.5 M0 4.5 V12.5 M-12.5 0 H-4.5 M4.5 0 H12.5" />
+        <circle r="1.9" fill="currentColor" stroke="none" />
+      </g>;
+    case 'rate':
+      return <g {...common}><path d="M-10 -7 L-2 0 L-10 7" /><path d="M-1 -7 L7 0 L-1 7" /></g>;
+    case 'pierce':
+      return <g {...common}><path d="M-11 0 H8.5" /><path d="M3 -5 L9 0 L3 5" /><path d="M-11 -7 V7" /></g>;
+    case 'projectile':
+      return <g {...common}><path d="M-8.5 8.5 L5.5 -5.5" /><path d="M1.5 -10 H10 V-1.5" /><circle cx="-8.2" cy="8.2" r="2" fill="currentColor" stroke="none" /></g>;
+    case 'trap':
+      return <g {...common}><path d="M0 -11.5 L3 -2.5 L11.5 0 L3 3 L0 11.5 L-3 3 L-11.5 0 L-3 -2.5 Z" /><circle r="1.8" fill="currentColor" stroke="none" /></g>;
+    case 'wall':
+      return <g {...common}><rect x="-10" y="-7" width="20" height="14" rx="1.5" /><path d="M-10 0 H10 M-3.5 -7 V0 M3.5 -7 V0 M0 0 V7 M-6.5 0 V7 M6.5 0 V7" /></g>;
+    case 'crystal':
+      return <g {...common}><path d="M0 -12 L8.5 -3 L6 10 L-6 10 L-8.5 -3 Z" /><path d="M-8.5 -3 H8.5 M0 -12 V10 M-3.5 10 L-5 -3 M3.5 10 L5 -3" /></g>;
+    case 'aircraft':
+      return <path {...common} fill="currentColor" fillOpacity={0.16} d="M0 -12 L3.2 -3 L12 2 V4.8 L3 2.2 L2 9 L5 11 V12 L0 10 L-5 12 V11 L-2 9 L-3 2.2 L-12 4.8 V2 L-3.2 -3 Z" />;
+    case 'terrain':
+      return <g {...common}><path d="M-12 9 L-4 -5 L1 3 L5 -4 L12 9 Z" /><path d="M-4 -5 L-1.2 -0.8 L1 3" /></g>;
+    case 'environment':
+      return <g {...common}><path d="M-9 9 C-4 -9 8 -10 10 -10 C10 -1 5 9 -9 9 Z" /><path d="M-9 9 L4 -3" /></g>;
+    case 'flask':
+    case 'research':
+      return <g {...common}><path d="M-4 -11 H4 M-2 -11 V-3 L-9 9 A1.4 1.4 0 0 0 -7.8 11 H7.8 A1.4 1.4 0 0 0 9 9 L2 -3 V-11" /><path d="M-5 5 H5" /></g>;
+    case 'flame':
+      return <path {...common} fill="currentColor" fillOpacity={0.16} d="M0 -12 C6 -5 9 -1 6 6 C4 11 -4 11 -6 6 C-8 2 -5 -2 -3 -5 C-2 -2 0 -1 1 -3 C2 -6 1 -9 0 -12 Z" />;
+    case 'cryo':
+      return <g {...common}><path d="M0 -12 V12 M-10.4 -6 L10.4 6 M-10.4 6 L10.4 -6" /><path d="M-3 -9 L0 -6 L3 -9 M-3 9 L0 6 L3 9 M-8 -2.4 L-4.2 -1.3 L-5.3 -5 M8 2.4 L4.2 1.3 L5.3 5 M-8 2.4 L-4.2 1.3 L-5.3 5 M8 -2.4 L4.2 -1.3 L5.3 -5" /></g>;
+    case 'shield':
+      return <g {...common}><path d="M0 -12 L10 -8 V1 C10 6 5 10 0 12 C-5 10 -10 6 -10 1 V-8 Z" /><path d="M-3.5 0 L-0.8 2.8 L4 -2.5" /></g>;
+    case 'radiation':
+      return <g {...common}><circle r="2" fill="currentColor" stroke="none" /><path d="M0 -10.5 L4.5 -2.8 H-4.5 Z" fill="currentColor" fillOpacity={0.25} /><path d="M-9.2 6.2 L-1.6 3.4 L-5.4 -0.2 Z" fill="currentColor" fillOpacity={0.25} /><path d="M9.2 6.2 L1.6 3.4 L5.4 -0.2 Z" fill="currentColor" fillOpacity={0.25} /></g>;
+    case 'saw':
+      return <g {...common}><path d="M0 -11.5 L3.1 -6.3 L9.1 -6.3 L8.1 -1.2 L12 3 L8.2 7.2 L6.2 11.4 L1 8.2 L-1 8.2 L-6.2 11.4 L-8.2 7.2 L-12 3 L-8.1 -1.2 L-9.1 -6.3 L-3.1 -6.3 Z" /><circle r="2.7" /></g>;
+    case 'wind':
+      return <g {...common}><path d="M-11 -5 H4 A3.5 3.5 0 1 0 0.5 -8.5" /><path d="M-11 0 H8 A3.5 3.5 0 1 1 4.5 3.5" /><path d="M-8 5 H0 A2.5 2.5 0 1 1 -2.5 7.5" /></g>;
+    case 'gate':
+    case 'portal':
+      return <g {...common}><path d="M-8 11 V-1 A8 8 0 0 1 8 -1 V11" /><path d="M-4 11 V0 A4 4 0 0 1 4 0 V11" /><path d="M0 -11 V-6" /></g>;
+    case 'void':
+      return <g {...common}><circle r="8" /><circle r="2.5" fill="currentColor" stroke="none" /><path d="M-12 0 C-8 -7 8 -7 12 0" /></g>;
+    case 'firepower':
+      return <g {...common}><path d="M-9.5 9.5 L7.5 -7.5 M-9.5 -9.5 L7.5 7.5" /><path d="M2.5 -9.5 H9.5 V-2.5 M-2.5 9.5 H-9.5 V2.5" /></g>;
+    case 'logistics':
+      return <g {...common}><path d="M-10 -4 L0 -9 L10 -4 V7 L0 11 L-10 7 Z" /><path d="M-10 -4 L0 1 L10 -4 M0 1 V11" /></g>;
+    default:
+      return null;
+  }
+}
+
+function NodeGlyph({ icon, iconUrl }: { icon: string; iconUrl?: string }) {
+  if (iconUrl) return <image href={iconUrl} x={-17} y={-17} width={34} height={34} preserveAspectRatio="xMidYMid meet" />;
+  const mark = glyphMark(icon);
+  if (mark) return <g className="rtv-glyph-icon" aria-hidden="true">{mark}</g>;
+  return <text y={7} textAnchor="middle" className="rtv-node-glyph-text" aria-hidden="true">{glyphFor(icon)}</text>;
+}
+
+function LockGlyph({ y = 0 }: { y?: number }) {
   return (
-    <g transform={`translate(${x} ${y})`} className="rtv-lock-glyph" aria-hidden="true">
-      <rect x={-7} y={-2} width={14} height={11} rx={2.2} />
-      <path d="M -4 -2 V -5 A 4 4 0 0 1 4 -5 V -2" fill="none" strokeWidth={2.2} strokeLinecap="round" />
+    <g transform={`translate(0 ${y})`} className="rtv-lock-glyph" aria-hidden="true">
+      <rect x={-7} y={-1.5} width={14} height={11} rx={2.4} />
+      <path d="M -4 -1.5 V -5 A 4 4 0 0 1 4 -5 V -1.5" fill="none" strokeWidth={2.2} strokeLinecap="round" />
     </g>
   );
 }
@@ -171,9 +314,31 @@ export function ResearchTreeView({
   emptyMessage,
   banner,
 }: ResearchTreeViewProps) {
-  // Category focus is internal so switching tabs resets naturally via treeKey.
   const [category, setCategory] = useState<string>('all');
-  const [zoom, setZoom] = useState(1);
+  const [view, setView] = useState({ zoom: 1, panX: 0, panY: 0 });
+  const [canvasSize, setCanvasSize] = useState({ w: 960, h: 620 });
+  const [dragging, setDragging] = useState(false);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const suppressClickRef = useRef(false);
+  const dragRef = useRef<{ id: number; startX: number; startY: number; panX: number; panY: number; moved: boolean } | null>(null);
+  const pointersRef = useRef(new Map<number, { x: number; y: number }>());
+  const pinchRef = useRef<{ dist: number; zoom: number; midX: number; midY: number; panX: number; panY: number } | null>(null);
+
+  const palette = useMemo(() => buildBranchPalette(nodes), [nodes]);
+  const nodeById = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
+  const fallbackColor = useMemo<BranchColor>(() => ({
+    hue: 84,
+    accent: '#a4bd70',
+    bright: '#d7e6b0',
+    dim: '#56683e',
+    soft: 'rgba(164, 189, 112, 0.16)',
+    fillLocked: 'rgba(24, 32, 20, 0.92)',
+    fillAvailable: 'rgba(30, 42, 24, 0.97)',
+    fillUnlocked: 'rgba(38, 54, 28, 0.97)',
+    pillLocked: 'rgba(12, 18, 11, 0.95)',
+  }), []);
 
   const categories = useMemo(() => {
     const counts = new Map<string, { label: string; count: number }>();
@@ -190,38 +355,261 @@ export function ResearchTreeView({
     [nodes, category],
   );
   const visibleSet = useMemo(() => new Set(visibleNodes.map((n) => n.id)), [visibleNodes]);
-  const nodeById = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
   const selected = selectedId ? nodeById.get(selectedId) ?? null : null;
+  const selectedColor = selected ? palette.get(selected.branchId ?? selected.id) ?? fallbackColor : fallbackColor;
 
-  const bounds = useMemo(() => {
+  const contentRect = useMemo<Rect>(() => {
     const list = visibleNodes.length > 0 ? visibleNodes : nodes;
-    let minX = -140;
-    let maxX = 140;
-    let minY = -140;
-    let maxY = 140;
+    let x0 = -128;
+    let x1 = 128;
+    let y0 = -122;
+    let y1 = 142;
     for (const n of list) {
-      minX = Math.min(minX, n.x - 104);
-      maxX = Math.max(maxX, n.x + 104);
-      minY = Math.min(minY, n.y - 116);
-      maxY = Math.max(maxY, n.y + 104);
+      x0 = Math.min(x0, n.x - 92);
+      x1 = Math.max(x1, n.x + 92);
+      y0 = Math.min(y0, n.y - 84);
+      y1 = Math.max(y1, n.y + 112);
     }
-    const w = Math.max(360, (maxX - minX) / zoom);
-    const h = Math.max(300, (maxY - minY) / zoom);
-    const cx = (minX + maxX) / 2;
-    const cy = (minY + maxY) / 2;
-    return { x: cx - w / 2, y: cy - h / 2, w, h };
-  }, [visibleNodes, nodes, zoom]);
+    if (!Number.isFinite(x0) || !Number.isFinite(x1) || !Number.isFinite(y0) || !Number.isFinite(y1)) {
+      return { x0: -320, y0: -280, x1: 320, y1: 300 };
+    }
+    return { x0, y0, x1, y1 };
+  }, [visibleNodes, nodes]);
+
+  const contentCenter = useMemo(
+    () => ({ x: (contentRect.x0 + contentRect.x1) / 2, y: (contentRect.y0 + contentRect.y1) / 2 }),
+    [contentRect],
+  );
+  const fitScale = viewportFitScale(contentRect, canvasSize.w, canvasSize.h);
+  const screenScale = fitScale * view.zoom;
+  const detailVisible = screenScale >= 0.5;
+  const visW = canvasSize.w / Math.max(0.0001, screenScale);
+  const visH = canvasSize.h / Math.max(0.0001, screenScale);
+  const centerX = contentCenter.x + view.panX;
+  const centerY = contentCenter.y + view.panY;
+  const viewBox = `${(centerX - visW / 2).toFixed(2)} ${(centerY - visH / 2).toFixed(2)} ${visW.toFixed(2)} ${visH.toFixed(2)}`;
+
+  // Keep the viewport in bounds when the category, tree tab or canvas size changes.
+  useEffect(() => {
+    setView((current) => clampView(current, contentRect, canvasSize.w, canvasSize.h));
+  }, [contentRect, canvasSize.w, canvasSize.h]);
+
+  useEffect(() => {
+    // Tree tab changes are remounted with a key; category changes reset to fit.
+    setView({ zoom: 1, panX: 0, panY: 0 });
+  }, [category, treeKey]);
+
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const measure = (): void => {
+      const rect = el.getBoundingClientRect();
+      setCanvasSize({ w: Math.max(240, Math.round(rect.width)), h: Math.max(220, Math.round(rect.height)) });
+    };
+    measure();
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    observer?.observe(el);
+    window.addEventListener('resize', measure);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, []);
 
   const visibleEdges = useMemo(
     () => edges.filter((e) => (e.from === HUB_ID || visibleSet.has(e.from)) && visibleSet.has(e.to)),
     [edges, visibleSet],
   );
 
-  const edgePath = (from: { x: number; y: number }, to: { x: number; y: number }): string => {
+  // In overview mode (many nodes, zoomed out) a fixed-size DOM callout keeps the selected
+  // node's name readable without scaling tiny SVG text.
+  const selectedCallout = useMemo(() => {
+    if (!selected || !visibleSet.has(selected.id) || detailVisible) return null;
+    const x = ((selected.x - (centerX - visW / 2)) / visW) * 100;
+    const y = ((selected.y - (centerY - visH / 2)) / visH) * 100;
+    if (x < 1 || x > 99 || y < 1 || y > 99) return null;
+    return { x, y, color: selectedColor.accent };
+  }, [selected, visibleSet, detailVisible, centerX, centerY, visW, visH, selectedColor]);
+
+  const zoomAt = (clientX: number, clientY: number, targetZoom: number): void => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const bounds = el.getBoundingClientRect();
+    if (bounds.width <= 0 || bounds.height <= 0) return;
+    const current = viewRef.current;
+    const rect = contentRect;
+    const fit = viewportFitScale(rect, canvasSize.w, canvasSize.h);
+    const cx = (rect.x0 + rect.x1) / 2 + current.panX;
+    const cy = (rect.y0 + rect.y1) / 2 + current.panY;
+    const curW = canvasSize.w / (fit * current.zoom);
+    const curH = canvasSize.h / (fit * current.zoom);
+    const rx = clamp((clientX - bounds.left) / bounds.width, 0, 1);
+    const ry = clamp((clientY - bounds.top) / bounds.height, 0, 1);
+    const worldX = cx + (rx - 0.5) * curW;
+    const worldY = cy + (ry - 0.5) * curH;
+    const zoom = clamp(targetZoom, MIN_ZOOM, MAX_ZOOM);
+    const nextW = canvasSize.w / (fit * zoom);
+    const nextH = canvasSize.h / (fit * zoom);
+    const nextCx = worldX - (rx - 0.5) * nextW;
+    const nextCy = worldY - (ry - 0.5) * nextH;
+    const contentCx = (rect.x0 + rect.x1) / 2;
+    const contentCy = (rect.y0 + rect.y1) / 2;
+    setView(clampView({ zoom, panX: nextCx - contentCx, panY: nextCy - contentCy }, rect, canvasSize.w, canvasSize.h));
+  };
+  const zoomAtRef = useRef(zoomAt);
+  zoomAtRef.current = zoomAt;
+
+  // Non-passive wheel zoom anchored at the pointer.
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const onWheel = (event: WheelEvent): void => {
+      event.preventDefault();
+      const factor = Math.exp(-event.deltaY * 0.0016);
+      const current = viewRef.current;
+      zoomAtRef.current(event.clientX, event.clientY, current.zoom * factor);
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
+
+  const zoomBy = (factor: number): void => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const bounds = el.getBoundingClientRect();
+    zoomAt(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2, viewRef.current.zoom * factor);
+  };
+
+  const resetFit = (): void => {
+    setView({ zoom: 1, panX: 0, panY: 0 });
+  };
+
+  const focusNode = (id: string, targetZoom = Math.max(2.3, viewRef.current.zoom)): void => {
+    const node = nodeById.get(id);
+    if (!node) return;
+    const el = wrapRef.current;
+    const rect = contentRect;
+    const zoom = clamp(targetZoom, MIN_ZOOM, MAX_ZOOM);
+    const contentCx = (rect.x0 + rect.x1) / 2;
+    const contentCy = (rect.y0 + rect.y1) / 2;
+    // Centre the node but keep it slightly above the middle so the detail card/edge context stays visible.
+    setView(clampView({ zoom, panX: node.x - contentCx, panY: node.y - contentCy + 24 }, rect, canvasSize.w, canvasSize.h));
+    if (el) el.focus({ preventScroll: true });
+  };
+
+  const selectCategory = (id: string): void => {
+    setCategory(id);
+    setView({ zoom: 1, panX: 0, panY: 0 });
+    const list = id === 'all' ? nodes : nodes.filter((n) => n.category === id);
+    if (!selectedId || !list.some((n) => n.id === selectedId)) {
+      const preferred = list.find((n) => n.state === 'available') ?? list.find((n) => n.state === 'unlocked') ?? list[0];
+      if (preferred) onSelect(preferred.id);
+    }
+  };
+
+  const handlePointerDown = (event: ReactPointerEvent<SVGSVGElement>): void => {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    const el = event.currentTarget;
+    pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    suppressClickRef.current = false;
+    if (pointersRef.current.size === 2) {
+      // Capture both touches for pinch zoom; single clicks never capture so node clicks reach their target.
+      for (const id of pointersRef.current.keys()) {
+        try { el.setPointerCapture(id); } catch { /* older browsers */ }
+      }
+      const pts = Array.from(pointersRef.current.values());
+      const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      const current = viewRef.current;
+      pinchRef.current = {
+        dist: Math.max(1, dist),
+        zoom: current.zoom,
+        midX: (pts[0].x + pts[1].x) / 2,
+        midY: (pts[0].y + pts[1].y) / 2,
+        panX: current.panX,
+        panY: current.panY,
+      };
+      dragRef.current = null;
+      return;
+    }
+    if (pointersRef.current.size === 1) {
+      dragRef.current = {
+        id: event.pointerId,
+        startX: event.clientX,
+        startY: event.clientY,
+        panX: viewRef.current.panX,
+        panY: viewRef.current.panY,
+        moved: false,
+      };
+    }
+  };
+
+  const handlePointerMove = (event: ReactPointerEvent<SVGSVGElement>): void => {
+    if (!pointersRef.current.has(event.pointerId)) return;
+    pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    const el = wrapRef.current;
+    if (!el) return;
+    const bounds = el.getBoundingClientRect();
+    if (bounds.width <= 0 || bounds.height <= 0) return;
+    if (pointersRef.current.size >= 2 && pinchRef.current) {
+      const pts = Array.from(pointersRef.current.values());
+      const dist = Math.max(1, Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y));
+      const midX = (pts[0].x + pts[1].x) / 2;
+      const midY = (pts[0].y + pts[1].y) / 2;
+      const pinch = pinchRef.current;
+      const fit = viewportFitScale(contentRect, canvasSize.w, canvasSize.h);
+      const baseW = canvasSize.w / (fit * pinch.zoom);
+      const baseH = canvasSize.h / (fit * pinch.zoom);
+      const zoom = clamp(pinch.zoom * (dist / pinch.dist), MIN_ZOOM, MAX_ZOOM);
+      const panX = pinch.panX + (midX - pinch.midX) * (baseW / bounds.width);
+      const panY = pinch.panY + (midY - pinch.midY) * (baseH / bounds.height);
+      suppressClickRef.current = true;
+      setView(clampView({ zoom, panX, panY }, contentRect, canvasSize.w, canvasSize.h));
+      return;
+    }
+    const drag = dragRef.current;
+    if (!drag || drag.id !== event.pointerId) return;
+    const dx = event.clientX - drag.startX;
+    const dy = event.clientY - drag.startY;
+    if (!drag.moved && Math.hypot(dx, dy) > 4) {
+      drag.moved = true;
+      setDragging(true);
+      try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* older browsers */ }
+    }
+    if (!drag.moved) return;
+    const fit = viewportFitScale(contentRect, canvasSize.w, canvasSize.h);
+    const widthWorld = canvasSize.w / (fit * viewRef.current.zoom);
+    const heightWorld = canvasSize.h / (fit * viewRef.current.zoom);
+    const panX = drag.panX - dx * (widthWorld / bounds.width);
+    const panY = drag.panY - dy * (heightWorld / bounds.height);
+    setView(clampView({ zoom: viewRef.current.zoom, panX, panY }, contentRect, canvasSize.w, canvasSize.h));
+  };
+
+  const endPointer = (event: ReactPointerEvent<SVGSVGElement>): void => {
+    pointersRef.current.delete(event.pointerId);
+    try {
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+    } catch { /* ignore */ }
+    if (pointersRef.current.size < 2) pinchRef.current = null;
+    const drag = dragRef.current;
+    if (drag && drag.id === event.pointerId) {
+      if (drag.moved) {
+        suppressClickRef.current = true;
+        window.setTimeout(() => { suppressClickRef.current = false; }, 0);
+      }
+      dragRef.current = null;
+      setDragging(false);
+    }
+    if (pointersRef.current.size === 1) {
+      const [id, point] = Array.from(pointersRef.current.entries())[0];
+      dragRef.current = { id, startX: point.x, startY: point.y, panX: viewRef.current.panX, panY: viewRef.current.panY, moved: false };
+    }
+  };
+
+  const edgePath = (from: { x: number; y: number }, to: { x: number; y: number }, fromHub: boolean): string => {
     const dx = to.x - from.x;
     const dy = to.y - from.y;
     const len = Math.hypot(dx, dy) || 1;
-    const startPad = Math.hypot(from.x, from.y) < 0.01 ? 56 : 38;
+    const startPad = fromHub ? 70 : 40;
     const endPad = 40;
     const x1 = from.x + (dx / len) * startPad;
     const y1 = from.y + (dy / len) * startPad;
@@ -230,14 +618,15 @@ export function ResearchTreeView({
     return `M ${x1.toFixed(1)} ${y1.toFixed(1)} L ${x2.toFixed(1)} ${y2.toFixed(1)}`;
   };
 
-  const selectCategory = (id: string): void => {
-    setCategory(id);
-    setZoom(1);
-    const list = id === 'all' ? nodes : nodes.filter((n) => n.category === id);
-    if (selectedId && list.some((n) => n.id === selectedId)) return;
-    const preferred = list.find((n) => n.state === 'available') ?? list.find((n) => n.state === 'unlocked') ?? list[0];
-    if (preferred) onSelect(preferred.id);
-  };
+  // Hub orbit dots only show path colours that actually have visible nodes (no empty/ghost colours).
+  const paletteDots = useMemo(() => {
+    const visibleBranches = Array.from(new Set(visibleNodes.map((n) => n.branchId ?? n.id))).sort();
+    const entries = visibleBranches.map((id) => palette.get(id) ?? fallbackColor);
+    return entries.map((color, index) => {
+      const angle = (-90 + (index * 360) / Math.max(1, entries.length)) * (Math.PI / 180);
+      return { color, cx: Math.cos(angle) * 65, cy: Math.sin(angle) * 65, index };
+    });
+  }, [palette, visibleNodes, fallbackColor]);
 
   return (
     <section className="rtv-root" aria-label={`${title} skill tree`} data-tree-key={treeKey}>
@@ -245,7 +634,7 @@ export function ResearchTreeView({
       <header className="rtv-top">
         <div className="rtv-brand">
           <span className="rtv-brand-mark" aria-hidden="true">✦</span>
-          <div>
+          <div className="rtv-brand-copy">
             <p className="rtv-overline">{pointsLabel}</p>
             <h1>{title}</h1>
           </div>
@@ -257,9 +646,7 @@ export function ResearchTreeView({
             <em>{pointsLabel}</em>
           </span>
           {onClose && (
-            <button type="button" className="rtv-close" onClick={onClose} aria-label={`Close ${title}`}>
-              ✕
-            </button>
+            <button type="button" className="rtv-close" onClick={onClose} aria-label={`Close ${title}`}>✕</button>
           )}
         </div>
       </header>
@@ -285,7 +672,7 @@ export function ResearchTreeView({
       <div className="rtv-body">
         <div className="rtv-tree-column">
           <div className="rtv-tree-toolbar">
-            <div className="rtv-category-chips" role="tablist" aria-label="Research categories">
+            <div className="rtv-category-chips" role="tablist" aria-label="Research branches">
               <button
                 type="button"
                 role="tab"
@@ -293,7 +680,7 @@ export function ResearchTreeView({
                 className={`rtv-chip ${category === 'all' ? 'active' : ''}`}
                 onClick={() => selectCategory('all')}
               >
-                All <em>{nodes.length}</em>
+                All paths <em>{nodes.length}</em>
               </button>
               {categories.map((c) => (
                 <button
@@ -308,10 +695,11 @@ export function ResearchTreeView({
                 </button>
               ))}
             </div>
-            <div className="rtv-zoom" role="group" aria-label="Tree zoom">
-              <button type="button" onClick={() => setZoom((z) => Math.max(0.7, Number((z - 0.15).toFixed(2))))} aria-label="Zoom out">−</button>
-              <span>{Math.round(zoom * 100)}%</span>
-              <button type="button" onClick={() => setZoom((z) => Math.min(1.9, Number((z + 0.15).toFixed(2))))} aria-label="Zoom in">+</button>
+            <div className="rtv-zoom" role="group" aria-label="Tree zoom and pan">
+              <button type="button" onClick={() => zoomBy(1 / ZOOM_STEP)} disabled={view.zoom <= MIN_ZOOM + 0.001} aria-label="Zoom out">−</button>
+              <span className="rtv-zoom-value">{Math.round(view.zoom * 100)}%</span>
+              <button type="button" onClick={() => zoomBy(ZOOM_STEP)} disabled={view.zoom >= MAX_ZOOM - 0.001} aria-label="Zoom in">+</button>
+              <button type="button" className="rtv-fit-btn" onClick={resetFit} title="Fit the current tree to the canvas">Fit</button>
             </div>
           </div>
 
@@ -321,114 +709,146 @@ export function ResearchTreeView({
           {nodes.length === 0 ? (
             <div className="rtv-empty" role="status">{emptyMessage ?? 'No research nodes are available.'}</div>
           ) : (
-            <div className="rtv-canvas-wrap">
+            <div
+              ref={wrapRef}
+              className={`rtv-canvas-wrap ${dragging ? 'is-dragging' : ''} ${detailVisible ? 'is-detail' : 'is-overview'}`}
+            >
               <svg
                 className="rtv-canvas"
-                viewBox={`${bounds.x.toFixed(1)} ${bounds.y.toFixed(1)} ${bounds.w.toFixed(1)} ${bounds.h.toFixed(1)}`}
+                viewBox={viewBox}
                 preserveAspectRatio="xMidYMid meet"
                 role="application"
-                aria-label={`${title} interactive skill tree`}
+                aria-label={`${title} interactive skill tree. Drag to pan, scroll or use the zoom controls to zoom.`}
+                tabIndex={-1}
+                onPointerDown={handlePointerDown}
+                onPointerMove={handlePointerMove}
+                onPointerUp={endPointer}
+                onPointerCancel={endPointer}
+                onDoubleClick={(event) => {
+                  if ((event.target as Element).closest('.rtv-node')) return;
+                  resetFit();
+                }}
               >
                 <defs>
                   <radialGradient id="rtv-hub-glow" cx="50%" cy="50%" r="50%">
-                    <stop offset="0%" stopColor="#7fe4ff" stopOpacity="0.34" />
-                    <stop offset="55%" stopColor="#3a8fb7" stopOpacity="0.12" />
+                    <stop offset="0%" stopColor="#c9dda1" stopOpacity="0.22" />
+                    <stop offset="48%" stopColor="#5f7a46" stopOpacity="0.1" />
                     <stop offset="100%" stopColor="#06111a" stopOpacity="0" />
                   </radialGradient>
-                  <radialGradient id="rtv-node-unlocked" cx="38%" cy="32%" r="75%">
-                    <stop offset="0%" stopColor="#2d6f7c" />
-                    <stop offset="70%" stopColor="#11303d" />
-                    <stop offset="100%" stopColor="#0a1d28" />
-                  </radialGradient>
-                  <radialGradient id="rtv-node-available" cx="38%" cy="32%" r="75%">
-                    <stop offset="0%" stopColor="#77621c" />
-                    <stop offset="70%" stopColor="#3f3210" />
-                    <stop offset="100%" stopColor="#221a07" />
-                  </radialGradient>
-                  <radialGradient id="rtv-node-locked" cx="38%" cy="32%" r="75%">
-                    <stop offset="0%" stopColor="#22313b" />
-                    <stop offset="75%" stopColor="#101a22" />
-                    <stop offset="100%" stopColor="#0a1118" />
+                  <radialGradient id="rtv-hub-core" cx="38%" cy="32%" r="80%">
+                    <stop offset="0%" stopColor="#415632" />
+                    <stop offset="62%" stopColor="#1a2618" />
+                    <stop offset="100%" stopColor="#0a110a" />
                   </radialGradient>
                 </defs>
 
                 <g className="rtv-edges" aria-hidden="true">
                   {visibleEdges.map((e) => {
-                    const from = e.from === HUB_ID ? { x: 0, y: 0 } : nodeById.get(e.from);
                     const to = nodeById.get(e.to);
                     if (!to) return null;
-                    const start = from ?? { x: 0, y: 0 };
+                    const from = e.from === HUB_ID ? { x: 0, y: 0 } : nodeById.get(e.from);
+                    if (!from) return null;
+                    const color = palette.get(to.branchId ?? to.id) ?? fallbackColor;
+                    const colorCss = e.state === 'locked' || e.state === 'unavailable' ? color.dim : color.accent;
                     return (
-                      <path
-                        key={`${e.from}->${e.to}`}
-                        d={edgePath(start, to)}
-                        className={`rtv-edge state-${e.state} ${e.crossGroup ? 'cross' : ''}`}
-                      />
+                      <g key={`${e.from}->${e.to}`} className={`rtv-edge-group state-${e.state}`} style={{ color: colorCss }}>
+                        <path d={edgePath(from, to, e.from === HUB_ID)} className="rtv-edge-halo" vectorEffect="non-scaling-stroke" />
+                        <path d={edgePath(from, to, e.from === HUB_ID)} className={`rtv-edge state-${e.state} ${e.crossGroup ? 'cross' : ''}`} vectorEffect="non-scaling-stroke" />
+                      </g>
                     );
                   })}
                 </g>
 
-                {category === 'all' && (
-                  <g className="rtv-hub" transform="translate(0 0)">
-                    <circle r={112} fill="url(#rtv-hub-glow)" />
-                    <circle r={56} className="rtv-hub-ring outer" />
-                    <circle r={44} className="rtv-hub-ring inner" />
-                    <circle r={34} className="rtv-hub-core" />
-                    <text y={6} textAnchor="middle" className="rtv-hub-glyph">✦</text>
-                    <text y={76} textAnchor="middle" className="rtv-hub-label">CORE</text>
-                  </g>
-                )}
+                <g className="rtv-hub" transform="translate(0 0)">
+                  <circle r={132} fill="url(#rtv-hub-glow)" />
+                  <circle r={65} className="rtv-hub-orbit outer" />
+                  <circle r={52} className="rtv-hub-orbit inner" />
+                  {paletteDots.map((dot) => (
+                    <circle key={dot.index} cx={dot.cx} cy={dot.cy} r={4.2} className="rtv-hub-branch-dot" style={{ fill: dot.color.accent, color: dot.color.accent }} />
+                  ))}
+                  <circle r={38} fill="url(#rtv-hub-core)" className="rtv-hub-core" />
+                  <text y={6} textAnchor="middle" className="rtv-hub-glyph">✦</text>
+                  <text y={82} textAnchor="middle" className="rtv-hub-label">CORE</text>
+                </g>
 
                 <g className="rtv-nodes">
                   {visibleNodes.map((n) => {
-                    const selected = selectedId === n.id;
+                    const color = palette.get(n.branchId ?? n.id) ?? fallbackColor;
+                    const selectedNode = selectedId === n.id;
                     const locked = n.state === 'locked' || n.state === 'unavailable';
-                    const showGlyph = !locked;
+                    const labelVisible = detailVisible;
                     const costText = n.state === 'unlocked' ? '✓' : `${n.cost} ${n.costUnit}`;
-                    const pillW = Math.max(48, costText.length * 6.4 + 14);
+                    const pillW = Math.max(46, costText.length * 6.3 + 16);
                     const shortName = clampText(n.name, 21);
+                    const ringColor = n.state === 'unavailable'
+                      ? '#d27a7a'
+                      : locked ? color.dim : color.accent;
+                    const discFill = n.state === 'unlocked' ? color.fillUnlocked : n.state === 'available' ? color.fillAvailable : locked ? color.fillLocked : color.fillLocked;
+                    const style = { '--rtv-accent': color.accent, '--rtv-accent-bright': color.bright, color: ringColor } as CSSProperties;
                     return (
                       <g
                         key={n.id}
                         transform={`translate(${n.x.toFixed(1)} ${n.y.toFixed(1)})`}
-                        className={`rtv-node state-${n.state} ${selected ? 'selected' : ''}`}
+                        className={`rtv-node state-${n.state} ${selectedNode ? 'selected' : ''}`}
+                        style={style}
                         role="button"
                         tabIndex={0}
                         aria-label={`${n.name}, ${n.state}, ${n.cost} ${n.costUnit}`}
-                        aria-pressed={selected}
-                        onClick={() => onSelect(n.id)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
+                        aria-pressed={selectedNode}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          if (suppressClickRef.current) return;
+                          onSelect(n.id);
+                        }}
+                        onDoubleClick={(event) => {
+                          event.stopPropagation();
+                          focusNode(n.id, Math.max(2.4, viewRef.current.zoom));
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Enter' || event.key === ' ') {
+                            event.preventDefault();
                             onSelect(n.id);
                           }
                         }}
                       >
-                        <title>{n.name}</title>
-                        <circle r={42} className="rtv-node-hit" />
-                        {selected && <circle r={45} className="rtv-node-select-ring" />}
-                        {n.state === 'available' && <circle r={39} className="rtv-node-pulse" />}
-                        <circle r={34} className="rtv-node-disc" />
-                        <circle r={29} className="rtv-node-inner" />
-                        {showGlyph ? (
-                          n.iconUrl ? (
-                            <image href={n.iconUrl} x={-16} y={-16} width={32} height={32} preserveAspectRatio="xMidYMid meet" />
-                          ) : (
-                            <text y={7} textAnchor="middle" className="rtv-node-glyph">{glyphFor(n.icon)}</text>
-                          )
-                        ) : (
-                          <LockGlyph y={1} />
+                        <title>{n.name} — {costText}</title>
+                        <circle r={46} className="rtv-node-hit" />
+                        {selectedNode && <circle r={NODE_R + 12} className="rtv-node-select-ring" />}
+                        {n.state === 'available' && !selectedNode && <circle r={NODE_R + 4} className="rtv-node-pulse" />}
+                        <circle r={NODE_R} className="rtv-node-frame" />
+                        <circle r={NODE_R - 5.5} className="rtv-node-disc" style={{ fill: discFill }} />
+                        {locked ? <LockGlyph y={1} /> : <NodeGlyph icon={n.icon} iconUrl={n.iconUrl} />}
+                        {labelVisible && (
+                          <g className="rtv-cost-pill" transform="translate(0 48)">
+                            <rect x={-pillW / 2} y={-10} width={pillW} height={20} rx={10} style={{ fill: locked ? color.pillLocked : 'rgba(5, 13, 20, 0.92)' }} />
+                            <text y={4} textAnchor="middle">{costText}</text>
+                          </g>
                         )}
-                        <g className="rtv-cost-pill" transform="translate(0 46)">
-                          <rect x={-pillW / 2} y={-10} width={pillW} height={20} rx={10} />
-                          <text y={4} textAnchor="middle">{costText}</text>
-                        </g>
-                        <text y={76} textAnchor="middle" className="rtv-node-name">{shortName}</text>
+                        {labelVisible && (
+                          <text y={78} textAnchor="middle" className="rtv-node-name">{shortName}</text>
+                        )}
                       </g>
                     );
                   })}
                 </g>
               </svg>
+
+              {selectedCallout && selected && (
+                <div
+                  className="rtv-selected-callout"
+                  aria-hidden="true"
+                  style={{ left: `${selectedCallout.x}%`, top: `${selectedCallout.y}%`, '--rtv-callout': selectedCallout.color } as CSSProperties}
+                >
+                  <b>{selected.name}</b>
+                  <span>{selected.state === 'unlocked' ? '✓ Researched' : `${selected.cost} ${selected.costUnit}`}</span>
+                </div>
+              )}
+              {!detailVisible && (
+                <div className="rtv-overview-hint" aria-hidden="true">
+                  <span>Overview</span> Drag to pan · scroll or <b>+</b> to zoom · pick a branch above for a focused, readable tree
+                </div>
+              )}
+              <div className="rtv-pan-hint" aria-hidden="true">Drag to pan · Scroll to zoom · Double-click empty space to fit</div>
             </div>
           )}
 
@@ -450,10 +870,14 @@ export function ResearchTreeView({
           </footer>
         </div>
 
-        <aside className="rtv-detail" aria-label="Selected research details">
+        <aside className="rtv-detail" aria-label="Selected research details" style={{ '--rtv-detail-accent': selectedColor.accent, '--rtv-detail-bright': selectedColor.bright, '--rtv-detail-soft': selectedColor.soft } as CSSProperties}>
           {selected ? (
             <>
-              <p className="rtv-detail-kicker">{selected.kindLabel ?? selected.category}</p>
+              <div className="rtv-detail-accent" aria-hidden="true" />
+              <p className="rtv-detail-kicker">
+                <i aria-hidden="true" />
+                {selected.kindLabel ? `${selected.kindLabel} · ${selected.category}` : selected.category}
+              </p>
               <h2>{selected.name}</h2>
               <div className="rtv-detail-state-row">
                 <span className={`rtv-state-pill state-${selected.state}`}>
@@ -475,17 +899,25 @@ export function ResearchTreeView({
               <div className="rtv-detail-block">
                 <h3>Prerequisites</h3>
                 {selected.prerequisites.length === 0 ? (
-                  <p className="rtv-muted">None — available from the start of this tree.</p>
+                  <p className="rtv-muted">None — roots this path directly from the core.</p>
                 ) : (
                   <ul className="rtv-prereqs">
-                    {selected.prerequisites.map((p) => (
-                      <li key={p.id}>
-                        <button type="button" className={p.unlocked ? 'ok' : 'missing'} onClick={() => onSelect(p.id)}>
-                          <span aria-hidden="true">{p.unlocked ? '✓' : '·'}</span>
-                          {p.name}
-                        </button>
-                      </li>
-                    ))}
+                    {selected.prerequisites.map((p) => {
+                      const pColor = palette.get(nodeById.get(p.id)?.branchId ?? p.id) ?? fallbackColor;
+                      return (
+                        <li key={p.id}>
+                          <button
+                            type="button"
+                            className={p.unlocked ? 'ok' : 'missing'}
+                            onClick={() => { onSelect(p.id); focusNode(p.id); }}
+                          >
+                            <span className="rtv-prereq-dot" style={{ background: pColor.accent }} aria-hidden="true" />
+                            <span className="rtv-prereq-state" aria-hidden="true">{p.unlocked ? '✓' : '·'}</span>
+                            {p.name}
+                          </button>
+                        </li>
+                      );
+                    })}
                   </ul>
                 )}
               </div>
@@ -518,7 +950,9 @@ export function ResearchTreeView({
                 </div>
               )}
               {selected.state === 'unlocked' && (
-                <div className="rtv-unlocked-note" role="status">✓ Unlocked and active{selected.kindLabel === 'Field Research' ? ' this game' : ''}</div>
+                <div className="rtv-unlocked-note" role="status">
+                  ✓ Unlocked and active{selected.kindLabel === 'Field Research' ? ' this game' : ''}
+                </div>
               )}
               {feedback && (
                 <p className={`rtv-feedback ${feedback.tone}`} role="status">{feedback.text}</p>
@@ -528,7 +962,7 @@ export function ResearchTreeView({
             <div className="rtv-detail-empty">
               <span aria-hidden="true">✦</span>
               <h2>Select a node</h2>
-              <p>Choose a node on the skill tree to inspect its cost, effects and prerequisites.</p>
+              <p>Choose a medallion on the tree to inspect its cost, effects and prerequisites.</p>
             </div>
           )}
         </aside>

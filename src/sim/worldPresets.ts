@@ -4,7 +4,7 @@
 // Choosing a preset applies the seed and enables those features immediately.
 
 import type { WorldGenConfig } from './types';
-import { DEFAULT_WORLD_GEN, sanitizeWorldGen, worldGenEqual, worldGenFeatureLabels } from './worldGen';
+import { DEFAULT_WORLD_GEN, biomeName, sanitizeWorldGen, worldGenEqual, worldGenFeatureLabels } from './worldGen';
 
 export interface WorldSeedPreset {
   id: string;
@@ -42,19 +42,19 @@ export const WORLD_SEED_PRESETS: readonly WorldSeedPreset[] = [
     id: 'volcanic-forge',
     name: 'Volcanic Forge',
     seed: 271828,
-    tagline: 'Lava-heavy volcanic terrain with strong deposits.',
-    description: 'Hazard pools are more than twice as common — volcanic lava feeds Lava Coater towers and kills careless vehicles — while resource deposits are above average.',
-    tags: ['Volcanic hazards', 'Rich deposits'],
-    worldGen: { depositRate: 1.5, obstacleRate: 1.2, hazardRate: 2.2, starterDeposits: 3 },
+    tagline: 'A fully Volcanic world of lava pools with strong deposits.',
+    description: 'The whole map is Volcanic biome — no grassland — with lava pools more than twice as common. Lava feeds Lava Coater towers and kills careless vehicles, while resource deposits are above average.',
+    tags: ['Volcanic biome', 'Lava pools', 'Rich deposits'],
+    worldGen: { depositRate: 1.5, obstacleRate: 1.2, hazardRate: 2.2, starterDeposits: 3, biome: 5 },
   },
   {
     id: 'swamp-trove',
     name: 'Swamp Trove',
     seed: 314159,
-    tagline: 'Deep pools, dense thickets and abundant deposits.',
-    description: 'Swamp deep pools and natural formations are dense, while resource deposits flourish. Good for terrain-control builds that use water sources.',
-    tags: ['Swamp pools', 'Dense cover'],
-    worldGen: { depositRate: 2.2, obstacleRate: 1.4, hazardRate: 2, starterDeposits: 4 },
+    tagline: 'A fully Swamp world of deep pools, dense thickets and abundant deposits.',
+    description: 'The whole map is Swamp biome with deep pools and natural thickets, while resource deposits flourish. Good for terrain-control builds that use water sources.',
+    tags: ['Swamp biome', 'Deep pools', 'Dense cover'],
+    worldGen: { depositRate: 2.2, obstacleRate: 1.4, hazardRate: 2, starterDeposits: 4, biome: 6 },
   },
   {
     id: 'skyfall-basin',
@@ -89,10 +89,10 @@ export const WORLD_SEED_PRESETS: readonly WorldSeedPreset[] = [
     id: 'scorched-earth',
     name: 'Scorched Earth',
     seed: 902107,
-    tagline: 'Maximum deposit rate with heavy hazards.',
-    description: 'Every chunk is thick with resource deposits and hazard pools, and obstacles are plentiful. High risk, high mining income.',
-    tags: ['Max deposits', 'Hazard-heavy'],
-    worldGen: { depositRate: 3, obstacleRate: 1.5, hazardRate: 2.4, starterDeposits: 4 },
+    tagline: 'A Volcanic world at maximum deposit rate with heavy lava hazards.',
+    description: 'The whole map is Volcanic biome, every chunk is thick with resource deposits and lava pools, and obsidian formations are plentiful. High risk, high mining income.',
+    tags: ['Volcanic biome', 'Max deposits', 'Hazard-heavy'],
+    worldGen: { depositRate: 3, obstacleRate: 1.5, hazardRate: 2.4, starterDeposits: 4, biome: 5 },
   },
 ];
 
@@ -127,5 +127,6 @@ export function worldSeedPresetFeatures(preset: Pick<WorldSeedPreset, 'worldGen'
 /** Short human-readable summary of custom/arbitrary world settings. */
 export function worldGenSummary(worldGen: Partial<WorldGenConfig> | null | undefined): string {
   const clean = sanitizeWorldGen(worldGen);
-  return `Deposits ×${clean.depositRate.toFixed(1)} · Formations ×${clean.obstacleRate.toFixed(1)} · Hazards ×${clean.hazardRate.toFixed(1)} · ${clean.starterDeposits} starter`;
+  const biome = biomeName(clean.biome);
+  return `Deposits ×${clean.depositRate.toFixed(1)} · Formations ×${clean.obstacleRate.toFixed(1)} · Hazards ×${clean.hazardRate.toFixed(1)} · ${clean.starterDeposits} starter${biome ? ` · ${biome} biome` : ''}`;
 }

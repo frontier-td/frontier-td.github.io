@@ -406,7 +406,7 @@ export class ChunkedWorld {
       const deposit: Deposit = {
         id: `starter-${index}`,
         resource: spec.resource,
-        biome: 0,
+        biome: this.worldGen.biome ?? 0,
         name: RESOURCE_INFO[spec.resource].name,
         cells,
         quantity: 1200 + index * 450,
@@ -458,7 +458,7 @@ export class ChunkedWorld {
         const x = ox + lx;
         const y = oy + ly;
         const i = ly * CHUNK_SIZE + lx;
-        const biome = biomeAt(seed, x, y);
+        const biome = this.biomeAtCell(x, y);
         chunk.biome[i] = biome;
         let terrain = terrainFor(seed, x, y, biome, this.worldGen.hazardRate);
         // Keep a guaranteed clear pocket around the origin for base deployment.
@@ -518,7 +518,7 @@ export class ChunkedWorld {
       const target = rng.int(2, 5);
       const shape = blobCells(rng, target).map((c) => ({ x: c.x + ax, y: c.y + ay }));
       if (shape.some((c) => !cellFree(c.x, c.y, false))) continue;
-      const biome = biomeAt(seed, ax, ay);
+      const biome = this.biomeAtCell(ax, ay);
       const pool = BIOME_RESOURCES[biome];
       const resource = pool[rng.int(0, pool.length)];
       const id = `${cx}:${cy}:dep:${d}`;
@@ -541,7 +541,7 @@ export class ChunkedWorld {
     }
 
     // 4. Natural obstacle formations (multi-cell, irregular blobs inside this chunk).
-    const baseDensity = OBSTACLE_DENSITY[biomeAt(seed, ox + 16, oy + 16)];
+    const baseDensity = OBSTACLE_DENSITY[this.biomeAtCell(ox + 16, oy + 16)];
     const obstacleRate = this.worldGen.obstacleRate;
     let obstacleCount: number;
     if (obstacleRate === 1) {
@@ -620,6 +620,13 @@ export class ChunkedWorld {
     const chunk = this.chunkAtCell(x, y);
     const id = chunk.depositCells.get(localCoord(y) * CHUNK_SIZE + localCoord(x));
     return id ? this.deposits.get(id) ?? null : null;
+  }
+
+  /** Biome at a world cell: the configured fixed biome, or the procedural Voronoi region. */
+  private biomeAtCell(x: number, y: number): BiomeId {
+    const forced = this.worldGen.biome;
+    if (forced !== undefined) return forced;
+    return biomeAt(this.seed, x, y);
   }
 
   biomeAt(x: number, y: number): BiomeId {

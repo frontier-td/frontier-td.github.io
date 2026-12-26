@@ -90,12 +90,28 @@ export function buildPermanentResearchData(unlockedResearch: readonly string[]):
     layoutStageCacheKey = cacheKey;
     layoutStageLayout = layout;
     const posById = new Map(layout.nodes.map((n) => [n.id, n]));
+    // Each path from the hub (root node + everything that branches from it) gets its own
+    // procedure-derived colour in the view. A node's path is its first prerequisite's path.
+    const stageLookup = new Map(stages.map((s) => [s.id, s]));
+    const rootCache = new Map<string, string>();
+    const branchRootOf = (id: string, seen: Set<string> = new Set()): string => {
+      const cached = rootCache.get(id);
+      if (cached) return cached;
+      if (seen.has(id)) return id;
+      seen.add(id);
+      const stage = stageLookup.get(id);
+      const prereq = [...(stage?.prerequisites ?? [])].sort().find((p) => stageLookup.has(p));
+      const root = prereq ? branchRootOf(prereq, seen) : id;
+      rootCache.set(id, root);
+      return root;
+    };
     layoutStageNodes = [];
     for (const stage of stages) {
       const node = posById.get(stage.id);
       if (!node) continue;
       layoutStageNodes.push({
         id: stage.id,
+        branchId: branchRootOf(stage.id),
         name: stage.name,
         category: categoryLabel(normalizeResearchCategory(stage.category)),
         icon: stage.icon,
@@ -165,6 +181,19 @@ export function buildFieldResearchData(progress: { points: number; nodes: readon
     const prereqsOk = node.prerequisites.every((p) => unlocked.has(p));
     states.set(node.id, unlocked.has(node.id) ? 'unlocked' : prereqsOk ? 'available' : 'locked');
   }
+  const fieldById = new Map(FIELD_RESEARCH_NODES.map((n) => [n.id, n]));
+  const fieldRootCache = new Map<string, string>();
+  const fieldBranchRoot = (id: string, seen: Set<string> = new Set()): string => {
+    const cached = fieldRootCache.get(id);
+    if (cached) return cached;
+    if (seen.has(id)) return id;
+    seen.add(id);
+    const node = fieldById.get(id);
+    const prereq = (node?.prerequisites ?? []).find((p) => fieldById.has(p));
+    const root = prereq ? fieldBranchRoot(prereq, seen) : id;
+    fieldRootCache.set(id, root);
+    return root;
+  };
   const nodes: ResearchTreeNodeView[] = FIELD_RESEARCH_NODES.map((node) => {
     const p = pos.get(node.id);
     const fn = node.effects;
@@ -180,6 +209,7 @@ export function buildFieldResearchData(progress: { points: number; nodes: readon
     effectLines.push(`Temporary — ${node.cost} Field RP, resets next game`);
     return {
       id: node.id,
+      branchId: fieldBranchRoot(node.id),
       name: node.name,
       category: node.category,
       icon: node.glyph,

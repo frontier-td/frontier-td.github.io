@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { WorldGenConfig } from '../../sim/types';
 import { CUSTOM_LIMITS, makeSeed, sanitizeDraft, type RulesDraft } from '../../sim/rules';
 import {
+  WORLD_BIOMES,
   WORLD_GEN_LIMITS,
   sanitizeWorldGen,
 } from '../../sim/worldGen';
@@ -261,7 +262,7 @@ export function WorldPresetPicker({ seed, worldGen, aircraftEnabled, onApply, di
 }
 
 const WORLD_GEN_FIELDS: ReadonlyArray<{
-  key: keyof WorldGenConfig;
+  key: 'depositRate' | 'obstacleRate' | 'hazardRate' | 'starterDeposits';
   label: string;
   help: string;
   format: (value: number) => string;
@@ -283,6 +284,28 @@ export function WorldGenFields({ worldGen, onChange, disabled = false }: WorldGe
   const clean = sanitizeWorldGen(worldGen);
   return (
     <div className="re-worldgen-grid" role="group" aria-label="World generation spawn rates">
+      <label className="re-worldgen-field re-worldgen-biome">
+        <span className="re-worldgen-copy">
+          <b>World biome</b>
+          <em>Mixed procedural regions, or one biome everywhere</em>
+        </span>
+        <select
+          value={clean.biome === undefined ? '' : String(clean.biome)}
+          disabled={disabled}
+          aria-label="World biome"
+          onChange={(event) => {
+            const raw = event.target.value;
+            onChange(sanitizeWorldGen({ ...clean, biome: raw === '' ? undefined : (Number(raw) as NonNullable<WorldGenConfig['biome']>) }));
+          }}
+        >
+          <option value="">Mixed biomes</option>
+          {WORLD_BIOMES.map((biome) => (
+            <option key={biome.id} value={biome.id}>
+              {biome.name}{biome.hazard ? (biome.hazard === 'lava' ? ' · lava' : ' · deep pools') : ''}
+            </option>
+          ))}
+        </select>
+      </label>
       {WORLD_GEN_FIELDS.map((field) => {
         const limit = WORLD_GEN_LIMITS[field.key];
         const value = clean[field.key];

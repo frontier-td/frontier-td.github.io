@@ -42,9 +42,9 @@ export interface ResearchLayout {
 }
 
 export const HUB_ID = '__hub__';
-export const RESEARCH_RING_GAP = 170;
-const CORE_BASE_RADIUS = 250;
-const MOD_BASE_RADIUS = 350;
+export const RESEARCH_RING_GAP = 185;
+const CORE_BASE_RADIUS = 430;
+const MOD_BASE_RADIUS = 500;
 const MIN_NODE_DISTANCE = 132;
 
 const CORE_ANCHOR_DEG: Record<string, number> = {
@@ -101,10 +101,6 @@ function groupKeyFor(stage: LayoutStageInput): string {
 function groupLabel(key: string): string {
   if (key.startsWith('core:')) return categoryLabel(key.slice(5));
   return key.slice(4);
-}
-
-function circularLerp(a: number, b: number, t: number): number {
-  return a + (b - a) * t;
 }
 
 interface GroupBucket {
@@ -212,84 +208,107 @@ export function generateResearchLayout(stages: readonly LayoutStageInput[]): Res
   const rawNodes = new Map<string, { x: number; y: number; depth: number; angle: number; radius: number; groupKey: string; origin: ContentOrigin; modId?: string }>();
   const edges: ResearchLayoutEdge[] = [];
   const edgeSeen = new Set<string>();
+  const allById = new Map(sortedStages.map((s) => [s.id, s]));
+  const existingPrereqs = new Map<string, string[]>();
+  for (const s of sortedStages) {
+    existingPrereqs.set(s.id, [...(s.prerequisites ?? [])].filter((p) => allById.has(p)).sort());
+  }
+  const primaryParent = new Map<string, string>();
+  for (const s of sortedStages) {
+    const prereqs = existingPrereqs.get(s.id) ?? [];
+    if (prereqs.length > 0) primaryParent.set(s.id, prereqs[0]);
+  }
+  const children = new Map<string, string[]>();
+  for (const s of sortedStages) {
+    const parent = primaryParent.get(s.id);
+    if (!parent) continue;
+    const list = children.get(parent) ?? [];
+    list.push(s.id);
+    children.set(parent, list);
+  }
+  for (const list of children.values()) list.sort();
 
+  // Depth is the longest prerequisite chain across every prerequisite (not just the primary parent).
+  const depthCache = new Map<string, number>();
+  const depthOf = (id: string, stack: Set<string> = new Set()): number => {
+    const cached = depthCache.get(id);
+    if (cached !== undefined) return cached;
+    if (stack.has(id)) return 0;
+    stack.add(id);
+    let depth = 0;
+    for (const p of existingPrereqs.get(id) ?? []) depth = Math.max(depth, depthOf(p, stack) + 1);
+    stack.delete(id);
+    depthCache.set(id, depth);
+    return depth;
+  };
+  for (const s of sortedStages) depthOf(s.id);
+
+  // Spread every root path over an equal slice of the full circle (all directions),
+  // with equal radial rings. Empty space is reserved naturally for future growth.
+  const rootIds: string[] = [];
+  const seenRoots = new Set<string>();
   for (const group of groups) {
-    const range = rangeByKey.get(group.key)!;
-    const span = range.end - range.start;
-    const pad = Math.min(span * 0.06, 0.035);
-    const innerStart = range.start + pad;
-    const innerEnd = range.end - pad;
-    const innerSpan = Math.max(0.001, innerEnd - innerStart);
-    const baseRadius = group.origin === 'core' ? CORE_BASE_RADIUS : MOD_BASE_RADIUS;
-
-    // Depth via longest path inside the group (cycle-free stages are guaranteed by the graph builder).
-    const depthCache = new Map<string, number>();
-    const computeDepth = (id: string, stack: Set<string>): number => {
-      if (depthCache.has(id)) return depthCache.get(id)!;
-      if (stack.has(id)) return 0;
-      stack.add(id);
-      const parents = group.parentInGroup.get(id) ?? [];
-      let depth = 0;
-      for (const p of parents) depth = Math.max(depth, computeDepth(p, stack) + 1);
-      stack.delete(id);
-      depthCache.set(id, depth);
-      return depth;
-    };
-    for (const s of group.stages) computeDepth(s.id, new Set());
-
-    const leafCache = new Map<string, number>();
-    const leafCount = (id: string): number => {
-      if (leafCache.has(id)) return leafCache.get(id)!;
-      const kids = group.children.get(id) ?? [];
-      const count = kids.length === 0 ? 1 : kids.reduce((sum, k) => sum + leafCount(k), 0);
-      leafCache.set(id, count);
-      return count;
-    };
-    const totalLeaves = Math.max(1, group.roots.reduce((sum, r) => sum + leafCount(r), 0));
-
-    const assign = (id: string, start: number, end: number): void => {
-      const stage = group.byId.get(id)!;
-      const depth = depthCache.get(id) ?? 0;
-      const mid = (start + end) / 2;
-      const radius = baseRadius + depth * RESEARCH_RING_GAP;
-      // Optional preferredDirection is a small nudging hint, bounded so regions stay separate.
-      const hint = typeof stage.positionHint?.preferredDirection === 'number' && Number.isFinite(stage.positionHint.preferredDirection)
-        ? Math.max(-1, Math.min(1, stage.positionHint.preferredDirection)) * Math.min(0.08, (end - start) * 0.25)
-        : 0;
-      const angle = mid + hint;
-      rawNodes.set(id, { x: Math.cos(angle) * radius, y: Math.sin(angle) * radius, depth, angle, radius, groupKey: group.key, origin: stage.origin, modId: group.modId });
-      const kids = (group.children.get(id) ?? []).slice().sort((a, b) => {
-        const pa = group.byId.get(a)?.positionHint?.priority ?? 0;
-        const pb = group.byId.get(b)?.positionHint?.priority ?? 0;
-        if (pa !== pb) return pb - pa;
-        return a.localeCompare(b);
-      });
-      if (kids.length === 0) return;
-      const kidTotal = kids.reduce((sum, k) => sum + leafCount(k), 0) || 1;
-      let childCursor = start;
-      for (const kid of kids) {
-        const w = leafCount(kid) / kidTotal;
-        const childEnd = childCursor + (end - start) * w;
-        assign(kid, childCursor, childEnd);
-        childCursor = childEnd;
-      }
-    };
-
-    let rootCursor = innerStart;
-    for (const root of group.roots) {
-      const w = leafCount(root) / totalLeaves;
-      const rootEnd = rootCursor + innerSpan * w;
-      assign(root, rootCursor, rootEnd);
-      rootCursor = rootEnd;
+    for (const id of group.roots) {
+      if (primaryParent.has(id) || seenRoots.has(id)) continue;
+      seenRoots.add(id);
+      rootIds.push(id);
     }
-    // Any stage unreachable from a root (should not occur without cycles) still gets placed deterministically.
-    for (const s of group.stages) {
-      if (!rawNodes.has(s.id)) {
-        const angle = circularLerp(innerStart, innerEnd, 0.5);
-        const radius = baseRadius + ((depthCache.get(s.id) ?? 0) + 1) * RESEARCH_RING_GAP;
-        rawNodes.set(s.id, { x: Math.cos(angle) * radius, y: Math.sin(angle) * radius, depth: depthCache.get(s.id) ?? 0, angle, radius, groupKey: group.key, origin: s.origin, modId: group.modId });
-      }
-    }
+  }
+  for (const s of sortedStages) {
+    if (primaryParent.has(s.id) || seenRoots.has(s.id)) continue;
+    seenRoots.add(s.id);
+    rootIds.push(s.id);
+  }
+  const rootCount = Math.max(1, rootIds.length);
+  const slice = twoPi / rootCount;
+  const placePath = (id: string, start: number, end: number, guard = 0): void => {
+    const stage = allById.get(id)!;
+    const depth = depthOf(id);
+    const angle = (start + end) / 2;
+    const baseRadius = stage.origin === 'core' ? CORE_BASE_RADIUS : MOD_BASE_RADIUS;
+    const radius = baseRadius + depth * RESEARCH_RING_GAP;
+    rawNodes.set(id, {
+      x: Math.cos(angle) * radius,
+      y: Math.sin(angle) * radius,
+      depth,
+      angle,
+      radius,
+      groupKey: groupKeyFor(stage),
+      origin: stage.origin,
+      modId: stage.modId,
+    });
+    const kids = (children.get(id) ?? []).slice().sort((a, b) => {
+      const pa = allById.get(a)?.positionHint?.priority ?? 0;
+      const pb = allById.get(b)?.positionHint?.priority ?? 0;
+      if (pa !== pb) return pb - pa;
+      return a.localeCompare(b);
+    });
+    if (kids.length === 0 || guard > sortedStages.length) return;
+    const span = (end - start) / kids.length;
+    kids.forEach((kid, index) => placePath(kid, start + index * span, start + (index + 1) * span, guard + 1));
+  };
+  rootIds.forEach((root, index) => {
+    const start = -Math.PI / 2 + index * slice;
+    placePath(root, start, start + slice);
+  });
+  // Protective fallback: any stage not reached still gets a deterministic outer-ring slot.
+  let orphanIndex = 0;
+  for (const s of sortedStages) {
+    if (rawNodes.has(s.id)) continue;
+    const angle = -Math.PI / 2 + ((orphanIndex++ + 0.5) / Math.max(1, sortedStages.length)) * twoPi;
+    const baseRadius = s.origin === 'core' ? CORE_BASE_RADIUS : MOD_BASE_RADIUS;
+    const depth = depthCache.get(s.id) ?? 0;
+    const radius = baseRadius + (depth + 1) * RESEARCH_RING_GAP;
+    rawNodes.set(s.id, {
+      x: Math.cos(angle) * radius,
+      y: Math.sin(angle) * radius,
+      depth,
+      angle,
+      radius,
+      groupKey: groupKeyFor(s),
+      origin: s.origin,
+      modId: s.modId,
+    });
   }
 
   // Collision avoidance pass: deterministic radial push for overlapping nodes.
@@ -328,7 +347,6 @@ export function generateResearchLayout(stages: readonly LayoutStageInput[]): Res
   }
 
   // Edges: prerequisite → stage (including cross-group / cross-mod prerequisites).
-  const allById = new Map<string, LayoutStageInput>(sortedStages.map((s) => [s.id, s]));
   for (const stage of sortedStages) {
     const prereqs = [...(stage.prerequisites ?? [])].sort();
     if (prereqs.length === 0) {

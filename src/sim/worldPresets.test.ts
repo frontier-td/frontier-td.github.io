@@ -4,7 +4,9 @@ import { Simulation } from './simulation';
 import { buildRules, normalizeRules } from './rules';
 import {
   DEFAULT_WORLD_GEN,
+  WORLD_BIOMES,
   WORLD_GEN_LIMITS,
+  biomeName,
   expectedDepositsPerChunk,
   sanitizeWorldGen,
   worldGenEqual,
@@ -88,6 +90,19 @@ describe('configurable world-generation rates', () => {
     expect(worldGenEqual({ depositRate: 2 }, DEFAULT_WORLD_GEN)).toBe(false);
     expect(worldGenIsDefault(undefined)).toBe(true);
     expect(worldGenIsDefault({ hazardRate: 1.5 })).toBe(false);
+    // Optional fixed biome: retained when valid, omitted when missing/invalid, compared for equality.
+    expect(sanitizeWorldGen({ depositRate: 1.5, biome: 5 })).toEqual({ ...DEFAULT_WORLD_GEN, depositRate: 1.5, biome: 5 });
+    expect(sanitizeWorldGen({ biome: 9 as unknown as 5 }).biome).toBeUndefined();
+    expect(sanitizeWorldGen({ biome: 'volcanic' as unknown as 5 }).biome).toBeUndefined();
+    expect(worldGenEqual({ biome: 5 }, { biome: 5 })).toBe(true);
+    expect(worldGenEqual({ biome: 5 }, { biome: 6 })).toBe(false);
+    expect(worldGenEqual({ biome: 5 }, DEFAULT_WORLD_GEN)).toBe(false);
+    expect(worldGenIsDefault({ biome: 5 })).toBe(false);
+    expect(worldGenFeatureLabels({ biome: 5 }).join(' | ')).toMatch(/Volcanic biome everywhere/);
+    expect(worldGenSummary({ ...DEFAULT_WORLD_GEN, biome: 5 })).toMatch(/Volcanic biome/);
+    expect(biomeName(5)).toBe('Volcanic');
+    expect(biomeName(undefined)).toBeNull();
+    expect(WORLD_BIOMES.map((b) => b.id)).toEqual([0, 1, 2, 3, 4, 5, 6]);
     expect(expectedDepositsPerChunk({ depositRate: 2 })).toBeCloseTo(1.48, 2);
     expect(worldGenFeatureLabels(DEFAULT_WORLD_GEN).join(' | ')).toMatch(/Resource deposits ×1\.0.*4 starter deposits/);
     expect(worldGenFeatureLabels({ depositRate: 0, obstacleRate: 0, hazardRate: 0, starterDeposits: 0 }).join(' | ')).toMatch(/No random resource deposits.*No natural formations.*No lava or swamp pools.*No starter deposits/);
@@ -131,10 +146,24 @@ describe('configurable world-generation rates', () => {
     const manyHazards = scanWorld(271828, { hazardRate: 2.2 });
     expect(normalHazards.hazards).toBeGreaterThan(0);
     expect(manyHazards.hazards).toBeGreaterThan(normalHazards.hazards * 2);
+
+    // A fixed biome overrides the procedural mix everywhere, including near the origin (no sneak grassland).
+    const mixed = scanWorld(271828, DEFAULT_WORLD_GEN);
+    expect(mixed.biomes.size).toBeGreaterThan(1);
+    const volcanic = scanWorld(271828, { ...DEFAULT_WORLD_GEN, hazardRate: 2.2, biome: 5 });
+    expect([...volcanic.biomes]).toEqual([5]);
+    expect(volcanic.world.biomeAt(0, 0)).toBe(5);
+    expect(volcanic.hazards).toBeGreaterThan(0);
+    const swamp = scanWorld(314159, { ...DEFAULT_WORLD_GEN, hazardRate: 2, biome: 6 });
+    expect([...swamp.biomes]).toEqual([6]);
+    expect(swamp.hazards).toBeGreaterThan(0);
+    const grassland = scanWorld(271828, { ...DEFAULT_WORLD_GEN, biome: 0 });
+    expect([...grassland.biomes]).toEqual([0]);
+    expect(grassland.hazards).toBe(0);
   });
 
   it('carries worldGen through GameRules, saves, local rules and multiplayer lobby settings', () => {
-    const custom = { depositRate: 2.4, obstacleRate: 0.6, hazardRate: 1.7, starterDeposits: 2 };
+    const custom = { depositRate: 2.4, obstacleRate: 0.6, hazardRate: 1.7, starterDeposits: 2, biome: 5 as const };
     const built = buildRules('custom', 'Custom', { startingCredits: 900, baseHealth: 2200, totalWaves: 10, aircraftEnabled: false, enemyScaling: 1 }, 424242, custom);
     expect(built.worldGen).toEqual(custom);
     expect(normalizeRules({ ...built, worldGen: { depositRate: 99 } as typeof custom }).worldGen).toEqual({ ...DEFAULT_WORLD_GEN, depositRate: 3 });
@@ -205,6 +234,13 @@ describe('preset world seeds', () => {
     expect(rush.worldGen.starterDeposits).toBe(4);
     const volcanic = worldSeedPreset('volcanic-forge')!;
     expect(volcanic.worldGen.hazardRate).toBeGreaterThan(2);
+    expect(volcanic.worldGen.biome).toBe(5);
+    expect(worldSeedPresetFeatures(volcanic)).toContain('Volcanic biome everywhere');
+    expect(worldSeedPreset('swamp-trove')!.worldGen.biome).toBe(6);
+    expect(worldSeedPreset('scorched-earth')!.worldGen.biome).toBe(5);
+    // Non-biome presets keep mixed procedural biomes.
+    expect(worldSeedPreset('standard-frontier')!.worldGen.biome).toBeUndefined();
+    expect(worldSeedPreset('mineral-rush')!.worldGen.biome).toBeUndefined();
     const skyfall = worldSeedPreset('skyfall-basin')!;
     expect(skyfall.aircraftEnabled).toBe(true);
     expect(worldSeedPresetFeatures(skyfall)).toContain('Aircraft operations enabled');
@@ -228,9 +264,16 @@ describe('preset world seeds', () => {
     expect(stats['barren-frontier'].starterDeposits).toBe(2);
     // Fortress Basin and Mineral Rush show obstacle density extremes.
     expect(stats['fortress-basin'].obstacles).toBeGreaterThan(stats['mineral-rush'].obstacles * 2);
-    // Volcanic Forge has vastly more hazard pools than Skyfall Basin / Barren Frontier.
+    // Volcanic Forge is genuinely Volcanic everywhere — never grassland — with vastly more lava pools.
+    expect([...stats['volcanic-forge'].biomes]).toEqual([5]);
     expect(stats['volcanic-forge'].hazards).toBeGreaterThan(stats['skyfall-basin'].hazards * 5);
     expect(stats['volcanic-forge'].hazards).toBeGreaterThan(stats['barren-frontier'].hazards * 5);
+    // Swamp Trove and Scorched Earth deliver their named biomes too.
+    expect([...stats['swamp-trove'].biomes]).toEqual([6]);
+    expect([...stats['scorched-earth'].biomes]).toEqual([5]);
+    expect(stats['scorched-earth'].hazards).toBeGreaterThan(stats['skyfall-basin'].hazards * 5);
+    // Mixed presets still generate multiple biomes around the spawn region.
+    expect(stats['standard-frontier'].biomes.size).toBeGreaterThan(1);
     // Different seeds actually generate different terrain/biome layouts.
     const a = scanWorld(424242, DEFAULT_WORLD_GEN);
     const b = scanWorld(104729, DEFAULT_WORLD_GEN);

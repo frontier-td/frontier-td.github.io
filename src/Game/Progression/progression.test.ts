@@ -319,6 +319,33 @@ describe('research content and procedural layout', () => {
     }
   });
 
+  it('spreads root paths evenly around the hub in all directions to leave room for future growth', () => {
+    const coreInputs: LayoutStageInput[] = coreRegistry.research.allRecords()
+      .filter((r) => r.kind === 'stage')
+      .map((r) => {
+        const def = r.def as unknown as ResearchStageDef;
+        return { id: r.id, category: def.category, origin: r.origin, modId: r.modId, sourceId: r.sourceId, prerequisites: def.prerequisites };
+      });
+    const layout = generateResearchLayout(coreInputs);
+    const roots = layout.nodes.filter((n) => n.depth === 0).sort((a, b) => a.angle - b.angle);
+    expect(roots.length).toBeGreaterThanOrEqual(12);
+    // Every root occupies an equal angular slice around the full circle.
+    const expectedGap = (Math.PI * 2) / roots.length;
+    const gaps: number[] = [];
+    for (let i = 0; i < roots.length; i++) {
+      const next = i === roots.length - 1 ? roots[0].angle + Math.PI * 2 : roots[i + 1].angle;
+      gaps.push(next - roots[i].angle);
+    }
+    for (const gap of gaps) expect(gap).toBeCloseTo(expectedGap, 2);
+    // Roots sit on the same inner ring and all four quadrants are populated.
+    const radii = new Set(roots.map((n) => n.radius));
+    expect(radii.size).toBe(1);
+    const quadrants = new Set(roots.map((n) => `${n.x >= 0 ? 'e' : 'w'}${n.y >= 0 ? 's' : 'n'}`));
+    expect(quadrants.size).toBe(4);
+    // Every node is still reachable from the hub and collisions are resolved.
+    for (const node of layout.nodes) expect(layout.edges.some((e) => e.to === node.id)).toBe(true);
+  });
+
   it('adapts to mods, gives each mod a distinct region and leaves the core layout stable', () => {
     const coreInputs: LayoutStageInput[] = coreRegistry.research.allRecords()
       .filter((r) => r.kind === 'stage')

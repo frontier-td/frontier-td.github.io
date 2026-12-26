@@ -2195,6 +2195,7 @@ body,
 }
 .control-request-banner {
   position: fixed; top: 74px; left: 50%; transform: translateX(-50%); z-index: 62;
+  pointer-events: auto;
   display: flex; align-items: center; gap: 16px; max-width: min(680px, calc(100vw - 28px));
   padding: 10px 14px 10px 16px; border-radius: 14px;
   border: 1px solid rgba(244, 198, 78, 0.5);

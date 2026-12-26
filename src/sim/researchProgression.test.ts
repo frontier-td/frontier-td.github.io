@@ -468,6 +468,9 @@ describe('Field Research (per-game temporary tree) and boss-wave points', () => 
     expect(sim.getFieldResearchState('alpha')).toEqual({ points: 0, nodes: ['field-repair-1'] });
     expect(sim.getFieldResearchState('beta')).toEqual({ points: 2, nodes: [] });
 
+    expect(sanitizeAction({ type: 'unlockResearch', stageId: 'core:unlock-cryo_emitter' })).toEqual({ type: 'unlockResearch', stageId: 'core:unlock-cryo_emitter' });
+    expect(sanitizeAction({ type: 'unlockResearch', stageId: 'community:mod-pack:unlock-ammo-high_explosive' })).toEqual({ type: 'unlockResearch', stageId: 'community:mod-pack:unlock-ammo-high_explosive' });
+    expect(sanitizeAction({ type: 'unlockResearch', stageId: 'missing-namespace' })).toBeNull();
     expect(sanitizeAction({ type: 'unlockFieldResearch', nodeId: 'field-damage-1' })).toEqual({ type: 'unlockFieldResearch', nodeId: 'field-damage-1' });
     expect(sanitizeAction({ type: 'unlockFieldResearch', nodeId: '../bad id' })).toBeNull();
     expect(sanitizeAction({ type: 'unlockAmmoTrial', ammoId: 'tracer' })).toEqual({ type: 'unlockAmmoTrial', ammoId: 'tracer' });

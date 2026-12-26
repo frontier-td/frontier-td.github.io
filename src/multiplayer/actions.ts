@@ -369,9 +369,10 @@ export function sanitizeAction(raw: unknown): PlayerAction | null {
     return id === null ? null : { type: 'prestigeMiner', id };
   }
   if (t === 'unlockResearch') {
-    // Research stage ids are namespaced content ids such as `core:unlock-autocannon`.
-    const stageId = asString(raw.stageId, 120);
-    if (!stageId || !/^[a-z0-9-]+:[a-z0-9-]+$/i.test(stageId)) return null;
+    // Research stage ids are namespaced content ids such as `core:unlock-ammo-cryo_rounds`
+    // or mod ids with multiple colon-separated segments; underscores are valid.
+    const stageId = asString(raw.stageId, 160);
+    if (!stageId || !/^[a-z0-9_-]+(?::[a-z0-9_-]+)+$/i.test(stageId)) return null;
     return { type: 'unlockResearch', stageId };
   }
   if (t === 'unlockFieldResearch') {
